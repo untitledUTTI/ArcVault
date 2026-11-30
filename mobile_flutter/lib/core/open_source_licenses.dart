@@ -91,4 +91,14 @@ const List<OpenSourceProjectItem> kOpenSourceProjects = [
     descriptionEn: 'Built-in academic humanizer & anti-defensive writing skill rulesets.',
     url: 'https://github.com/blader/humanizer',
   ),
+  OpenSourceProjectItem(
+    id: 'not_but_killer',
+    name: 'not-but-killer',
+    author: 'untitledUTTI',
+    license: 'Open Source',
+    category: 'skills',
+    descriptionZh: '中英双语独立版学术写作 Skill，从推理链路与行文中消除防御性“不是……而是……”（not X, but Y）二元转折句式。',
+    descriptionEn: 'Independent Chinese & English academic writing skill eliminating defensive "not X, but Y" rhetorical pivots.',
+    url: 'https://github.com/untitledUTTI/not-but-killer',
+  ),
 ];

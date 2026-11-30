@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../core/device_layout.dart';
 import '../core/phrasebank_data.dart';
 import '../core/tutorial_flow.dart';
 import '../models/archive_models.dart';
@@ -36,9 +37,19 @@ class _PhrasebankFloatingCapsuleState extends State<PhrasebankFloatingCapsule> {
     final pb = widget.controller.settings.phrasebank;
     if (!pb.enabled || pb.dismissed) return const SizedBox.shrink();
 
+    final layout = DeviceLayoutInfo.fromContext(
+      context,
+      cornerMode: widget.controller.settings.displayCornerMode,
+    );
     final size = MediaQuery.sizeOf(context);
-    final left = (_normX * (size.width - 58)).clamp(10.0, size.width - 58);
-    final top = (_normY * (size.height - 140)).clamp(80.0, size.height - 140);
+    final minLeft = layout.bottomBarLeftInset;
+    final maxLeft = math.max(minLeft, size.width - 84.0 - layout.bottomBarRightInset);
+    final minTop = layout.topBarTopPadding + 56.0;
+    final maxTop = math.max(minTop, size.height - layout.bottomContentClearance - 104.0);
+    final spanX = math.max(1.0, maxLeft - minLeft);
+    final spanY = math.max(1.0, maxTop - minTop);
+    final left = (minLeft + _normX * spanX).clamp(minLeft, maxLeft);
+    final top = (minTop + _normY * spanY).clamp(minTop, maxTop);
 
     return Positioned(
       left: left,
@@ -46,8 +57,8 @@ class _PhrasebankFloatingCapsuleState extends State<PhrasebankFloatingCapsule> {
       child: GestureDetector(
         onPanUpdate: (d) {
           setState(() {
-            _normX = ((left + d.delta.dx) / (size.width - 58)).clamp(0.0, 1.0);
-            _normY = ((top + d.delta.dy) / (size.height - 140)).clamp(0.0, 1.0);
+            _normX = ((left + d.delta.dx - minLeft) / spanX).clamp(0.0, 1.0);
+            _normY = ((top + d.delta.dy - minTop) / spanY).clamp(0.0, 1.0);
           });
         },
         onPanEnd: (_) {

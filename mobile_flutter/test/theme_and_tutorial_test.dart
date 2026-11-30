@@ -95,6 +95,14 @@ void main() {
         wordMod.steps[1].actionGate?.fallbackActionIds,
         containsAll([TutorialActionId.coverCancel, TutorialActionId.coverImportAll]),
       );
+
+      final strategyStep =
+          wordMod.steps.where((s) => s.id == 'ann-review-strategies').firstOrNull;
+      expect(strategyStep, isNotNull);
+      expect(strategyStep!.scene, TutorialSceneId.revisionReview);
+      expect(strategyStep.interactiveKind, 'review-strategy-lab');
+      expect(strategyStep.targetIds, contains(TutorialTargetId.revisionOriginalPane));
+      expect(strategyStep.bullets.join(' '), contains('设置'));
     });
 
     test('first-run flow ends with cache-setup and warning at the very end; replay excludes both', () {
@@ -258,6 +266,16 @@ void main() {
       final clamped = s.copyWith(sidebarCornerRadius: -5.0, cardCornerRadius: 80.0);
       expect(clamped.sidebarCornerRadius, 0.0);
       expect(clamped.cardCornerRadius, 36.0);
+    });
+
+    test('ReviewEditStrategy defaults to smartSplit and round-trips through JSON', () {
+      const defaults = AppSettingsModel();
+      expect(defaults.reviewEditStrategy, ReviewEditStrategy.smartSplit);
+
+      final updated = defaults.copyWith(reviewEditStrategy: ReviewEditStrategy.doubleTap);
+      final roundTripped = AppSettingsModel.fromJson(updated.toJson());
+      expect(roundTripped.reviewEditStrategy, ReviewEditStrategy.doubleTap);
+      expect(ReviewEditStrategy.fromWire('unknown'), ReviewEditStrategy.smartSplit);
     });
 
     test('PhrasebankData & PhrasebankAnalyzer detect sections, issues, and placeholders', () {

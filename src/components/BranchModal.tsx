@@ -81,13 +81,14 @@ export const BranchModal: React.FC<BranchModalProps> = ({
                   : 'No Git commands needed: fork a parallel draft to try alternative framing or edits, then visually merge back into main.'}
               </p>
 
-              <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
                 <input
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder={isZh ? '输入新分支名称（例如：方案 C · 精简压缩版）...' : 'New branch name (e.g. Option C · Concise)...'}
                   style={{
-                    flex: 1,
+                    flex: '1 1 200px',
+                    minWidth: 0,
                     height: 34,
                     padding: '0 10px',
                     borderRadius: 8,
@@ -224,7 +225,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
                         background: 'var(--bg-surface)',
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
                         <strong style={{ fontSize: 12.5, color: 'var(--accent)' }}>
                           {isZh ? '差异段落选择' : 'Select Version'}
                         </strong>
@@ -250,7 +251,7 @@ export const BranchModal: React.FC<BranchModalProps> = ({
                         </div>
                       </div>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, fontSize: 12.5 }}>
+                      <div className="arc-responsive-2col" style={{ gap: 10, fontSize: 12.5 }}>
                         <div
                           style={{
                             padding: 8,

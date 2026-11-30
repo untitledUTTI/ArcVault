@@ -87,6 +87,11 @@ const ICON_MAP: Record<CapsuleIconId, React.ReactNode> = {
 };
 
 const VIEWPORT_MARGIN = 16;
+const FAB_SIZE = 48;
+const FAB_EDGE_MARGIN = 10;
+const FAB_SNAP_THRESHOLD = 36;
+const FAB_LONG_PRESS_MS = 320;
+const FAB_EDGE_HIDE_DELAY_MS = 3000;
 
 interface ContainerBounds {
   w: number;
@@ -675,6 +680,81 @@ export const PhrasebankCapsule: React.FC<PhrasebankCapsuleProps> = ({
   const [mobileSheetHeight, setMobileSheetHeight] = useState<number | null>(null);
   const [isResizingSheet, setIsResizingSheet] = useState(false);
 
+  // Mobile floating ball (FAB): long-press drag, edge snap, 3s auto half-hide & click-to-restore
+  const [fabDragCoords, setFabDragCoords] = useState<{ x: number; y: number } | null>(null);
+  const [fabDragging, setFabDragging] = useState(false);
+  const [fabEdgeDocked, setFabEdgeDocked] = useState(false);
+  const fabLongPressTimerRef = useRef<number | null>(null);
+  const fabEdgeTimerRef = useRef<number | null>(null);
+  const fabSuppressClickRef = useRef(false);
+  const fabPointerStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    dragStarted: boolean;
+  } | null>(null);
+
+  const clampFabCoords = useCallback(
+    (x: number, y: number): { x: number; y: number } => {
+      const maxX = Math.max(0, bounds.w - FAB_SIZE);
+      const maxY = Math.max(12, bounds.h - FAB_SIZE - 12);
+      return {
+        x: Math.round(Math.max(0, Math.min(maxX, x))),
+        y: Math.round(Math.max(12, Math.min(maxY, y))),
+      };
+    },
+    [bounds.w, bounds.h],
+  );
+
+  const resolvedFabCoords = useMemo(() => {
+    if (fabDragCoords) return fabDragCoords;
+    if (pbSettings.fabPosition) {
+      return clampFabCoords(pbSettings.fabPosition.x, pbSettings.fabPosition.y);
+    }
+    return clampFabCoords(bounds.w - FAB_SIZE - 14, bounds.h - FAB_SIZE - 64);
+  }, [fabDragCoords, pbSettings.fabPosition, clampFabCoords, bounds.w, bounds.h]);
+
+  const fabEdgeSide: 'left' | 'right' | null = useMemo(() => {
+    if (resolvedFabCoords.x <= 24) return 'left';
+    if (resolvedFabCoords.x + FAB_SIZE >= bounds.w - 24) return 'right';
+    return null;
+  }, [resolvedFabCoords.x, bounds.w]);
+
+  useEffect(() => {
+    if (fabEdgeTimerRef.current !== null) {
+      window.clearTimeout(fabEdgeTimerRef.current);
+      fabEdgeTimerRef.current = null;
+    }
+    if (!mounted || mobileMode !== 'fab-sheet' || isSheetOpen || fabDragging || fabEdgeSide === null) {
+      setFabEdgeDocked(false);
+      return;
+    }
+    if (fabEdgeDocked) return;
+    fabEdgeTimerRef.current = window.setTimeout(() => {
+      fabEdgeTimerRef.current = null;
+      setFabEdgeDocked(true);
+    }, FAB_EDGE_HIDE_DELAY_MS);
+    return () => {
+      if (fabEdgeTimerRef.current !== null) {
+        window.clearTimeout(fabEdgeTimerRef.current);
+        fabEdgeTimerRef.current = null;
+      }
+    };
+  }, [mounted, mobileMode, isSheetOpen, fabDragging, fabEdgeSide, fabEdgeDocked]);
+
+  useEffect(() => {
+    return () => {
+      if (fabLongPressTimerRef.current !== null) {
+        window.clearTimeout(fabLongPressTimerRef.current);
+      }
+      if (fabEdgeTimerRef.current !== null) {
+        window.clearTimeout(fabEdgeTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!mounted) return null;
 
   // Compute attached panel geometry relative to current capsule coordinates
@@ -715,14 +795,127 @@ export const PhrasebankCapsule: React.FC<PhrasebankCapsuleProps> = ({
   };
 
   if (mobileMode === 'fab-sheet') {
+    const fabDockShiftX =
+      fabEdgeDocked && !fabDragging && !isSheetOpen && fabEdgeSide === 'left'
+        ? -(resolvedFabCoords.x + FAB_SIZE / 2)
+        : fabEdgeDocked && !fabDragging && !isSheetOpen && fabEdgeSide === 'right'
+          ? bounds.w - FAB_SIZE / 2 - resolvedFabCoords.x
+          : 0;
+
+    const clearFabLongPress = () => {
+      if (fabLongPressTimerRef.current !== null) {
+        window.clearTimeout(fabLongPressTimerRef.current);
+        fabLongPressTimerRef.current = null;
+      }
+    };
+
+    const finishFabDrag = (clientX: number, clientY: number) => {
+      clearFabLongPress();
+      const st = fabPointerStateRef.current;
+      fabPointerStateRef.current = null;
+      if (!st || !st.dragStarted) return;
+
+      const rawFinal = clampFabCoords(st.origX + (clientX - st.startX), st.origY + (clientY - st.startY));
+      let snappedX = rawFinal.x;
+      if (rawFinal.x <= FAB_SNAP_THRESHOLD) {
+        snappedX = FAB_EDGE_MARGIN;
+      } else if (rawFinal.x + FAB_SIZE >= bounds.w - FAB_SNAP_THRESHOLD) {
+        snappedX = Math.max(FAB_EDGE_MARGIN, bounds.w - FAB_SIZE - FAB_EDGE_MARGIN);
+      }
+      const finalPos = clampFabCoords(snappedX, rawFinal.y);
+      setFabDragging(false);
+      setFabDragCoords(null);
+      setFabEdgeDocked(false);
+      onUpdatePhrasebankSettings({ fabPosition: finalPos });
+      window.setTimeout(() => {
+        fabSuppressClickRef.current = false;
+      }, 60);
+    };
+
     return (
       <>
+        <div ref={portalRootRef} className="apb-portal-root" aria-hidden="true" />
         <button
           type="button"
           data-tour="phrasebank-capsule"
-          className="arc-mobile-fab"
+          className={`arc-mobile-fab ${fabDragging ? 'is-dragging' : ''} ${fabEdgeDocked && !fabDragging && !isSheetOpen ? 'is-edge-docked' : ''}`}
+          style={{
+            left: resolvedFabCoords.x,
+            top: resolvedFabCoords.y,
+            right: 'auto',
+            bottom: 'auto',
+            transform: fabDragging
+              ? 'scale(1.12)'
+              : fabDockShiftX !== 0
+                ? `translate3d(${fabDockShiftX}px, 0, 0)`
+                : 'translate3d(0, 0, 0)',
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            if (e.button !== 0 && e.pointerType === 'mouse') return;
+            clearFabLongPress();
+            fabSuppressClickRef.current = false;
+            const targetEl = e.currentTarget;
+            const pointerId = e.pointerId;
+            const state = {
+              pointerId,
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: resolvedFabCoords.x,
+              origY: resolvedFabCoords.y,
+              dragStarted: false,
+            };
+            fabPointerStateRef.current = state;
+            fabLongPressTimerRef.current = window.setTimeout(() => {
+              fabLongPressTimerRef.current = null;
+              if (!fabPointerStateRef.current || fabPointerStateRef.current.pointerId !== pointerId) return;
+              fabPointerStateRef.current.dragStarted = true;
+              fabSuppressClickRef.current = true;
+              setFabDragging(true);
+              setFabEdgeDocked(false);
+              onHaptic?.('medium');
+              try {
+                targetEl.setPointerCapture(pointerId);
+              } catch {
+                // ignore if pointer capture is unavailable
+              }
+            }, FAB_LONG_PRESS_MS);
+          }}
+          onPointerMove={(e) => {
+            const st = fabPointerStateRef.current;
+            if (!st || st.pointerId !== e.pointerId) return;
+            const dx = e.clientX - st.startX;
+            const dy = e.clientY - st.startY;
+            if (!st.dragStarted) {
+              if (Math.hypot(dx, dy) > 8) {
+                clearFabLongPress();
+                fabPointerStateRef.current = null;
+              }
+              return;
+            }
+            e.preventDefault();
+            setFabDragCoords(clampFabCoords(st.origX + dx, st.origY + dy));
+          }}
+          onPointerUp={(e) => {
+            if (fabPointerStateRef.current?.pointerId === e.pointerId) {
+              finishFabDrag(e.clientX, e.clientY);
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (fabPointerStateRef.current?.pointerId === e.pointerId) {
+              finishFabDrag(e.clientX, e.clientY);
+            }
+          }}
           onClick={() => {
+            if (fabSuppressClickRef.current) {
+              fabSuppressClickRef.current = false;
+              return;
+            }
             onHaptic?.('light');
+            if (fabEdgeDocked) {
+              setFabEdgeDocked(false);
+              return;
+            }
             setSheetOpen(!isSheetOpen);
           }}
           aria-label={isZh ? '打开学术写作句库' : 'Open Academic Phrasebank'}

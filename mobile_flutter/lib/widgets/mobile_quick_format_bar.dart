@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../core/device_layout.dart';
 import '../models/archive_models.dart';
 import '../theme/arc_theme.dart';
 
@@ -11,6 +13,7 @@ class MobileQuickFormatBar extends StatefulWidget {
     this.scrollController,
     required this.isZh,
     this.inReviewMode = false,
+    this.cornerMode = DisplayCornerAdaptationMode.auto,
     required this.readOnly,
     required this.activeFormat,
     required this.splitPreview,
@@ -37,6 +40,7 @@ class MobileQuickFormatBar extends StatefulWidget {
   final ScrollController? scrollController;
   final bool isZh;
   final bool inReviewMode;
+  final DisplayCornerAdaptationMode cornerMode;
   final bool readOnly;
   final EditorFormat activeFormat;
   final bool splitPreview;
@@ -68,14 +72,35 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
   @override
   Widget build(BuildContext context) {
     final t = context.arcTheme;
+    final layout = DeviceLayoutInfo.fromContext(context, cornerMode: widget.cornerMode);
+    if (widget.inReviewMode) {
+      return Material(
+        key: widget.barKey,
+        color: t.bgSurface.withValues(alpha: 0.96),
+        child: Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: t.borderSubtle)),
+          ),
+          padding: EdgeInsets.fromLTRB(
+            math.max(8.0, layout.bottomBarLeftInset - 2),
+            5,
+            math.max(8.0, layout.bottomBarRightInset - 2),
+            5,
+          ),
+          child: _buildButtonsScroll(t),
+        ),
+      );
+    }
+
     final activeFraction = (_dragFraction ?? widget.widthFraction).clamp(0.55, 1.0);
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final maxAvailable = (constraints.maxWidth - 20).clamp(200.0, double.infinity);
-        final barWidth = widget.inReviewMode
-            ? maxAvailable.clamp(200.0, 440.0)
-            : (maxAvailable * activeFraction).clamp(220.0, maxAvailable);
+        final hPad = layout.bottomBarLeftInset + layout.bottomBarRightInset;
+        final maxAvailable = (constraints.maxWidth - hPad).clamp(200.0, double.infinity);
+        final barWidth =
+            (maxAvailable * activeFraction).clamp(220.0, maxAvailable);
 
         void handleEdgeDrag(double deltaPx) {
           final next = ((_dragFraction ?? widget.widthFraction) + deltaPx / maxAvailable)
@@ -94,189 +119,53 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
 
         return Padding(
           padding: EdgeInsets.fromLTRB(
-            10,
-            widget.inReviewMode ? 2 : 4,
-            10,
-            widget.inReviewMode ? 6 : 8,
+            layout.bottomBarLeftInset,
+            4,
+            layout.bottomBarRightInset,
+            layout.bottomBarExtraBottomPadding,
           ),
           child: Center(
             child: SizedBox(
               width: barWidth,
               child: ArcSurface(
                 key: widget.barKey,
-                borderRadius: widget.inReviewMode ? 999 : 24,
-                borderColor: _dragging
-                    ? t.accent
-                    : (widget.inReviewMode ? t.borderStrong : null),
-                padding: EdgeInsets.symmetric(
-                  horizontal: widget.inReviewMode ? 8 : 4,
-                  vertical: widget.inReviewMode ? 4 : 6,
+                borderRadius: layout.bottomBarCornerRadius,
+                borderColor: _dragging ? t.accent : null,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 6,
                 ),
                 child: Row(
                   children: [
-                    if (!widget.inReviewMode)
-                      _WidthDragHandle(
-                        color: _dragging ? t.accent : t.textMuted.withValues(alpha: 0.45),
-                        tooltip: widget.isZh ? '拖拽调节底栏宽度（双击恢复）' : 'Drag to resize (double-tap reset)',
-                        onDragStart: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          setState(() => _dragging = true);
-                        },
-                        onDragDelta: (dx) => handleEdgeDrag(-dx * 2),
-                        onDragEnd: finishDrag,
-                        onDoubleTap: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          widget.onWidthFractionChanged?.call(1.0);
-                        },
-                      ),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        controller: widget.scrollController,
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            _IconQuickBtn(
-                              icon: LucideIcons.undo2,
-                              enabled: widget.canUndo && !widget.readOnly,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.light);
-                                widget.onUndo();
-                              },
-                            ),
-                            _IconQuickBtn(
-                              icon: LucideIcons.redo2,
-                              enabled: widget.canRedo && !widget.readOnly,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.light);
-                                widget.onRedo();
-                              },
-                            ),
-                            _Sep(color: t.borderSubtle),
-                            _MonoQuickBtn(
-                              label: 'B',
-                              enabled: !widget.readOnly,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                widget.onInsertSnippet(widget.isZh ? '**粗体**' : '**bold**');
-                              },
-                            ),
-                            _MonoQuickBtn(
-                              label: r'$',
-                              enabled: !widget.readOnly,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                widget.onInsertSnippet(r'$x$');
-                              },
-                            ),
-                            _MonoQuickBtn(
-                              label: r'$$',
-                              enabled: !widget.readOnly,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                widget.onInsertSnippet('\n\$\$\nE = mc^2\n\$\$\n');
-                              },
-                            ),
-                            _MonoQuickBtn(
-                              label: '#',
-                              enabled: !widget.readOnly,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                widget.onInsertSnippet(
-                                    widget.activeFormat == EditorFormat.latex ? r'\section{}' : '## ');
-                              },
-                            ),
-                            _MonoQuickBtn(
-                              label: '>',
-                              enabled: !widget.readOnly,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                widget.onInsertSnippet('> ');
-                              },
-                            ),
-                            _Sep(color: t.borderSubtle),
-                            _PillBtn(
-                              label: widget.activeFormat == EditorFormat.markdown ? 'MD' : 'LaTeX',
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                widget.onToggleFormat();
-                              },
-                            ),
-                            const SizedBox(width: 6),
-                            _PillBtn(
-                              icon: widget.splitPreview ? LucideIcons.eyeOff : LucideIcons.eye,
-                              label: widget.splitPreview
-                                  ? (widget.isZh ? '编辑' : 'Edit')
-                                  : (widget.isZh ? '预览' : 'Preview'),
-                              active: widget.splitPreview,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                widget.onToggleSplitPreview();
-                              },
-                            ),
-                            const SizedBox(width: 6),
-                            _PillBtn(
-                              icon: LucideIcons.messageSquare,
-                              label: widget.inReviewMode
-                                  ? (widget.isZh ? '退出审阅' : 'Exit Review')
-                                  : (widget.isZh ? '审阅' : 'Review'),
-                              active: widget.inReviewMode,
-                              badgeCount: widget.openAnnotationCount,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.light);
-                                widget.onOpenAnnotations();
-                              },
-                            ),
-                            const SizedBox(width: 6),
-                            _PillBtn(
-                              icon: LucideIcons.graduationCap,
-                              label: widget.isZh ? '句库' : 'Phrases',
-                              active: widget.phrasebankActive,
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.light);
-                                widget.onTogglePhrasebank();
-                              },
-                            ),
-                            const SizedBox(width: 6),
-                            _PillBtn(
-                              icon: LucideIcons.camera,
-                              label: widget.isZh ? '扫描' : 'Scan',
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.light);
-                                widget.onOpenCameraScan();
-                              },
-                            ),
-                            const SizedBox(width: 6),
-                            KeyedSubtree(
-                              key: widget.snapshotBtnKey,
-                              child: _PillBtn(
-                                icon: LucideIcons.bookmarkPlus,
-                                label: widget.isZh ? '快照' : 'Snap',
-                                primary: true,
-                                onTap: () {
-                                  widget.onHaptic(HapticPattern.success);
-                                  widget.onSaveMilestone();
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    _WidthDragHandle(
+                      color: _dragging ? t.accent : t.textMuted.withValues(alpha: 0.45),
+                      tooltip: widget.isZh ? '拖拽调节底栏宽度（双击恢复）' : 'Drag to resize (double-tap reset)',
+                      onDragStart: () {
+                        widget.onHaptic(HapticPattern.selection);
+                        setState(() => _dragging = true);
+                      },
+                      onDragDelta: (dx) => handleEdgeDrag(-dx * 2),
+                      onDragEnd: finishDrag,
+                      onDoubleTap: () {
+                        widget.onHaptic(HapticPattern.selection);
+                        widget.onWidthFractionChanged?.call(1.0);
+                      },
                     ),
-                    if (!widget.inReviewMode)
-                      _WidthDragHandle(
-                        color: _dragging ? t.accent : t.textMuted.withValues(alpha: 0.45),
-                        tooltip: widget.isZh ? '拖拽调节底栏宽度（双击恢复）' : 'Drag to resize (double-tap reset)',
-                        onDragStart: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          setState(() => _dragging = true);
-                        },
-                        onDragDelta: (dx) => handleEdgeDrag(dx * 2),
-                        onDragEnd: finishDrag,
-                        onDoubleTap: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          widget.onWidthFractionChanged?.call(1.0);
-                        },
-                      ),
+                    Expanded(child: _buildButtonsScroll(t)),
+                    _WidthDragHandle(
+                      color: _dragging ? t.accent : t.textMuted.withValues(alpha: 0.45),
+                      tooltip: widget.isZh ? '拖拽调节底栏宽度（双击恢复）' : 'Drag to resize (double-tap reset)',
+                      onDragStart: () {
+                        widget.onHaptic(HapticPattern.selection);
+                        setState(() => _dragging = true);
+                      },
+                      onDragDelta: (dx) => handleEdgeDrag(dx * 2),
+                      onDragEnd: finishDrag,
+                      onDoubleTap: () {
+                        widget.onHaptic(HapticPattern.selection);
+                        widget.onWidthFractionChanged?.call(1.0);
+                      },
+                    ),
                   ],
                 ),
               ),
@@ -284,6 +173,140 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
           ),
         );
       },
+    );
+  }
+
+  Widget _buildButtonsScroll(ArcThemeTokens t) {
+    return SingleChildScrollView(
+      controller: widget.scrollController,
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          _IconQuickBtn(
+            icon: LucideIcons.undo2,
+            enabled: widget.canUndo && !widget.readOnly,
+            onTap: () {
+              widget.onHaptic(HapticPattern.light);
+              widget.onUndo();
+            },
+          ),
+          _IconQuickBtn(
+            icon: LucideIcons.redo2,
+            enabled: widget.canRedo && !widget.readOnly,
+            onTap: () {
+              widget.onHaptic(HapticPattern.light);
+              widget.onRedo();
+            },
+          ),
+          _Sep(color: t.borderSubtle),
+          _MonoQuickBtn(
+            label: 'B',
+            enabled: !widget.readOnly,
+            onTap: () {
+              widget.onHaptic(HapticPattern.selection);
+              widget.onInsertSnippet(widget.isZh ? '**粗体**' : '**bold**');
+            },
+          ),
+          _MonoQuickBtn(
+            label: r'$',
+            enabled: !widget.readOnly,
+            onTap: () {
+              widget.onHaptic(HapticPattern.selection);
+              widget.onInsertSnippet(r'$x$');
+            },
+          ),
+          _MonoQuickBtn(
+            label: r'$$',
+            enabled: !widget.readOnly,
+            onTap: () {
+              widget.onHaptic(HapticPattern.selection);
+              widget.onInsertSnippet('\n\$\$\nE = mc^2\n\$\$\n');
+            },
+          ),
+          _MonoQuickBtn(
+            label: '#',
+            enabled: !widget.readOnly,
+            onTap: () {
+              widget.onHaptic(HapticPattern.selection);
+              widget.onInsertSnippet(
+                  widget.activeFormat == EditorFormat.latex ? r'\section{}' : '## ');
+            },
+          ),
+          _MonoQuickBtn(
+            label: '>',
+            enabled: !widget.readOnly,
+            onTap: () {
+              widget.onHaptic(HapticPattern.selection);
+              widget.onInsertSnippet('> ');
+            },
+          ),
+          _Sep(color: t.borderSubtle),
+          _PillBtn(
+            label: widget.activeFormat == EditorFormat.markdown ? 'MD' : 'LaTeX',
+            onTap: () {
+              widget.onHaptic(HapticPattern.selection);
+              widget.onToggleFormat();
+            },
+          ),
+          const SizedBox(width: 6),
+          _PillBtn(
+            icon: widget.splitPreview ? LucideIcons.eyeOff : LucideIcons.eye,
+            label: widget.splitPreview
+                ? (widget.isZh ? '编辑' : 'Edit')
+                : (widget.isZh ? '预览' : 'Preview'),
+            active: widget.splitPreview,
+            onTap: () {
+              widget.onHaptic(HapticPattern.selection);
+              widget.onToggleSplitPreview();
+            },
+          ),
+          const SizedBox(width: 6),
+          _PillBtn(
+            icon: LucideIcons.messageSquare,
+            label: widget.inReviewMode
+                ? (widget.isZh ? '退出审阅' : 'Exit Review')
+                : (widget.isZh ? '审阅' : 'Review'),
+            active: widget.inReviewMode,
+            badgeCount: widget.openAnnotationCount,
+            onTap: () {
+              widget.onHaptic(HapticPattern.light);
+              widget.onOpenAnnotations();
+            },
+          ),
+          const SizedBox(width: 6),
+          _PillBtn(
+            icon: LucideIcons.graduationCap,
+            label: widget.isZh ? '句库' : 'Phrases',
+            active: widget.phrasebankActive,
+            onTap: () {
+              widget.onHaptic(HapticPattern.light);
+              widget.onTogglePhrasebank();
+            },
+          ),
+          const SizedBox(width: 6),
+          _PillBtn(
+            icon: LucideIcons.camera,
+            label: widget.isZh ? '扫描' : 'Scan',
+            onTap: () {
+              widget.onHaptic(HapticPattern.light);
+              widget.onOpenCameraScan();
+            },
+          ),
+          const SizedBox(width: 6),
+          KeyedSubtree(
+            key: widget.snapshotBtnKey,
+            child: _PillBtn(
+              icon: LucideIcons.bookmarkPlus,
+              label: widget.isZh ? '快照' : 'Snap',
+              primary: true,
+              onTap: () {
+                widget.onHaptic(HapticPattern.success);
+                widget.onSaveMilestone();
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

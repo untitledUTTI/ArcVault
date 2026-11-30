@@ -1681,6 +1681,7 @@ class AiSkillModel {
     required this.category,
     required this.language,
     required this.instructions,
+    this.hasFullSource = false,
     required this.enabled,
     required this.source,
     this.origin,
@@ -1694,6 +1695,7 @@ class AiSkillModel {
   final String category; // 'de-ai' | 'academic' | 'rebuttal' | 'formatting' | 'custom'
   final String language; // 'zh-en' | 'zh' | 'en'
   final String instructions;
+  final bool hasFullSource;
   final bool enabled;
   final String source; // 'builtin' | 'imported' | 'custom'
   final String? origin;
@@ -1707,6 +1709,7 @@ class AiSkillModel {
         category: category,
         language: language,
         instructions: instructions ?? this.instructions,
+        hasFullSource: hasFullSource,
         enabled: enabled ?? this.enabled,
         source: source,
         origin: origin,
@@ -1721,6 +1724,7 @@ class AiSkillModel {
         'category': category,
         'language': language,
         'instructions': instructions,
+        if (hasFullSource) 'hasFullSource': true,
         'enabled': enabled,
         'source': source,
         if (origin != null) 'origin': origin,
@@ -1735,10 +1739,36 @@ class AiSkillModel {
         category: json['category']?.toString() ?? 'custom',
         language: json['language']?.toString() ?? 'zh-en',
         instructions: json['instructions']?.toString() ?? '',
+        hasFullSource: json['hasFullSource'] == true,
         enabled: json['enabled'] == true,
         source: json['source']?.toString() ?? 'custom',
         origin: json['origin'] as String?,
         tags: (json['tags'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+      );
+}
+
+enum ReviewEditStrategy {
+  smartSplit('smart-split'),
+  doubleTap('double-tap');
+
+  const ReviewEditStrategy(this.wire);
+  final String wire;
+  static ReviewEditStrategy fromWire(String? raw) =>
+      ReviewEditStrategy.values.firstWhere((e) => e.wire == raw, orElse: () => ReviewEditStrategy.smartSplit);
+}
+
+enum DisplayCornerAdaptationMode {
+  auto('auto'),
+  standard('standard'),
+  largeR('large-r'),
+  compact('compact');
+
+  const DisplayCornerAdaptationMode(this.wire);
+  final String wire;
+  static DisplayCornerAdaptationMode fromWire(String? raw) =>
+      DisplayCornerAdaptationMode.values.firstWhere(
+        (e) => e.wire == raw,
+        orElse: () => DisplayCornerAdaptationMode.auto,
       );
 }
 
@@ -1763,6 +1793,8 @@ class AppSettingsModel {
     this.monet = const MonetSettingsModel(),
     this.haptics = const HapticsSettingsModel(),
     this.scrollScrubber = const ScrollScrubberSettingsModel(),
+    this.reviewEditStrategy = ReviewEditStrategy.smartSplit,
+    this.displayCornerMode = DisplayCornerAdaptationMode.auto,
     this.quickBarWidthFraction = 1.0,
     this.sidebarCornerRadius = 22.0,
     this.cardCornerRadius = 24.0,
@@ -1791,6 +1823,8 @@ class AppSettingsModel {
   final MonetSettingsModel monet;
   final HapticsSettingsModel haptics;
   final ScrollScrubberSettingsModel scrollScrubber;
+  final ReviewEditStrategy reviewEditStrategy;
+  final DisplayCornerAdaptationMode displayCornerMode;
   final double quickBarWidthFraction;
   final double sidebarCornerRadius;
   final double cardCornerRadius;
@@ -1819,6 +1853,8 @@ class AppSettingsModel {
     MonetSettingsModel? monet,
     HapticsSettingsModel? haptics,
     ScrollScrubberSettingsModel? scrollScrubber,
+    ReviewEditStrategy? reviewEditStrategy,
+    DisplayCornerAdaptationMode? displayCornerMode,
     double? quickBarWidthFraction,
     double? sidebarCornerRadius,
     double? cardCornerRadius,
@@ -1847,6 +1883,8 @@ class AppSettingsModel {
       monet: monet ?? this.monet,
       haptics: haptics ?? this.haptics,
       scrollScrubber: scrollScrubber ?? this.scrollScrubber,
+      reviewEditStrategy: reviewEditStrategy ?? this.reviewEditStrategy,
+      displayCornerMode: displayCornerMode ?? this.displayCornerMode,
       quickBarWidthFraction: (quickBarWidthFraction ?? this.quickBarWidthFraction).clamp(0.55, 1.0),
       sidebarCornerRadius: (sidebarCornerRadius ?? this.sidebarCornerRadius).clamp(0.0, 36.0),
       cardCornerRadius: (cardCornerRadius ?? this.cardCornerRadius).clamp(0.0, 36.0),
@@ -1877,6 +1915,8 @@ class AppSettingsModel {
         'monet': monet.toJson(),
         'haptics': haptics.toJson(),
         'scrollScrubber': scrollScrubber.toJson(),
+        'reviewEditStrategy': reviewEditStrategy.wire,
+        'displayCornerMode': displayCornerMode.wire,
         'quickBarWidthFraction': quickBarWidthFraction,
         'sidebarCornerRadius': sidebarCornerRadius,
         'cardCornerRadius': cardCornerRadius,
@@ -1925,6 +1965,8 @@ class AppSettingsModel {
             ? Map<String, dynamic>.from(json['scrollScrubber'] as Map)
             : null,
       ),
+      reviewEditStrategy: ReviewEditStrategy.fromWire(json['reviewEditStrategy'] as String?),
+      displayCornerMode: DisplayCornerAdaptationMode.fromWire(json['displayCornerMode'] as String?),
       quickBarWidthFraction:
           (json['quickBarWidthFraction'] as num?)?.toDouble().clamp(0.55, 1.0) ?? 1.0,
       sidebarCornerRadius:

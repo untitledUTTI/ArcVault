@@ -1,8 +1,12 @@
+import 'dart:io';
+
 import 'package:arcvault_mobile/core/command_history.dart';
 import 'package:arcvault_mobile/core/review_stickers.dart';
+import 'package:arcvault_mobile/core/tutorial_flow.dart';
 import 'package:arcvault_mobile/main.dart';
 import 'package:arcvault_mobile/models/archive_models.dart';
 import 'package:arcvault_mobile/state/app_controller.dart';
+import 'package:arcvault_mobile/widgets/mobile_quick_format_bar.dart';
 import 'package:arcvault_mobile/widgets/review_split_workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -323,6 +327,68 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.bySemanticsLabel('审阅模式菜单'), findsNothing);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        null,
+      );
+    });
+
+    testWidgets('Review Mode quick bar is full-width in-flow and docks flush above keyboard when open',
+        (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('arcvault_review_bar_test_');
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewInsets();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      SharedPreferences.setMockInitialValues({
+        'arcvault_onboarding_completed': true,
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (call) async => tempDir.path,
+      );
+
+      final controller = AppController();
+      for (var i = 0; i < 40 && !controller.isReady; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(controller.isReady, isTrue);
+      expect(controller.activeDoc, isNotNull);
+
+      await tester.pumpWidget(ArcVaultMobileApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('批注与修订'));
+      await tester.pumpAndSettle();
+
+      final closedBarRect = tester.getRect(find.byType(MobileQuickFormatBar));
+      final origPaneRect = tester.getRect(
+        find.byKey(controller.tourTargets.keyFor(TutorialTargetId.revisionOriginalPane)),
+      );
+      expect(closedBarRect.width, 390);
+      expect(origPaneRect.bottom, lessThanOrEqualTo(closedBarRect.top + 0.5));
+      expect(closedBarRect.bottom, lessThan(450));
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+
+      final openBarRect = tester.getRect(find.byType(MobileQuickFormatBar));
+      final reviewPaneRect = tester.getRect(find.byType(ReviewSplitWorkspace));
+      expect(openBarRect.width, 390);
+      expect(openBarRect.bottom, closeTo(544, 0.5));
+      expect(reviewPaneRect.bottom, lessThanOrEqualTo(openBarRect.top + 0.5));
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(

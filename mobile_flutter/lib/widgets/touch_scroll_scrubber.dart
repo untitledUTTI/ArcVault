@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../core/device_layout.dart';
 import '../models/archive_models.dart';
 import '../theme/arc_theme.dart';
 
@@ -128,6 +129,7 @@ class _TouchScrollScrubberState extends State<TouchScrollScrubber> {
     if (!_canScroll && !_dragging) return const SizedBox.shrink();
 
     final t = context.arcTheme;
+    final layout = DeviceLayoutInfo.fromContext(context);
     final handleSize = widget.scrubberSettings.size.toDouble();
     final shape = TouchScrollScrubber.resolveShape(t.themeId, widget.scrubberSettings.shape);
     final headings = TouchScrollScrubber.extractHeadings(widget.documentText);
@@ -140,18 +142,20 @@ class _TouchScrollScrubberState extends State<TouchScrollScrubber> {
       builder: (context, constraints) {
         final trackH = constraints.maxHeight;
         final top = (trackH - handleSize).clamp(0.0, double.infinity) * _ratio;
+        final rightInset = layout.scrubberRightInset;
+        final vInset = layout.scrubberVerticalInset;
 
         return SizedBox(
-          width: handleSize + 10,
+          width: handleSize + 10 + layout.rightPadding,
           height: trackH,
           child: Stack(
             clipBehavior: Clip.none,
             children: [
               // Subtle vertical track
               Positioned(
-                right: handleSize / 2 + 2,
-                top: 10,
-                bottom: 10,
+                right: rightInset + handleSize / 2 - 2,
+                top: vInset,
+                bottom: vInset,
                 child: Container(
                   width: 3,
                   decoration: BoxDecoration(
@@ -162,7 +166,7 @@ class _TouchScrollScrubberState extends State<TouchScrollScrubber> {
               ),
               if (_dragging)
                 Positioned(
-                  right: handleSize + 14,
+                  right: rightInset + handleSize + 10,
                   top: (top - 4).clamp(8.0, math.max(8.0, trackH - 44)),
                   child: ArcSurface(
                     borderRadius: 12,
@@ -195,7 +199,7 @@ class _TouchScrollScrubberState extends State<TouchScrollScrubber> {
                   ),
                 ),
               Positioned(
-                right: 4,
+                right: rightInset,
                 top: top,
                 child: GestureDetector(
                   onVerticalDragStart: (d) {

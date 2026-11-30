@@ -2,8 +2,25 @@ import { useEffect, useMemo, useState } from 'react';
 import type {
   DeviceFormFactor,
   DevicePreviewOverride,
+  DisplayCornerMode,
   PlatformOS,
 } from '../types/archive';
+
+export interface DisplayCornerRadii {
+  topLeft: number;
+  topRight: number;
+  bottomLeft: number;
+  bottomRight: number;
+}
+
+export interface DisplayCornerMetrics {
+  radii: DisplayCornerRadii;
+  topInsetX: number;
+  topInsetY: number;
+  bottomInsetX: number;
+  bottomInsetY: number;
+  concentricRadius: number;
+}
 
 export interface DeviceEnvironment {
   os: PlatformOS;
@@ -21,6 +38,8 @@ export interface DeviceEnvironment {
   viewportWidth: number;
   viewportHeight: number;
   isSimulatedPreview: boolean;
+  cornerMode: DisplayCornerMode;
+  cornerMetrics: DisplayCornerMetrics;
 }
 
 export function detectPlatformOS(
@@ -135,6 +154,131 @@ export function getSimulatedFrameDimensions(
   }
 }
 
+export function computeCornerChordInset(radius: number, distFromEdge: number): number {
+  if (radius <= 0 || distFromEdge >= radius) return 0;
+  const d = Math.max(0, Math.min(radius, radius - distFromEdge));
+  const root = Math.sqrt(Math.max(0, radius * radius - d * d));
+  return Math.max(0, Math.min(radius, Math.round((radius - root) * 10) / 10));
+}
+
+export function resolveDisplayCornerMetrics(params: {
+  os: PlatformOS;
+  formFactor: DeviceFormFactor;
+  mode?: DisplayCornerMode;
+  nativeCorners?: Partial<DisplayCornerRadii> | null;
+}): DisplayCornerMetrics {
+  const { os, formFactor, mode = 'auto', nativeCorners } = params;
+  const zero: DisplayCornerMetrics = {
+    radii: { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 },
+    topInsetX: 0,
+    topInsetY: 0,
+    bottomInsetX: 0,
+    bottomInsetY: 0,
+    concentricRadius: 16,
+  };
+
+  if (formFactor === 'desktop' || mode === 'compact') {
+    return zero;
+  }
+
+  const isPhone = formFactor === 'phone';
+  const cleanNative = {
+    topLeft: Math.max(0, Number(nativeCorners?.topLeft ?? 0) || 0),
+    topRight: Math.max(0, Number(nativeCorners?.topRight ?? 0) || 0),
+    bottomLeft: Math.max(0, Number(nativeCorners?.bottomLeft ?? 0) || 0),
+    bottomRight: Math.max(0, Number(nativeCorners?.bottomRight ?? 0) || 0),
+  };
+  const hasNative =
+    Math.max(
+      cleanNative.topLeft,
+      cleanNative.topRight,
+      cleanNative.bottomLeft,
+      cleanNative.bottomRight,
+    ) > 0;
+
+  let radii: DisplayCornerRadii;
+  if (mode === 'large-r') {
+    const floor = isPhone ? 46 : 30;
+    radii = {
+      topLeft: Math.max(cleanNative.topLeft, floor),
+      topRight: Math.max(cleanNative.topRight, floor),
+      bottomLeft: Math.max(cleanNative.bottomLeft, floor),
+      bottomRight: Math.max(cleanNative.bottomRight, floor),
+    };
+  } else if (mode === 'standard') {
+    const floor = isPhone ? 24 : 18;
+    radii = {
+      topLeft: Math.max(cleanNative.topLeft, floor),
+      topRight: Math.max(cleanNative.topRight, floor),
+      bottomLeft: Math.max(cleanNative.bottomLeft, floor),
+      bottomRight: Math.max(cleanNative.bottomRight, floor),
+    };
+  } else if (hasNative) {
+    radii = cleanNative;
+  } else {
+    const inferred =
+      os === 'ios'
+        ? isPhone
+          ? 44
+          : 22
+        : os === 'ipados'
+          ? 22
+          : os === 'android'
+            ? isPhone
+              ? 38
+              : 24
+            : isPhone
+              ? 38
+              : 22;
+    radii = {
+      topLeft: inferred,
+      topRight: inferred,
+      bottomLeft: inferred,
+      bottomRight: inferred,
+    };
+  }
+
+  const maxTop = Math.max(radii.topLeft, radii.topRight);
+  const maxBottom = Math.max(radii.bottomLeft, radii.bottomRight);
+  const maxAll = Math.max(maxTop, maxBottom);
+  const topInsetY = maxTop > 0 ? Math.round(maxTop * 0.28) : 0;
+  const bottomInsetY = maxBottom > 0 ? Math.round(maxBottom * 0.34) : 0;
+  const topInsetX =
+    maxTop >= 18
+      ? Math.round(
+          computeCornerChordInset(maxTop, Math.max(8, topInsetY)) +
+            Math.min(10, Math.max(4, maxTop * 0.16)),
+        )
+      : 0;
+  const bottomInsetX =
+    maxBottom >= 18
+      ? Math.round(
+          computeCornerChordInset(maxBottom, Math.max(12, bottomInsetY)) +
+            Math.min(10, Math.max(4, maxBottom * 0.16)),
+        )
+      : 0;
+  const concentricRadius =
+    maxAll >= 18
+      ? Math.max(18, Math.min(34, Math.round(maxAll - Math.min(topInsetX, bottomInsetX || topInsetX))))
+      : 16;
+
+  return {
+    radii,
+    topInsetX,
+    topInsetY,
+    bottomInsetX,
+    bottomInsetY,
+    concentricRadius,
+  };
+}
+
+function readNativeDisplayCorners(): Partial<DisplayCornerRadii> | null {
+  if (typeof window === 'undefined') return null;
+  const raw = (window as unknown as { __ARC_NATIVE_DISPLAY_CORNERS__?: Partial<DisplayCornerRadii> })
+    .__ARC_NATIVE_DISPLAY_CORNERS__;
+  return raw ?? null;
+}
+
 function readViewportMetrics() {
   if (typeof window === 'undefined') {
     return {
@@ -161,13 +305,22 @@ function readViewportMetrics() {
 
 export function useDeviceEnvironment(
   override: DevicePreviewOverride = 'auto',
+  cornerMode: DisplayCornerMode = 'auto',
 ): DeviceEnvironment {
   const [metrics, setMetrics] = useState(readViewportMetrics);
+  const [nativeCorners, setNativeCorners] = useState<Partial<DisplayCornerRadii> | null>(
+    readNativeDisplayCorners,
+  );
 
   useEffect(() => {
     const update = () => setMetrics(readViewportMetrics());
+    const updateCorners = (ev: Event) => {
+      const detail = (ev as CustomEvent<Partial<DisplayCornerRadii>>).detail;
+      setNativeCorners(detail ?? readNativeDisplayCorners());
+    };
     window.addEventListener('resize', update);
     window.addEventListener('orientationchange', update);
+    window.addEventListener('arc-display-corners', updateCorners);
     const vv = window.visualViewport;
     vv?.addEventListener('resize', update);
     vv?.addEventListener('scroll', update);
@@ -180,6 +333,7 @@ export function useDeviceEnvironment(
     return () => {
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
+      window.removeEventListener('arc-display-corners', updateCorners);
       vv?.removeEventListener('resize', update);
       vv?.removeEventListener('scroll', update);
       motionMq?.removeEventListener?.('change', update);
@@ -212,6 +366,12 @@ export function useDeviceEnvironment(
     const isTablet = isTabletPortrait || isTabletLandscape;
     const isDesktop = formFactor === 'desktop';
     const isMobileOS = os === 'ios' || os === 'ipados' || os === 'android';
+    const cornerMetrics = resolveDisplayCornerMetrics({
+      os,
+      formFactor,
+      mode: cornerMode,
+      nativeCorners,
+    });
 
     return {
       os,
@@ -229,8 +389,10 @@ export function useDeviceEnvironment(
       viewportWidth: simDims ? simDims.width : metrics.width,
       viewportHeight: simDims ? simDims.height : metrics.height,
       isSimulatedPreview,
+      cornerMode,
+      cornerMetrics,
     };
-  }, [metrics, os, override, isSimulatedPreview]);
+  }, [metrics, os, override, isSimulatedPreview, cornerMode, nativeCorners]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -238,7 +400,20 @@ export function useDeviceEnvironment(
     root.dataset.os = env.os;
     root.dataset.touch = env.isTouch ? 'true' : 'false';
     root.dataset.simulatedPreview = env.isSimulatedPreview ? 'true' : 'false';
+    root.dataset.cornerMode = env.cornerMode;
     root.style.setProperty('--arc-keyboard-offset', `${env.keyboardOffset}px`);
+    root.style.setProperty('--arc-corner-tl', `${env.cornerMetrics.radii.topLeft}px`);
+    root.style.setProperty('--arc-corner-tr', `${env.cornerMetrics.radii.topRight}px`);
+    root.style.setProperty('--arc-corner-bl', `${env.cornerMetrics.radii.bottomLeft}px`);
+    root.style.setProperty('--arc-corner-br', `${env.cornerMetrics.radii.bottomRight}px`);
+    root.style.setProperty('--arc-corner-inset-top-x', `${env.cornerMetrics.topInsetX}px`);
+    root.style.setProperty('--arc-corner-inset-top-y', `${env.cornerMetrics.topInsetY}px`);
+    root.style.setProperty('--arc-corner-inset-bottom-x', `${env.cornerMetrics.bottomInsetX}px`);
+    root.style.setProperty('--arc-corner-inset-bottom-y', `${env.cornerMetrics.bottomInsetY}px`);
+    root.style.setProperty(
+      '--arc-corner-concentric-radius',
+      `${env.cornerMetrics.concentricRadius}px`,
+    );
   }, [env]);
 
   return env;

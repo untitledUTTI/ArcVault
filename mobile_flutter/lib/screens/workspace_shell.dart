@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -228,6 +229,12 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
           if (layout.isCompact) _reviewMode = true;
           break;
 
+        case TutorialSceneId.revisionReview:
+          activateThesis();
+          c.setSplitPreview(false);
+          _reviewMode = true;
+          break;
+
         case TutorialSceneId.snapshotTopbar:
           activateThesis();
           c.setSplitPreview(false);
@@ -364,8 +371,29 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
     final c = widget.controller;
     final t = context.arcTheme;
     final s = c.settings;
-    final layout = DeviceLayoutInfo.fromContext(context);
     final doc = c.activeDoc;
+
+    return ValueListenableBuilder<DisplayCornerRadii>(
+      valueListenable: DisplayCornerMetricsStore.instance.radii,
+      builder: (context, nativeCorners, _) {
+        final layout = DeviceLayoutInfo.fromContext(
+          context,
+          cornerMode: s.displayCornerMode,
+          nativeRadiiOverride: nativeCorners,
+        );
+        return _buildShellWithLayout(context, c, t, s, layout, doc);
+      },
+    );
+  }
+
+  Widget _buildShellWithLayout(
+    BuildContext context,
+    AppController c,
+    ArcThemeTokens t,
+    AppSettingsModel s,
+    DeviceLayoutInfo layout,
+    ArchiveDocument? doc,
+  ) {
 
     // Auto-open share intake modal if native Android/iOS share payload arrived
     if (c.pendingShareText != null && !_sharePromptShown && c.tutorialMode == null) {
@@ -499,6 +527,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                         snapshotBtnKey: c.tourTargets.keyFor(TutorialTargetId.mobileSnapshotBtn),
                         scrollController: _quickFormatScroll,
                         isZh: s.locale.isZh,
+                        cornerMode: s.displayCornerMode,
                         readOnly: doc.isSealed,
                         activeFormat: doc.activeFormat,
                         splitPreview: c.splitPreview,
@@ -582,9 +611,10 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                           ),
                         ),
                         Positioned(
-                          left: 8 - (1.0 - v) * (drawerW + 24),
-                          top: 8,
-                          bottom: 8,
+                          left: layout.drawerLeftInset -
+                              (1.0 - v) * (drawerW + layout.drawerLeftInset + 24),
+                          top: layout.drawerTopInset,
+                          bottom: layout.drawerBottomInset,
                           width: drawerW,
                           child: Opacity(
                             opacity: v.clamp(0.0, 1.0),
@@ -597,6 +627,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                   child: SidebarPanel(
                     controller: c,
                     isDrawer: true,
+                    drawerCornerRadius: layout.drawerCornerRadius(t.sidebarRadius),
                     onCloseDrawer: () => _setDrawerOpen(false),
                     onImportPicked: () => _handleImportPicked(context, c),
                     onOpenVaultLock: () => _openModalAware(
@@ -625,9 +656,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
               // Toast Notification Banner
               if (c.toastMessage != null)
                 Positioned(
-                  top: layout.topPadding + 58,
-                  left: 24,
-                  right: 24,
+                  top: layout.topBarTopPadding + 54,
+                  left: math.max(24.0, layout.topBarLeftInset + 8),
+                  right: math.max(24.0, layout.topBarRightInset + 8),
                   child: IgnorePointer(
                     child: Center(
                       child: ArcSurface(
@@ -649,9 +680,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
 
               // Theme-Integrated Mobile Back-Exit Protection Capsule
               Positioned(
-                left: 16,
-                right: 16,
-                bottom: layout.bottomPadding + (layout.isCompact ? 68 : 24),
+                left: math.max(16.0, layout.bottomBarLeftInset),
+                right: math.max(16.0, layout.bottomBarRightInset),
+                bottom: layout.bottomContentClearance + (layout.isCompact ? 68 : 24),
                 child: IgnorePointer(
                   ignoring: !_backGuardActive,
                   child: Center(
@@ -855,6 +886,11 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
         modalWidget = const SizedBox.shrink();
     }
 
+    final inlineLayout = DeviceLayoutInfo.fromContext(
+      context,
+      cornerMode: c.settings.displayCornerMode,
+    );
+
     return Positioned.fill(
       child: Stack(
         children: [
@@ -862,20 +898,18 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
             onTap: closeInline,
             child: Container(color: Colors.black.withValues(alpha: 0.25)),
           ),
-          SafeArea(
-            child: Align(
-              alignment: modalType == _InlineModalType.timeline
-                  ? Alignment.bottomCenter
-                  : Alignment.center,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  10,
-                  12,
-                  10,
-                  MediaQuery.viewInsetsOf(context).bottom + 10,
-                ),
-                child: modalWidget,
+          Align(
+            alignment: modalType == _InlineModalType.timeline
+                ? Alignment.bottomCenter
+                : Alignment.center,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                inlineLayout.modalLeftInset,
+                inlineLayout.modalTopInset,
+                inlineLayout.modalRightInset,
+                inlineLayout.modalBottomInset(inlineLayout.keyboardInset),
               ),
+              child: modalWidget,
             ),
           ),
         ],
@@ -895,8 +929,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
         0;
 
     return Positioned(
-      top: layout.topPadding + 10,
-      right: layout.isCompact ? 0 : 12,
+      top: layout.reviewOrbTop,
+      right: layout.reviewOrbRight,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         mainAxisSize: MainAxisSize.min,
@@ -1056,6 +1090,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
       controller: c,
       isCompact: true,
       reviewMode: _reviewMode,
+      keyboardOpen: layout.keyboardInset > 100,
       onSetReviewMode: _setReviewMode,
       onRegisterReviewBackHandler: (fn) => _reviewBackHandler = fn,
       onRegisterExitReviewGuard: (fn) => _exitReviewGuard = fn,
@@ -1083,6 +1118,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
         controller: c,
         isCompact: false,
         reviewMode: true,
+        keyboardOpen: layout.keyboardInset > 100,
         onSetReviewMode: _setReviewMode,
         onRegisterReviewBackHandler: (fn) => _reviewBackHandler = fn,
         onRegisterExitReviewGuard: (fn) => _exitReviewGuard = fn,
@@ -1175,9 +1211,12 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                   ),
                   SizedBox(
                     width: _rightSidebarWidth,
-                    child: AnnotationSidebar(
-                      controller: c,
-                      onEnterReviewMode: () => _setReviewMode(true),
+                    child: Padding(
+                      padding: EdgeInsets.only(right: layout.rightPadding),
+                      child: AnnotationSidebar(
+                        controller: c,
+                        onEnterReviewMode: () => _setReviewMode(true),
+                      ),
                     ),
                   ),
                 ],
@@ -1217,7 +1256,12 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
             onTap: () => setState(() => _timelineCollapsed = false),
             child: Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              padding: EdgeInsets.fromLTRB(
+                layout.bottomBarLeftInset,
+                6,
+                layout.bottomBarRightInset,
+                6 + layout.bottomContentClearance,
+              ),
               decoration: BoxDecoration(
                 color: t.bgSurface,
                 border: Border(top: BorderSide(color: t.borderSubtle)),
@@ -1308,15 +1352,21 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          10,
-          24,
-          10,
-          MediaQuery.viewInsetsOf(ctx).bottom + MediaQuery.paddingOf(ctx).bottom + 10,
-        ),
-        child: modal,
-      ),
+      builder: (ctx) {
+        final modalLayout = DeviceLayoutInfo.fromContext(
+          ctx,
+          cornerMode: widget.controller.settings.displayCornerMode,
+        );
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            modalLayout.modalLeftInset,
+            modalLayout.modalTopInset,
+            modalLayout.modalRightInset,
+            modalLayout.modalBottomInset(modalLayout.keyboardInset),
+          ),
+          child: modal,
+        );
+      },
     );
   }
 }

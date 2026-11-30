@@ -7,7 +7,6 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/academic_engines.dart';
-import '../core/annotation_filter.dart';
 import '../core/review_stickers.dart';
 import '../models/archive_models.dart';
 import '../theme/arc_theme.dart';
@@ -39,9 +38,6 @@ class ReviewSplitWorkspace extends StatefulWidget {
     required this.onToggleResolveComment,
     required this.onReplyComment,
     required this.onApplyAiSuggestion,
-    this.onBatchAcceptRevisions,
-    this.onBatchRejectRevisions,
-    this.onBatchResolveComments,
     required this.onHaptic,
     this.tourKey,
     this.onRegisterBackHandler,
@@ -72,9 +68,6 @@ class ReviewSplitWorkspace extends StatefulWidget {
   final ValueChanged<String> onToggleResolveComment;
   final void Function(String id, String text) onReplyComment;
   final void Function(String id, String rewrite) onApplyAiSuggestion;
-  final ValueChanged<Set<String>>? onBatchAcceptRevisions;
-  final ValueChanged<Set<String>>? onBatchRejectRevisions;
-  final ValueChanged<Set<String>>? onBatchResolveComments;
   final ValueChanged<HapticPattern> onHaptic;
   final Key? tourKey;
   final ValueChanged<bool Function()?>? onRegisterBackHandler;
@@ -87,7 +80,6 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   bool _blackboardMode = false;
   final TransformationController _boardTransformCtrl = TransformationController();
   String _boardSearch = '';
-  AnnotationFilterState _annFilter = const AnnotationFilterState();
   bool _showListOverview = false;
   int? _activeSectionPos;
 
@@ -95,7 +87,6 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   ({String annId, String text, String? source, bool error})? _aiPreview;
 
   Map<String, ReviewDraftEntry> _draftsByAnnId = {};
-  final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _boardSearchCtrl = TextEditingController();
   final TextEditingController _draftCtrl = TextEditingController();
   final TextEditingController _customNameCtrl = TextEditingController();
@@ -134,8 +125,6 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   void didUpdateWidget(covariant ReviewSplitWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.docId != widget.docId) {
-      _annFilter = const AnnotationFilterState();
-      _searchCtrl.clear();
       _boardSearch = '';
       _boardSearchCtrl.clear();
       _showListOverview = false;
@@ -152,7 +141,6 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   void dispose() {
     widget.onRegisterBackHandler?.call(null);
     _boardTransformCtrl.dispose();
-    _searchCtrl.dispose();
     _boardSearchCtrl.dispose();
     _draftCtrl.dispose();
     _customNameCtrl.dispose();
@@ -387,10 +375,9 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   @override
   Widget build(BuildContext context) {
     final isZh = widget.settings.locale.isZh;
-    final allStats = countAnnotationStats(widget.annotations);
-    final filteredAnnotations = filterAnnotations(widget.annotations, _annFilter);
-    final filteredStats = countAnnotationStats(filteredAnnotations);
-    final ordered = _orderedAnnotations(filteredAnnotations);
+    final openCount =
+        widget.annotations.where((a) => a.status == AnnotationStatus.open).length;
+    final ordered = _orderedAnnotations(widget.annotations);
     final foundIdx = ordered.indexWhere((a) => a.id == widget.selectedId);
     final activeIdx = foundIdx >= 0 ? foundIdx : 0;
     final current = ordered.isNotEmpty ? ordered[activeIdx] : null;
@@ -418,9 +405,7 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
     return _buildNormalReviewPane(
       context: context,
       isZh: isZh,
-      allStats: allStats,
-      filteredAnnotations: filteredAnnotations,
-      filteredStats: filteredStats,
+      openCount: openCount,
       ordered: ordered,
       activeIdx: activeIdx,
       current: current,
@@ -431,9 +416,7 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   Widget _buildNormalReviewPane({
     required BuildContext context,
     required bool isZh,
-    required AnnotationFilterCounts allStats,
-    required List<AnnotationItem> filteredAnnotations,
-    required AnnotationFilterCounts filteredStats,
+    required int openCount,
     required List<AnnotationItem> ordered,
     required int activeIdx,
     required AnnotationItem? current,
@@ -468,8 +451,8 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
                       children: [
                         Text(
                           isZh
-                              ? '批注与修订 (${filteredStats.open}/${filteredAnnotations.length})'
-                              : 'Review (${filteredStats.open}/${filteredAnnotations.length})',
+                              ? '批注与修订 ($openCount/${widget.annotations.length})'
+                              : 'Review ($openCount/${widget.annotations.length})',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -531,225 +514,16 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
               ),
             ),
 
-            // Filter & Search Toolbar
-            if (widget.annotations.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-                decoration: BoxDecoration(
-                  color: t.bgSurface,
-                  border: Border(bottom: BorderSide(color: t.borderSubtle)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      height: 30,
-                      child: TextField(
-                        controller: _searchCtrl,
-                        onChanged: (val) =>
-                            setState(() => _annFilter = _annFilter.copyWith(query: val)),
-                        style: TextStyle(fontSize: 12, color: t.textPrimary),
-                        decoration: InputDecoration(
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                          prefixIcon: Icon(LucideIcons.search, size: 12, color: t.textMuted),
-                          prefixIconConstraints:
-                              const BoxConstraints(minWidth: 26, minHeight: 26),
-                          suffixIcon: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_annFilter.query.isNotEmpty)
-                                IconButton(
-                                  onPressed: () {
-                                    _searchCtrl.clear();
-                                    setState(() => _annFilter = _annFilter.copyWith(query: ''));
-                                  },
-                                  icon: Icon(LucideIcons.x, size: 12, color: t.textMuted),
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
-                                ),
-                              Padding(
-                                padding: const EdgeInsets.only(right: 6),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                                  decoration: BoxDecoration(
-                                    color: t.bgSubtle,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    '${filteredAnnotations.length}/${allStats.total}',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w600,
-                                      color: t.textSecondary,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          hintText: isZh ? '搜索批注、原文或作者...' : 'Search notes, quotes, authors...',
-                          hintStyle: TextStyle(fontSize: 11.5, color: t.textMuted),
-                          filled: true,
-                          fillColor: t.bgApp,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(color: t.borderSubtle),
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide(color: t.borderSubtle),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 5),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _FilterPill(
-                            label: '${isZh ? '全部' : 'All'} (${allStats.total})',
-                            selected: _annFilter.status == AnnotationStatusFilter.all,
-                            onTap: () => setState(() =>
-                                _annFilter = _annFilter.copyWith(status: AnnotationStatusFilter.all)),
-                          ),
-                          const SizedBox(width: 4),
-                          _FilterPill(
-                            label: '${isZh ? '待处理' : 'Open'} (${allStats.open})',
-                            selected: _annFilter.status == AnnotationStatusFilter.open,
-                            onTap: () => setState(() =>
-                                _annFilter = _annFilter.copyWith(status: AnnotationStatusFilter.open)),
-                          ),
-                          const SizedBox(width: 4),
-                          _FilterPill(
-                            label: '${isZh ? '已处理' : 'Handled'} (${allStats.handled})',
-                            selected: _annFilter.status == AnnotationStatusFilter.handled,
-                            onTap: () => setState(() => _annFilter =
-                                _annFilter.copyWith(status: AnnotationStatusFilter.handled)),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(width: 1, height: 14, color: t.borderSubtle),
-                          const SizedBox(width: 6),
-                          _FilterPill(
-                            label: isZh ? '全类型' : 'Any',
-                            selected: _annFilter.type == AnnotationTypeFilter.all,
-                            onTap: () => setState(() =>
-                                _annFilter = _annFilter.copyWith(type: AnnotationTypeFilter.all)),
-                          ),
-                          const SizedBox(width: 4),
-                          _FilterPill(
-                            label: '${isZh ? '批注' : 'Comment'} (${allStats.comments})',
-                            selected: _annFilter.type == AnnotationTypeFilter.comment,
-                            onTap: () => setState(() =>
-                                _annFilter = _annFilter.copyWith(type: AnnotationTypeFilter.comment)),
-                          ),
-                          const SizedBox(width: 4),
-                          _FilterPill(
-                            label: '${isZh ? '修订' : 'Revision'} (${allStats.revisions})',
-                            selected: _annFilter.type == AnnotationTypeFilter.revision,
-                            onTap: () => setState(() => _annFilter =
-                                _annFilter.copyWith(type: AnnotationTypeFilter.revision)),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (!widget.readOnly &&
-                        (filteredStats.openRevisions > 0 || filteredStats.openComments > 0)) ...[
-                      const SizedBox(height: 5),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          if (filteredStats.openRevisions > 0 &&
-                              widget.onBatchAcceptRevisions != null)
-                            _SmallPaneBtn(
-                              icon: LucideIcons.check,
-                              label: isZh
-                                  ? '批量接受 (${filteredStats.openRevisions})'
-                                  : 'Accept (${filteredStats.openRevisions})',
-                              primary: true,
-                              onTap: () {
-                                final ids = filteredAnnotations
-                                    .where((a) =>
-                                        a.type == AnnotationType.revision &&
-                                        a.status == AnnotationStatus.open)
-                                    .map((a) => a.id)
-                                    .toSet();
-                                widget.onBatchAcceptRevisions!(ids);
-                              },
-                            ),
-                          if (filteredStats.openRevisions > 0 &&
-                              widget.onBatchRejectRevisions != null)
-                            _SmallPaneBtn(
-                              icon: LucideIcons.x,
-                              label: isZh
-                                  ? '批量拒绝 (${filteredStats.openRevisions})'
-                                  : 'Reject (${filteredStats.openRevisions})',
-                              onTap: () {
-                                final ids = filteredAnnotations
-                                    .where((a) =>
-                                        a.type == AnnotationType.revision &&
-                                        a.status == AnnotationStatus.open)
-                                    .map((a) => a.id)
-                                    .toSet();
-                                widget.onBatchRejectRevisions!(ids);
-                              },
-                            ),
-                          if (filteredStats.openComments > 0 &&
-                              widget.onBatchResolveComments != null)
-                            _SmallPaneBtn(
-                              icon: LucideIcons.check,
-                              label: isZh
-                                  ? '批量解决 (${filteredStats.openComments})'
-                                  : 'Resolve (${filteredStats.openComments})',
-                              onTap: () {
-                                final ids = filteredAnnotations
-                                    .where((a) =>
-                                        a.type == AnnotationType.comment &&
-                                        a.status == AnnotationStatus.open)
-                                    .map((a) => a.id)
-                                    .toSet();
-                                widget.onBatchResolveComments!(ids);
-                              },
-                            ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-
             // Body
             Expanded(
               child: current == null
                   ? Center(
                       child: Padding(
                         padding: const EdgeInsets.all(20),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(
-                              widget.annotations.isNotEmpty && _annFilter.isActive
-                                  ? (isZh
-                                      ? '没有符合筛选条件的批注或修订'
-                                      : 'No matching annotations or revisions')
-                                  : (isZh ? '当前文档暂无批注与修订' : 'No annotations or revisions'),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 12.5, color: t.textMuted),
-                            ),
-                            if (widget.annotations.isNotEmpty && _annFilter.isActive) ...[
-                              const SizedBox(height: 8),
-                              OutlinedButton(
-                                onPressed: () {
-                                  _searchCtrl.clear();
-                                  setState(() => _annFilter = const AnnotationFilterState());
-                                },
-                                child: Text(isZh ? '重置筛选' : 'Reset Filters'),
-                              ),
-                            ],
-                          ],
+                        child: Text(
+                          isZh ? '当前文档暂无批注与修订' : 'No annotations or revisions',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 12.5, color: t.textMuted),
                         ),
                       ),
                     )
@@ -2634,20 +2408,18 @@ class _SmallPaneBtn extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
-    this.primary = false,
     this.active = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
-  final bool primary;
   final bool active;
 
   @override
   Widget build(BuildContext context) {
     final t = context.arcTheme;
-    final filled = primary || active;
+    final filled = active;
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: onTap,
@@ -2699,43 +2471,6 @@ class _SmallSquareBtn extends StatelessWidget {
           border: Border.all(color: t.borderSubtle),
         ),
         child: Icon(icon, size: 14, color: t.textPrimary),
-      ),
-    );
-  }
-}
-
-class _FilterPill extends StatelessWidget {
-  const _FilterPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = context.arcTheme;
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-        decoration: BoxDecoration(
-          color: selected ? t.accentSoft : t.bgSubtle,
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: selected ? t.accent : t.borderSubtle),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: selected ? t.accent : t.textSecondary,
-          ),
-        ),
       ),
     );
   }

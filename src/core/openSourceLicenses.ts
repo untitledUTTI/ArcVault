@@ -221,6 +221,18 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
     url: 'https://github.com/op7418/Humanizer-zh',
   },
   {
+    id: 'not-but-killer',
+    name: 'not-but-killer',
+    author: 'untitledUTTI',
+    license: 'Open Source',
+    category: 'frontend',
+    descriptionZh:
+      '中英双语独立版学术写作 Skill，从推理链路与行文中消除防御性“不是……而是……”（not X, but Y）二元转折句式。',
+    descriptionEn:
+      'Independent Chinese & English academic writing skill eliminating defensive "not X, but Y" rhetorical pivots from reasoning and prose.',
+    url: 'https://github.com/untitledUTTI/not-but-killer',
+  },
+  {
     id: 'vite-vitest-ts',
     name: 'TypeScript / Vite / Vitest',
     author: 'Microsoft, Evan You, Anthony Fu',

@@ -317,7 +317,10 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
     final s = c.settings;
     final d = ArcStrings.of(s.locale);
     final mq = MediaQuery.of(context);
-    final layout = DeviceLayoutInfo.fromContext(context);
+    final layout = DeviceLayoutInfo.fromContext(
+      context,
+      cornerMode: s.displayCornerMode,
+    );
 
     if (_phase == TutorialPhase.player) {
       final flowStep = _currentFlowStep;
@@ -1349,8 +1352,10 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
 
     final containerW = mq.size.width;
     final containerH = mq.size.height;
-    final cardWidth =
-        layout.isCompact ? (containerW - 20).clamp(240.0, 420.0) : 390.0;
+    final hMargin = layout.tutorialHorizontalMargin;
+    final cardWidth = layout.isCompact
+        ? (containerW - hMargin * 2).clamp(240.0, 420.0)
+        : 390.0;
 
     final cardPos = TutorialFlow.computeGuideCardPlacement(
       containerWidth: containerW,
@@ -1360,10 +1365,10 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
       cardHeight: _cardSize.height,
       preferredPlacement: step.preferredPlacement,
       forcePlacementBottom: layout.isCompact && step.phoneForceBottom,
-      margin: layout.isCompact ? 10 : 14,
+      margin: hMargin,
       gap: 12,
-      topInset: mq.padding.top,
-      bottomInset: mq.padding.bottom,
+      topInset: layout.tutorialTopInset,
+      bottomInset: layout.tutorialBottomInset,
     );
 
     final nextBtnLabel = isActionGated
@@ -1626,18 +1631,125 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
                                       height: 1.5,
                                       color: t.textSecondary),
                                 ),
-                                if (step.bullets.isNotEmpty) ...[
-                                  const SizedBox(height: 7),
-                                  ...step.bullets.map((b) => Padding(
-                                        padding:
-                                            const EdgeInsets.only(bottom: 3),
-                                        child: Text('• $b',
+                                  if (step.bullets.isNotEmpty) ...[
+                                    const SizedBox(height: 7),
+                                    ...step.bullets.map((b) => Padding(
+                                          padding:
+                                              const EdgeInsets.only(bottom: 3),
+                                          child: Text('• $b',
+                                              style: TextStyle(
+                                                  fontSize: 11.8,
+                                                  height: 1.45,
+                                                  color: t.textPrimary)),
+                                        )),
+                                  ],
+                                  if (step.interactiveKind == 'review-strategy-lab') ...[
+                                    const SizedBox(height: 9),
+                                    Container(
+                                      padding: const EdgeInsets.all(9),
+                                      decoration: BoxDecoration(
+                                        color: t.bgSubtle.withValues(alpha: 0.72),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(color: t.borderSubtle),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '实时切换体验（点上方原文区域测试区别）：',
                                             style: TextStyle(
-                                                fontSize: 11.8,
-                                                height: 1.45,
-                                                color: t.textPrimary)),
-                                      )),
-                                ],
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: t.textPrimary,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Row(
+                                            children: [
+                                              for (final opt in const [
+                                                (
+                                                  id: ReviewEditStrategy.smartSplit,
+                                                  title: '策略 A · 智能防误触',
+                                                  sub: '点高亮定位 · 点正文即改',
+                                                ),
+                                                (
+                                                  id: ReviewEditStrategy.doubleTap,
+                                                  title: '策略 B · 浏览优先',
+                                                  sub: '单击定位 · 双击/铅笔编辑',
+                                                ),
+                                              ]) ...[
+                                                if (opt.id == ReviewEditStrategy.doubleTap)
+                                                  const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: InkWell(
+                                                    borderRadius: BorderRadius.circular(8),
+                                                    onTap: () {
+                                                      c.triggerHaptic(HapticPattern.selection);
+                                                      c.updateSettings(
+                                                        c.settings.copyWith(reviewEditStrategy: opt.id),
+                                                      );
+                                                    },
+                                                    child: Container(
+                                                      padding: const EdgeInsets.symmetric(
+                                                          horizontal: 8, vertical: 7),
+                                                      decoration: BoxDecoration(
+                                                        color: c.settings.reviewEditStrategy == opt.id
+                                                            ? t.accentSoft
+                                                            : t.bgSurface,
+                                                        borderRadius: BorderRadius.circular(8),
+                                                        border: Border.all(
+                                                          color: c.settings.reviewEditStrategy == opt.id
+                                                              ? t.accent
+                                                              : t.borderSubtle,
+                                                          width: c.settings.reviewEditStrategy == opt.id
+                                                              ? 1.5
+                                                              : 1,
+                                                        ),
+                                                      ),
+                                                      child: Column(
+                                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                                        children: [
+                                                          Text(
+                                                            opt.title,
+                                                            style: TextStyle(
+                                                              fontSize: 11.5,
+                                                              fontWeight: FontWeight.w700,
+                                                              color: c.settings.reviewEditStrategy == opt.id
+                                                                  ? t.accent
+                                                                  : t.textPrimary,
+                                                            ),
+                                                          ),
+                                                          const SizedBox(height: 2),
+                                                          Text(
+                                                            opt.sub,
+                                                            style: TextStyle(
+                                                              fontSize: 10.5,
+                                                              color: t.textSecondary,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Text(
+                                            c.settings.reviewEditStrategy == ReviewEditStrategy.smartSplit
+                                                ? '当前为【策略 A】：试试单击蓝色/红色文字（只定位不弹键盘），再单击普通文字（原地直接出光标）。'
+                                                : '当前为【策略 B】：试试单击任意文字（绝不弹键盘），再双击文字或点击段落右上角铅笔图标开始原地改稿。',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              height: 1.4,
+                                              color: t.textSecondary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 if (isActionGated) ...[
                                   const SizedBox(height: 8),
                                   Container(

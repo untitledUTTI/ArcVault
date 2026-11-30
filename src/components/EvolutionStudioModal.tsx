@@ -94,7 +94,7 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
     <div className="arc-modal-backdrop" onClick={onClose}>
       <div className="arc-modal" data-tour="evolution-studio-modal" style={{ width: 'min(940px, 95vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="arc-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
             <div className="arc-segmented">
               <button className={tab === 'heatmap' ? 'active' : ''} onClick={() => setTab('heatmap')}>
                 <Flame size={13} style={{ marginRight: 5 }} />
@@ -107,7 +107,7 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}>
             <button className="arc-btn arc-btn-primary" onClick={handleExportPosterSvg}>
               <Download size={14} />
               <span>{isZh ? '导出演进纪念海报 (.svg)' : 'Export Evolution Poster (.svg)'}</span>
@@ -121,34 +121,34 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
         <div className="arc-modal-body">
           {tab === 'heatmap' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10 }}>
-                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)' }}>
+              <div className="arc-evo-stats-grid">
+                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                     {isZh ? '近 14 天累计改稿输出' : '14-Day Total Output'}
                   </div>
-                  <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
+                  <div className="arc-evo-stat-value">
                     {totalCharsWritten} {isZh ? '字' : 'chars'}
                   </div>
                 </div>
-                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)' }}>
+                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                     {isZh ? '活跃写作天数' : 'Active Writing Days'}
                   </div>
-                  <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
+                  <div className="arc-evo-stat-value">
                     {activeDays} / {activity.length} {isZh ? '天' : 'd'}
                   </div>
                 </div>
-                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)' }}>
+                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                     {isZh ? '最常爆肝时段' : 'Peak Focus Window'}
                   </div>
-                  <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>21:00 - 23:59</div>
+                  <div className="arc-evo-stat-value">21:00 - 23:59</div>
                 </div>
-                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)' }}>
+                <div style={{ padding: 12, borderRadius: 10, background: 'var(--bg-subtle)', minWidth: 0 }}>
                   <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
                     {isZh ? '累计留存快照' : 'Saved Snapshots'}
                   </div>
-                  <div style={{ fontSize: 22, fontWeight: 700, marginTop: 4 }}>
+                  <div className="arc-evo-stat-value">
                     {snapshots.length} {isZh ? '版' : ''}
                   </div>
                 </div>
@@ -165,7 +165,7 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
                 <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 10 }}>
                   {isZh ? '每日写作贡献格（近 14 日）' : 'Daily Writing Activity (Last 14 Days)'}
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(14, 1fr)', gap: 6 }}>
+                <div className="arc-evo-heatmap-grid">
                   {activity.map((day) => {
                     const intensity =
                       day.charsDelta === 0
@@ -243,6 +243,8 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
                   padding: '8px 12px',
                   borderRadius: 8,
                   background: 'var(--bg-subtle)',
@@ -290,7 +292,7 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
                     setPlaying(false);
                     setFrameIdx(Number(e.target.value));
                   }}
-                  style={{ flex: 1, margin: '0 16px' }}
+                  style={{ flex: '1 1 120px', minWidth: 100 }}
                 />
 
                 <div className="arc-segmented">
@@ -304,7 +306,7 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
               </div>
 
               {currentSnap && (
-                <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ fontSize: 12.5, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                   <span>
                     {isZh ? (
                       <>

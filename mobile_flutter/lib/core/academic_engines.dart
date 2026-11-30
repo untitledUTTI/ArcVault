@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import '../models/archive_models.dart';
 import 'diff_engine.dart';
@@ -222,6 +223,36 @@ class SkillRegistry {
           '清除中文文本中的空话、重复、长定语翻译腔与模板化表达，保留事实、确定程度与作者原有声音。',
     ),
     AiSkillModel(
+      id: 'skill_not_but_killer_cn',
+      slug: 'not-but-killer-cn',
+      name: 'Not-But Killer（消除“不是……而是……” · 中文版）',
+      description: '来自 untitledUTTI/not-but-killer 中文版（完整原版按需加载）：从推理链路与最终行文中消除防御性“不是……而是……”二元转折句式（F1–F5）。',
+      category: 'de-ai',
+      language: 'zh',
+      enabled: false,
+      source: 'builtin',
+      hasFullSource: true,
+      origin: 'untitledUTTI/not-but-killer (中文版 · On-Demand)',
+      tags: ['not-but-killer', '中文版', '按需加载原文'],
+      instructions:
+          '彻底消除防御性二元转折句式（不是……而是…… / not X, but Y，覆盖 F1–F5 五类禁用句型），先以「主体 + 机制/发现 + 证据/适用边界」正面构建命题再直述结论；仅在具名证伪、实证阴性结果或正式概念辨析时按白名单使用实质对比，并按 S1–S4 改写命中句。',
+    ),
+    AiSkillModel(
+      id: 'skill_not_but_killer_en',
+      slug: 'not-but-killer-en',
+      name: 'Not-But Killer (English Edition)',
+      description: 'English edition from untitledUTTI/not-but-killer (full SKILL.md loaded on demand): eliminates defensive "not X, but Y" binary-pivot framing (F1–F5) across Chinese and English prose.',
+      category: 'de-ai',
+      language: 'en',
+      enabled: false,
+      source: 'builtin',
+      hasFullSource: true,
+      origin: 'untitledUTTI/not-but-killer (English · On-Demand)',
+      tags: ['not-but-killer', 'English', '按需加载原文'],
+      instructions:
+          'Eliminate defensive binary-pivot framing (not X, but Y / 不是……而是…… across F1–F5) from reasoning chains and prose; construct positive claims as [Subject + Mechanism/Finding + Evidence/Scope], allow contrast only under Whitelist Checks 1–3, and rewrite hits with strategies S1–S4.',
+    ),
+    AiSkillModel(
       id: 'skill_peer_review_rebuttal_pro',
       slug: 'peer-review-rebuttal-pro',
       name: '审稿返修大师（Peer-Review Rebuttal Pro）',
@@ -276,6 +307,102 @@ class SkillRegistry {
 
   static List<AiSkillModel> enabledSkills(List<AiSkillModel>? skills) =>
       resolveMerged(skills).where((s) => s.enabled).toList();
+
+  static const Map<String, String> _builtinSkillAssets = {
+    'not-but-killer-cn': 'assets/skills/not-but-killer-cn.SKILL.md',
+    'not-but-killer-en': 'assets/skills/not-but-killer-en.SKILL.md',
+  };
+
+  static final Map<String, String> _fullSourceCache = <String, String>{};
+
+  static String stripFrontmatter(String raw) {
+    return raw.trim().replaceFirst(RegExp(r'^---\r?\n[\s\S]*?\r?\n---\r?\n?'), '').trim();
+  }
+
+  static Future<String> loadFullInstructions(AiSkillModel skill) async {
+    if (skill.source == 'builtin' && skill.hasFullSource) {
+      final cached = _fullSourceCache[skill.slug];
+      if (cached != null && cached.isNotEmpty) return cached;
+      final assetPath = _builtinSkillAssets[skill.slug];
+      if (assetPath != null) {
+        try {
+          final raw = await rootBundle.loadString(assetPath);
+          final body = stripFrontmatter(raw);
+          if (body.isNotEmpty) {
+            _fullSourceCache[skill.slug] = body;
+            return body;
+          }
+        } catch (_) {
+          // Fall back to lightweight registry summary if asset lookup fails
+        }
+      }
+    }
+    return skill.instructions.trim();
+  }
+
+  static String applyOfflineSkillsToText(String text, List<AiSkillModel> appliedSkills) {
+    if (text.isEmpty || appliedSkills.isEmpty) return text;
+    final slugs = appliedSkills.map((s) => s.slug).toSet();
+    final useNotButKiller =
+        slugs.contains('not-but-killer-cn') || slugs.contains('not-but-killer-en');
+    if (!useNotButKiller) return text;
+
+    final shields = <String>[];
+    String shieldToken(String raw) {
+      final id = '__ARC_SHIELD_${shields.length}__';
+      shields.add(raw);
+      return id;
+    }
+
+    var work = text
+        .replaceAllMapped(RegExp(r'\[@(?:zotero|endnote):\d{3}\]'), (m) => shieldToken(m.group(0)!))
+        .replaceAllMapped(RegExp(r'\$\$[\s\S]+?\$\$'), (m) => shieldToken(m.group(0)!))
+        .replaceAllMapped(RegExp(r'\$[^$\n]+?\$'), (m) => shieldToken(m.group(0)!));
+
+    work = work
+        .replaceAll(RegExp(r'(?:并?不是|并非)(?:因为|由于)[^。！？；\n]{1,40}[，,；;]\s*而是(?:因为|由于)'), '源于')
+        .replaceAll(RegExp(r'(?:并?不在于|并非在于)[^。！？；\n]{1,40}[，,；;]\s*而在于'), '在于')
+        .replaceAll(RegExp(r'(?:并?不是|并非)关于[^。！？；\n]{1,40}[，,；;]\s*而是关于'), '关于')
+        .replaceAll(RegExp(r'(?:并?不意味着|并非意味着)[^。！？；\n]{1,40}[，,；;]\s*而是(?:说明|表明)'), '表明')
+        .replaceAll(RegExp(r'(?:并?不是|并非)[^。！？；\n]{1,40}[，,；;]\s*而是'), '是')
+        .replaceAll(
+          RegExp(r'\bnot\s+because\s+of\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+because\s+of\b', caseSensitive: false),
+          'due to',
+        )
+        .replaceAll(
+          RegExp(r'\bnot\s+because\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+because\b', caseSensitive: false),
+          'because',
+        )
+        .replaceAllMapped(
+          RegExp(r'\b(is|are|was|were)\s+not\s+about\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+about\b', caseSensitive: false),
+          (m) => '${m.group(1)} about',
+        )
+        .replaceAllMapped(
+          RegExp(r'\b(is|are|was|were)\s+not\s+(?:a\s+matter|a\s+question)\s+of\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+(?:of|a\s+matter\s+of|a\s+question\s+of)\b', caseSensitive: false),
+          (m) => '${m.group(1)} a matter of',
+        )
+        .replaceAllMapped(
+          RegExp(r'\b(this)\s+does\s+not\s+(?:mean|imply)\s+[^.!?\n]{1,80}(?:,|;)\s*(?:rather|but\s+rather|instead),?\s*(?:it\s+)?(shows|indicates|suggests)\b', caseSensitive: false),
+          (m) => '${m.group(1)} ${m.group(2)}',
+        )
+        .replaceAllMapped(
+          RegExp(r'\b(is|are|was|were)\s+not\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\b', caseSensitive: false),
+          (m) => '${m.group(1)}',
+        );
+
+    work = work
+        .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+        .replaceAll(RegExp(r'^[，,、\s]+', multiLine: true), '')
+        .replaceAllMapped(RegExp(r'([。；！？])\s*[，,]+'), (m) => m.group(1)!);
+
+    work = work.replaceAllMapped(RegExp(r'__ARC_SHIELD_(\d+)__'), (m) {
+      final idx = int.tryParse(m.group(1) ?? '');
+      if (idx == null || idx < 0 || idx >= shields.length) return '';
+      return shields[idx];
+    });
+
+    return work.trim();
+  }
 }
 
 class ConsistencyChecker {
@@ -540,16 +667,19 @@ class AiGateway {
     final activeSkills = SkillRegistry.enabledSkills(settings.skills);
     final appliedNames = activeSkills.map((s) => s.slug).toList();
 
+    final fullInstructions = activeSkills.isEmpty
+        ? const <String>[]
+        : await Future.wait(activeSkills.map(SkillRegistry.loadFullInstructions));
     final skillPrompt = activeSkills.isEmpty
         ? systemPrompt
-        : '$systemPrompt\n\nActive Skills:\n${activeSkills.map((s) => '- ${s.name}: ${s.instructions}').join('\n')}';
+        : '$systemPrompt\n\n[ACTIVE SKILLS — ON-DEMAND FULL EXECUTION]\n${List.generate(activeSkills.length, (i) => '### Skill ${i + 1}: ${activeSkills[i].name} [${activeSkills[i].slug}]\n${fullInstructions[i]}').join('\n\n')}';
 
     if (settings.aiProvider == 'offline-smart' ||
         (settings.aiProvider == 'openai-compatible' &&
             settings.aiApiKey.trim().isEmpty &&
             allowNetworkFallback)) {
       return AiChatResponse(
-        text: fallback(),
+        text: SkillRegistry.applyOfflineSkillsToText(fallback(), activeSkills),
         source: 'offline-smart',
         appliedSkillNames: appliedNames,
       );
@@ -621,7 +751,7 @@ class AiGateway {
     } catch (_) {
       if (allowNetworkFallback) {
         return AiChatResponse(
-          text: fallback(),
+          text: SkillRegistry.applyOfflineSkillsToText(fallback(), activeSkills),
           source: 'offline-smart',
           appliedSkillNames: appliedNames,
         );

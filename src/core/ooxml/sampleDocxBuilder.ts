@@ -16,7 +16,7 @@ export async function buildSamplePaperDocx(): Promise<Uint8Array> {
   zip.file(
     '[Content_Types].xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/contenttypes">
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
@@ -24,6 +24,7 @@ export async function buildSamplePaperDocx(): Promise<Uint8Array> {
   <Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>
   <Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>
 </Types>`,
+    { createFolders: false },
   );
 
   zip.file(
@@ -32,6 +33,7 @@ export async function buildSamplePaperDocx(): Promise<Uint8Array> {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>`,
+    { createFolders: false },
   );
 
   zip.file(
@@ -42,16 +44,19 @@ export async function buildSamplePaperDocx(): Promise<Uint8Array> {
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>
 </Relationships>`,
+    { createFolders: false },
   );
 
   zip.file(
     'word/styles.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>
+  <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
 </w:styles>`,
+    { createFolders: false },
   );
 
   zip.file(
@@ -68,14 +73,18 @@ export async function buildSamplePaperDocx(): Promise<Uint8Array> {
     <w:p><w:r><w:t>引用文献格式与 Zotero 域代码请保持锁定，回写 Word 前核对一下第 3 章标号。</w:t></w:r></w:p>
   </w:comment>
 </w:comments>`,
+    { createFolders: false },
   );
 
   zip.file(
     'word/footnotes.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:footnote w:id="1"><w:p><w:r><w:t>实验均在单卡 RTX 4090 (24GB) 环境下重复三次取均值。</w:t></w:r></w:p></w:footnote>
+  <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+  <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+  <w:footnote w:id="1"><w:p><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t>实验均在单卡 RTX 4090 (24GB) 环境下重复三次取均值。</w:t></w:r></w:p></w:footnote>
 </w:footnotes>`,
+    { createFolders: false },
   );
 
   zip.file(
@@ -136,6 +145,22 @@ export async function buildSamplePaperDocx(): Promise<Uint8Array> {
     </w:p>
 
     <w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="5000" w:type="pct"/>
+        <w:tblBorders>
+          <w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+        </w:tblBorders>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="3000"/>
+        <w:gridCol w:w="3000"/>
+        <w:gridCol w:w="3000"/>
+      </w:tblGrid>
       <w:tr>
         <w:tc><w:p><w:r><w:t>方法</w:t></w:r></w:p></w:tc>
         <w:tc><w:p><w:r><w:t>准确率</w:t></w:r></w:p></w:tc>
@@ -155,7 +180,8 @@ export async function buildSamplePaperDocx(): Promise<Uint8Array> {
     <w:sectPr/>
   </w:body>
 </w:document>`,
+    { createFolders: false },
   );
 
-  return zip.generateAsync({ type: 'uint8array' });
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

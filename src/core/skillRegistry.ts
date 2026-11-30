@@ -108,6 +108,44 @@ export const BUILTIN_SKILLS: AiSkill[] = [
     ].join('\n'),
   },
   {
+    id: 'skill_not_but_killer_cn',
+    slug: 'not-but-killer-cn',
+    name: 'Not-But Killer（消除“不是……而是……” · 中文版）',
+    description:
+      '来自开源项目 untitledUTTI/not-but-killer 中文版（完整原版按需懒加载）：从推理链路与最终行文中消除防御性“不是……而是……”二元转折句式（F1–F5），支持中英文学术直述。',
+    category: 'de-ai',
+    language: 'zh',
+    enabled: false,
+    source: 'builtin',
+    hasFullSource: true,
+    origin: 'untitledUTTI/not-but-killer (中文版 · On-Demand)',
+    tags: ['not-but-killer', '中文版', '按需加载原文'],
+    instructions: [
+      'Lightweight Registry Summary (Full Chinese not-but-killer-cn SKILL.md loads on demand):',
+      '- 彻底消除防御性二元转折句式（不是……而是…… / not X, but Y，覆盖 F1–F5 五类禁用句型），先以「主体 + 机制/发现 + 证据/适用边界」正面构建命题再直述结论。',
+      '- 保留规范学术限定语与可证伪性；仅在具名证伪、实证阴性结果或正式概念辨析时按白名单使用实质对比，并按 S1–S4 策略改写命中句。',
+    ].join('\n'),
+  },
+  {
+    id: 'skill_not_but_killer_en',
+    slug: 'not-but-killer-en',
+    name: 'Not-But Killer (English Edition)',
+    description:
+      'English edition from untitledUTTI/not-but-killer (full SKILL.md loaded on demand): eliminates defensive "not X, but Y" binary-pivot framing (F1–F5) across Chinese and English academic prose.',
+    category: 'de-ai',
+    language: 'en',
+    enabled: false,
+    source: 'builtin',
+    hasFullSource: true,
+    origin: 'untitledUTTI/not-but-killer (English · On-Demand)',
+    tags: ['not-but-killer', 'English', '按需加载原文'],
+    instructions: [
+      'Lightweight Registry Summary (Full English not-but-killer-en SKILL.md loads on demand):',
+      '- Eliminate defensive binary-pivot framing (not X, but Y / 不是……而是…… across F1–F5) from reasoning chains and prose; construct positive claims as [Subject + Mechanism/Finding + Evidence/Scope].',
+      '- Preserve scholarly modality and falsifiability; allow contrast only under Whitelist Checks 1–3 and rewrite hits with strategies S1–S4.',
+    ].join('\n'),
+  },
+  {
     id: 'skill_peer_review_rebuttal_pro',
     slug: 'peer-review-rebuttal-pro',
     name: '审稿返修大师（Peer-Review Rebuttal Pro）',
@@ -379,6 +417,8 @@ const LAZY_BUILTIN_SKILL_LOADERS: Record<string, () => Promise<{ default: string
   'anti-defensive-writing-en': () => import('./skills/anti-defensive-writing-en.SKILL.md?raw'),
   humanizer: () => import('./skills/blader-humanizer.SKILL.md?raw'),
   'humanizer-zh': () => import('./skills/humanizer-zh.SKILL.md?raw'),
+  'not-but-killer-cn': () => import('./skills/not-but-killer-cn.SKILL.md?raw'),
+  'not-but-killer-en': () => import('./skills/not-but-killer-en.SKILL.md?raw'),
 };
 
 /**
@@ -514,8 +554,10 @@ export function applyOfflineSkillsToText(
     slugs.has('humanizer-zh');
   const useAntiDefensive =
     slugs.has('anti-defensive-writing') || slugs.has('anti-defensive-writing-en');
+  const useNotButKiller =
+    slugs.has('not-but-killer-cn') || slugs.has('not-but-killer-en');
 
-  if (!useDeAi && !useAntiDefensive) {
+  if (!useDeAi && !useAntiDefensive && !useNotButKiller) {
     return text;
   }
 
@@ -560,6 +602,21 @@ export function applyOfflineSkillsToText(
       .replace(/\bmight possibly\b/gi, 'can')
       .replace(/\bin order to\b/gi, 'to')
       .replace(/\bthe fact that\b/gi, 'that');
+  }
+
+  if (useNotButKiller) {
+    work = work
+      .replace(/(?:并?不是|并非)(?:因为|由于)[^。！？；\n]{1,40}[，,；;]\s*而是(?:因为|由于)/g, '源于')
+      .replace(/(?:并?不在于|并非在于)[^。！？；\n]{1,40}[，,；;]\s*而在于/g, '在于')
+      .replace(/(?:并?不是|并非)关于[^。！？；\n]{1,40}[，,；;]\s*而是关于/g, '关于')
+      .replace(/(?:并?不意味着|并非意味着)[^。！？；\n]{1,40}[，,；;]\s*而是(?:说明|表明)/g, '表明')
+      .replace(/(?:并?不是|并非)[^。！？；\n]{1,40}[，,；;]\s*而是/g, '是')
+      .replace(/\bnot\s+because\s+of\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+because\s+of\b/gi, 'due to')
+      .replace(/\bnot\s+because\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+because\b/gi, 'because')
+      .replace(/\b(is|are|was|were)\s+not\s+about\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+about\b/gi, '$1 about')
+      .replace(/\b(is|are|was|were)\s+not\s+(?:a\s+matter|a\s+question)\s+of\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\s+(?:of|a\s+matter\s+of|a\s+question\s+of)\b/gi, '$1 a matter of')
+      .replace(/\b(this)\s+does\s+not\s+(?:mean|imply)\s+[^.!?\n]{1,80}(?:,|;)\s*(?:rather|but\s+rather|instead),?\s*(?:it\s+)?(shows|indicates|suggests)\b/gi, '$1 $2')
+      .replace(/\b(is|are|was|were)\s+not\s+[^.!?\n]{1,80}(?:,|;)\s*(?:but|rather)\b/gi, '$1');
   }
 
   // Normalize accidental double spaces / leading punctuation left by phrase removals

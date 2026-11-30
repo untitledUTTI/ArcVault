@@ -14,6 +14,7 @@ import type { EditorFormat, HapticPattern } from '../types/archive';
 interface MobileQuickFormatBarProps {
   isZh?: boolean;
   inRevisionMode?: boolean;
+  keyboardDocked?: boolean;
   readOnly: boolean;
   activeFormat: EditorFormat;
   splitPreview: boolean;
@@ -36,6 +37,7 @@ interface MobileQuickFormatBarProps {
 export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
   isZh = true,
   inRevisionMode = false,
+  keyboardDocked = false,
   readOnly,
   activeFormat,
   splitPreview,
@@ -56,10 +58,11 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
 }) => {
   return (
     <div
-      className={`arc-mobile-quickbar ${inRevisionMode ? 'is-revision-capsule' : ''}`}
+      className={`arc-mobile-quickbar ${inRevisionMode ? 'is-revision-bar' : ''} ${keyboardDocked ? 'is-keyboard-docked' : ''}`}
       data-tour="mobile-format-bar"
       role="toolbar"
       aria-label={isZh ? '移动端快捷学术工具栏' : 'Mobile Quick Format Bar'}
+      onMouseDown={(e) => e.preventDefault()}
     >
       <div className="arc-mobile-quickbar-scroll">
         <button

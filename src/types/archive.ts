@@ -418,6 +418,7 @@ export interface PhrasebankSettings {
   visibleIcons: PhrasebankCapsuleIconId[];
   collapsed: boolean;
   position?: { x: number; y: number } | null;
+  fabPosition?: { x: number; y: number } | null;
 }
 
 export type PlatformOS = 'windows' | 'macos' | 'ios' | 'ipados' | 'android' | 'web';
@@ -425,6 +426,8 @@ export type PlatformOS = 'windows' | 'macos' | 'ios' | 'ipados' | 'android' | 'w
 export type DeviceFormFactor = 'phone' | 'tablet-portrait' | 'tablet-landscape' | 'desktop';
 
 export type DevicePreviewOverride = 'auto' | DeviceFormFactor;
+
+export type DisplayCornerMode = 'auto' | 'standard' | 'large-r' | 'compact';
 
 export type HapticIntensity = 'off' | 'gentle' | 'standard';
 
@@ -533,6 +536,8 @@ export interface SyncSettings {
 
 export type AiThinkingEffort = 'low' | 'medium' | 'high';
 
+export type ReviewEditStrategy = 'smart-split' | 'double-tap';
+
 export interface AppSettings {
   theme: ThemeId;
   locale: Locale;
@@ -558,7 +563,9 @@ export interface AppSettings {
   haptics?: HapticsSettings;
   gyroscope?: GyroscopeSettings;
   scrollScrubber?: ScrollScrubberSettings;
+  reviewEditStrategy?: ReviewEditStrategy;
   devicePreview?: DevicePreviewOverride;
+  displayCornerMode?: DisplayCornerMode;
   sync?: SyncSettings;
   biometricEnabled?: boolean;
 }

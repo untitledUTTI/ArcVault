@@ -3,13 +3,32 @@ package com.arcvault.app
 import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
+import android.view.RoundedCorner
+import android.view.WindowInsets
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import java.util.Locale
 
 class MainActivity : TauriActivity() {
   private var activeWebView: WebView? = null
+
+  private fun injectDisplayCorners(webView: WebView, insets: WindowInsets?) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || insets == null) return
+    val density = resources.displayMetrics.density.toDouble().coerceAtLeast(1.0)
+    val tl = (insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0) / density
+    val tr = (insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0) / density
+    val bl = (insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0) / density
+    val br = (insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0) / density
+    val js = String.format(
+      Locale.US,
+      "(function(){var c={topLeft:%.2f,topRight:%.2f,bottomLeft:%.2f,bottomRight:%.2f};window.__ARC_NATIVE_DISPLAY_CORNERS__=c;window.dispatchEvent(new CustomEvent('arc-display-corners',{detail:c}));})();",
+      tl, tr, bl, br,
+    )
+    webView.post { webView.evaluateJavascript(js, null) }
+  }
 
   private val backCallback = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
@@ -41,6 +60,13 @@ class MainActivity : TauriActivity() {
     webView.isHapticFeedbackEnabled = true
     webView.addJavascriptInterface(ArcNativeHaptics(webView), "__ARC_ANDROID_HAPTICS__")
     webView.addJavascriptInterface(ArcAndroidBackBridge(this), "__ARC_ANDROID_BACK__")
+    ViewCompat.setOnApplyWindowInsetsListener(webView) { view, compatInsets ->
+      injectDisplayCorners(webView, compatInsets.toWindowInsets())
+      ViewCompat.onApplyWindowInsets(view, compatInsets)
+    }
+    webView.post {
+      injectDisplayCorners(webView, webView.rootWindowInsets)
+    }
   }
 }
 

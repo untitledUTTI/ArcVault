@@ -19,6 +19,8 @@ describe('AI Skill Registry, Loader & Execution Helpers', () => {
       'anti-defensive-writing-en',
       'humanizer',
       'humanizer-zh',
+      'not-but-killer-cn',
+      'not-but-killer-en',
       'peer-review-rebuttal-pro',
       'latex-citation-guardian',
     ]);
@@ -133,6 +135,8 @@ tags: [IEEE, de-ai]
       'anti-defensive-writing-en',
       'humanizer',
       'humanizer-zh',
+      'not-but-killer-cn',
+      'not-but-killer-en',
     ]) {
       const entry = BUILTIN_SKILLS.find((s) => s.slug === slug)!;
       expect(entry.hasFullSource).toBe(true);
@@ -173,5 +177,51 @@ tags: [IEEE, de-ai]
     expect(rewriteComposed.appliedSkills.map((s) => s.slug)).toEqual(['humanizer']);
     expect(rewriteComposed.systemPrompt).toContain('# Humanizer: remove AI writing patterns');
     expect(rewriteComposed.systemPrompt).not.toContain('peer-review-rebuttal-pro');
+  });
+
+  it('keeps not-but-killer-cn and not-but-killer-en independent with full reference banks & offline cleanup', async () => {
+    const cnEntry = BUILTIN_SKILLS.find((s) => s.slug === 'not-but-killer-cn')!;
+    const enEntry = BUILTIN_SKILLS.find((s) => s.slug === 'not-but-killer-en')!;
+    expect(cnEntry.id).not.toBe(enEntry.id);
+    expect(cnEntry.language).toBe('zh');
+    expect(enEntry.language).toBe('en');
+
+    const fullCn = await loadSkillFullInstructions(cnEntry);
+    expect(fullCn).toContain('# not-but-killer-cn');
+    expect(fullCn).toContain('五类禁用句型');
+    expect(fullCn).toContain('七大典型学科场景改写示例');
+
+    const fullEn = await loadSkillFullInstructions(enEntry);
+    expect(fullEn).toContain('# not-but-killer-en');
+    expect(fullEn).toContain('Five Prohibited Pattern Families');
+    expect(fullEn).toContain('Disciplinary Before/After Rewrite Bank');
+
+    // Enabling only CN injects only not-but-killer-cn
+    const onlyCnSkills = resolveMergedSkills([
+      { ...cnEntry, enabled: true },
+    ]);
+    const cnComposed = await composeSystemPromptWithSkillsAsync('Rewrite prose.', onlyCnSkills, 'rewrite');
+    expect(cnComposed.appliedSkills.map((s) => s.slug)).toEqual(['not-but-killer-cn']);
+    expect(cnComposed.systemPrompt).toContain('# not-but-killer-cn');
+    expect(cnComposed.systemPrompt).not.toContain('# not-but-killer-en');
+
+    // Enabling only EN injects only not-but-killer-en
+    const onlyEnSkills = resolveMergedSkills([
+      { ...enEntry, enabled: true },
+    ]);
+    const enComposed = await composeSystemPromptWithSkillsAsync('Rewrite prose.', onlyEnSkills, 'rewrite');
+    expect(enComposed.appliedSkills.map((s) => s.slug)).toEqual(['not-but-killer-en']);
+    expect(enComposed.systemPrompt).toContain('# not-but-killer-en');
+    expect(enComposed.systemPrompt).not.toContain('# not-but-killer-cn');
+
+    const draft =
+      '性能提升不是因为激进缓存，而是因为无锁队列分区 [@zotero:001]。The gain is not because of caching, but because of batching for $E = mc^2$.';
+    const cleaned = applyOfflineSkillsToText(draft, [cnEntry]);
+    expect(cleaned).not.toContain('不是因为激进缓存，而是因为');
+    expect(cleaned).toContain('源于');
+    expect(cleaned).not.toContain('not because of caching, but because of');
+    expect(cleaned).toContain('due to');
+    expect(cleaned).toContain('[@zotero:001]');
+    expect(cleaned).toContain('$E = mc^2$');
   });
 });

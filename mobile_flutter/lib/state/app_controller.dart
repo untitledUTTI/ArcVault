@@ -13,6 +13,7 @@ import '../core/academic_engines.dart';
 import '../core/cas_store.dart';
 import '../core/command_history.dart';
 import '../core/demo_seed.dart';
+import '../core/device_layout.dart';
 import '../core/diff_engine.dart';
 import '../core/haptics_service.dart';
 import '../core/office_parser.dart';
@@ -30,6 +31,7 @@ class AppController extends ChangeNotifier {
   }
 
   static const _shareChannel = MethodChannel('com.arcvault.mobile/share_intake');
+  static const _displayChannel = MethodChannel('com.arcvault.mobile/display_metrics');
 
   late final List<Space> _spaces;
   CasObjectStore _cas = CasObjectStore();
@@ -215,6 +217,26 @@ class AppController extends ChangeNotifier {
       if (payload != null) {
         _pendingShareTitle = payload['title']?.toString();
         _pendingShareText = payload['text']?.toString();
+        notifyListeners();
+      }
+    }).catchError((_) {});
+
+    _setupDisplayCornerListener();
+  }
+
+  void _setupDisplayCornerListener() {
+    _displayChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onCornerRadiiChanged' && call.arguments is Map) {
+        final next = DisplayCornerRadii.fromMap(
+          Map<Object?, Object?>.from(call.arguments as Map),
+        );
+        DisplayCornerMetricsStore.instance.update(next);
+        notifyListeners();
+      }
+    });
+    _displayChannel.invokeMapMethod<Object?, Object?>('getDisplayCornerRadii').then((raw) {
+      if (raw != null) {
+        DisplayCornerMetricsStore.instance.update(DisplayCornerRadii.fromMap(raw));
         notifyListeners();
       }
     }).catchError((_) {});

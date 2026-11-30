@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeCornerChordInset,
   detectPlatformOS,
   formatShortcut,
   resolveDeviceFormFactor,
+  resolveDisplayCornerMetrics,
 } from '../../platform/device';
 import {
   DEFAULT_HAPTICS,
@@ -320,5 +322,46 @@ describe('TouchScrollScrubber Math Helpers', () => {
     expect(isArticleScrollContainer(makeMockEl(['arc-annotation-comment-body'], '.arc-annotation-pane'))).toBe(false);
     expect(isArticleScrollContainer(makeMockEl(['arc-settings-content'], '.arc-modal'))).toBe(false);
     expect(isArticleScrollContainer(makeMockEl(['arc-doc-list'], '.arc-sidebar'))).toBe(false);
+  });
+
+  it('computes chord insets and resolves display R-corner metrics across desktop, phone, and tablet', () => {
+    expect(computeCornerChordInset(48, 0)).toBe(48);
+    expect(computeCornerChordInset(48, 48)).toBe(0);
+    expect(computeCornerChordInset(0, 10)).toBe(0);
+
+    const desktop = resolveDisplayCornerMetrics({
+      os: 'windows',
+      formFactor: 'desktop',
+      mode: 'auto',
+    });
+    expect(desktop.topInsetX).toBe(0);
+    expect(desktop.bottomInsetY).toBe(0);
+
+    const androidNative = resolveDisplayCornerMetrics({
+      os: 'android',
+      formFactor: 'phone',
+      mode: 'auto',
+      nativeCorners: { topLeft: 52, topRight: 52, bottomLeft: 52, bottomRight: 52 },
+    });
+    expect(androidNative.radii.topLeft).toBe(52);
+    expect(androidNative.topInsetX).toBeGreaterThan(20);
+    expect(androidNative.bottomInsetY).toBeGreaterThanOrEqual(17);
+
+    const tabletLargeR = resolveDisplayCornerMetrics({
+      os: 'ipados',
+      formFactor: 'tablet-landscape',
+      mode: 'large-r',
+    });
+    expect(tabletLargeR.radii.topLeft).toBeGreaterThanOrEqual(30);
+    expect(tabletLargeR.topInsetX).toBeGreaterThan(0);
+
+    const compactPhone = resolveDisplayCornerMetrics({
+      os: 'ios',
+      formFactor: 'phone',
+      mode: 'compact',
+      nativeCorners: { topLeft: 48, topRight: 48, bottomLeft: 48, bottomRight: 48 },
+    });
+    expect(compactPhone.topInsetX).toBe(0);
+    expect(compactPhone.bottomInsetY).toBe(0);
   });
 });

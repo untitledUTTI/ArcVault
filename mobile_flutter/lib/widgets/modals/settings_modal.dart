@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
@@ -6,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/academic_engines.dart';
+import '../../core/device_layout.dart';
 import '../../core/open_source_licenses.dart';
 import '../../core/tutorial_flow.dart';
 import '../../i18n/dictionaries.dart';
@@ -95,7 +97,10 @@ class _SettingsModalState extends State<SettingsModal> {
     final s = c.settings;
     final d = ArcStrings.of(s.locale);
     final isZh = s.locale.isZh;
-    final mq = MediaQuery.of(context);
+    final layout = DeviceLayoutInfo.fromContext(
+      context,
+      cornerMode: s.displayCornerMode,
+    );
 
     return Scaffold(
       key: c.tourTargets.keyFor(TutorialTargetId.settingsModal),
@@ -104,7 +109,12 @@ class _SettingsModalState extends State<SettingsModal> {
         children: [
           // Immersive Top Header
           Container(
-            padding: EdgeInsets.fromLTRB(12, mq.padding.top + 8, 8, 10),
+            padding: EdgeInsets.fromLTRB(
+              layout.topBarLeftInset,
+              layout.topBarTopPadding + 2,
+              layout.topBarRightInset,
+              10,
+            ),
             decoration: BoxDecoration(
               color: t.bgSurface,
               border: Border(bottom: BorderSide(color: t.borderSubtle)),
@@ -137,7 +147,10 @@ class _SettingsModalState extends State<SettingsModal> {
             ),
             child: ListView(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: EdgeInsets.symmetric(
+                horizontal: math.max(10.0, layout.horizontalContentInset - 4),
+                vertical: 6,
+              ),
               children: [
                 _tabChip(SettingsTab.appearance, LucideIcons.palette, isZh ? '外观与主题' : 'Themes'),
                 _tabChip(SettingsTab.typography, LucideIcons.type, isZh ? '字体排版' : 'Typography'),
@@ -153,16 +166,16 @@ class _SettingsModalState extends State<SettingsModal> {
           Expanded(
             child: ListView(
               padding: EdgeInsets.fromLTRB(
+                layout.horizontalContentInset,
                 14,
-                14,
-                14,
-                24 + mq.padding.bottom,
+                layout.horizontalContentInset,
+                24 + layout.bottomContentClearance,
               ),
               children: [
                 if (_tab == SettingsTab.appearance) ..._buildAppearanceTab(c, s, d, t, isZh),
                 if (_tab == SettingsTab.typography) ..._buildTypographyTab(c, s, t, isZh),
                 if (_tab == SettingsTab.archive) ..._buildArchiveTab(c, s, t, isZh),
-                if (_tab == SettingsTab.device) ..._buildDeviceTab(c, s, t, isZh),
+                if (_tab == SettingsTab.device) ..._buildDeviceTab(c, s, t, isZh, layout),
                 if (_tab == SettingsTab.ai) ..._buildAiTab(c, s, t, isZh),
                 if (_tab == SettingsTab.about) ..._buildAboutTab(t, isZh),
               ],
@@ -568,13 +581,72 @@ class _SettingsModalState extends State<SettingsModal> {
     ];
   }
 
-  List<Widget> _buildDeviceTab(AppController c, AppSettingsModel s, ArcThemeTokens t, bool isZh) {
+  List<Widget> _buildDeviceTab(
+    AppController c,
+    AppSettingsModel s,
+    ArcThemeTokens t,
+    bool isZh,
+    DeviceLayoutInfo layout,
+  ) {
+    String cornerModeLabel(DisplayCornerAdaptationMode m) {
+      switch (m) {
+        case DisplayCornerAdaptationMode.auto:
+          return isZh ? '自动适配（推荐）' : 'Auto (Recommended)';
+        case DisplayCornerAdaptationMode.standard:
+          return isZh ? '标准圆角' : 'Standard';
+        case DisplayCornerAdaptationMode.largeR:
+          return isZh ? '大 R 角增强' : 'Large R-Corner';
+        case DisplayCornerAdaptationMode.compact:
+          return isZh ? '紧凑关闭' : 'Compact Off';
+      }
+    }
+
     return [
       ArcCardSurface(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    isZh ? '大 R 角屏幕避让适配' : 'Display R-Corner Adaptation',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary),
+                  ),
+                ),
+                Text(
+                  isZh
+                      ? '当前生效 ${layout.cornerRadii.maxAll.round()}dp'
+                      : 'Active ${layout.cornerRadii.maxAll.round()}dp',
+                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.accent),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              isZh
+                  ? '自动读取 Android 12+ 屏幕硬件圆角半径与 iPhone/iPad 安全区，自适应缩进顶栏、底栏、悬浮抽屉与弹窗边角。'
+                  : 'Reads Android 12+ hardware display corner radii and iOS/iPadOS safe areas to keep bars, drawers, and sheets clear of large rounded corners.',
+              style: TextStyle(fontSize: 11.5, color: t.textSecondary, height: 1.45),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final cm in DisplayCornerAdaptationMode.values)
+                  ChoiceChip(
+                    label: Text(cornerModeLabel(cm), style: const TextStyle(fontSize: 11.5)),
+                    selected: s.displayCornerMode == cm,
+                    onSelected: (_) {
+                      c.triggerHaptic(HapticPattern.selection);
+                      c.updateSettings(s.copyWith(displayCornerMode: cm));
+                    },
+                  ),
+              ],
+            ),
+            const Divider(height: 22),
             Text(isZh ? '底部快捷功能栏' : 'Bottom Quick Format Bar',
                 style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
             _sliderRow(
@@ -633,6 +705,75 @@ class _SettingsModalState extends State<SettingsModal> {
                   ),
               ],
             ),
+            const Divider(height: 22),
+            Text(isZh ? '审阅模式原文编辑防误触策略' : 'Review Mode Inline Editing Strategy',
+                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
+            const SizedBox(height: 4),
+            Text(
+              isZh
+                  ? '审阅模式支持在原文上直接原地改稿（零闪烁、自适应长段落且保留蓝/红高亮）。选择点击原文时的键盘呼出策略：'
+                  : 'Edit paragraphs directly inline in Review Mode. Choose how taps interact with highlights and text:',
+              style: TextStyle(fontSize: 11.5, color: t.textSecondary, height: 1.45),
+            ),
+            const SizedBox(height: 8),
+            for (final opt in const [
+              (
+                id: ReviewEditStrategy.smartSplit,
+                zhTitle: '策略 A · 分区域智能防误触（推荐）',
+                enTitle: 'Strategy A · Smart Region Split (Recommended)',
+                zhDesc: '点蓝/红高亮只定位批注、不弹键盘；点普通正文直接原地落光标改稿；双击高亮也可编辑。',
+                enDesc: 'Tap blue/red highlights to locate notes without keyboard; tap body text to edit; double-tap highlights to edit.',
+              ),
+              (
+                id: ReviewEditStrategy.doubleTap,
+                zhTitle: '策略 B · 浏览优先 / 双击编辑',
+                enTitle: 'Strategy B · Browse First / Double-Tap',
+                zhDesc: '单击段落任意处只浏览定位、绝不误弹键盘；双击段落任意处（或点右上角铅笔图标）进入原地编辑。',
+                enDesc: 'Single taps only browse & locate without keyboard; double-tap or tap the pencil icon to edit inline.',
+              ),
+            ])
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () {
+                    c.triggerHaptic(HapticPattern.selection);
+                    c.updateSettings(s.copyWith(reviewEditStrategy: opt.id));
+                  },
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: s.reviewEditStrategy == opt.id
+                          ? t.accentSoft
+                          : t.bgApp,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: s.reviewEditStrategy == opt.id ? t.accent : t.borderSubtle,
+                        width: s.reviewEditStrategy == opt.id ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isZh ? opt.zhTitle : opt.enTitle,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: s.reviewEditStrategy == opt.id ? t.accent : t.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          isZh ? opt.zhDesc : opt.enDesc,
+                          style: TextStyle(fontSize: 11.5, color: t.textSecondary, height: 1.4),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             const Divider(height: 22),
             Wrap(
               spacing: 8,
@@ -980,26 +1121,59 @@ class _SettingsModalState extends State<SettingsModal> {
       const SizedBox(height: 12),
       ArcCardSurface(
         padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(isZh ? '内置学术与降 AI Skills' : 'Built-in Academic & De-AI Skills',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
-            const SizedBox(height: 6),
-            ...s.skills.map((sk) => SwitchListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(sk.name, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.textPrimary)),
-                  subtitle: Text(sk.description, style: TextStyle(fontSize: 11, color: t.textMuted)),
-                  value: sk.enabled,
-                  onChanged: (v) {
-                    final next = s.skills
-                        .map((item) => item.id == sk.id ? item.copyWith(enabled: v) : item)
-                        .toList();
-                    c.updateSettings(s.copyWith(skills: next));
-                  },
-                )),
-          ],
+        child: Builder(
+          builder: (context) {
+            final mergedSkills = SkillRegistry.resolveMerged(s.skills);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(isZh ? '内置学术与降 AI Skills' : 'Built-in Academic & De-AI Skills',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
+                const SizedBox(height: 6),
+                ...mergedSkills.map((sk) {
+                  final langLabel = sk.language == 'zh'
+                      ? (isZh ? '中文' : 'ZH')
+                      : sk.language == 'en'
+                          ? 'English'
+                          : (isZh ? '中英双语' : 'ZH/EN');
+                  return SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            sk.name,
+                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.textPrimary),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: t.accentSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            langLabel,
+                            style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: t.accent),
+                          ),
+                        ),
+                      ],
+                    ),
+                    subtitle: Text(sk.description, style: TextStyle(fontSize: 11, color: t.textMuted)),
+                    value: sk.enabled,
+                    onChanged: (v) {
+                      final next = mergedSkills
+                          .map((item) => item.id == sk.id ? item.copyWith(enabled: v) : item)
+                          .toList();
+                      c.updateSettings(s.copyWith(skills: next));
+                    },
+                  );
+                }),
+              ],
+            );
+          },
         ),
       ),
     ];

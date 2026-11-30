@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
-import { Check, GraduationCap, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { Check, GraduationCap, Pencil, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
 import {
   DocumentEditor,
   type AnchorGeometry,
@@ -299,6 +299,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const revisionSplitRef = useRef<HTMLDivElement>(null);
   const revisionParaScrollRef = useRef<HTMLDivElement>(null);
   const activeParaTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const paraTextareaMapRef = useRef<Map<number, HTMLTextAreaElement>>(new Map());
+  const paraMirrorMapRef = useRef<Map<number, HTMLDivElement>>(new Map());
+  const lastRevTapRef = useRef<{ paraStart: number; time: number; x: number; y: number } | null>(null);
+  const longPressFiredRevRef = useRef(false);
 
   // Shared sticker library & per-doc archive stickers
   const [customStickers, setCustomStickers] = useState<RevisionStickerDef[]>(loadCustomStickers);
@@ -356,21 +360,32 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       return;
     }
     const baseHeightRef = { current: window.visualViewport?.height ?? window.innerHeight };
+    const baseWidthRef = { current: window.visualViewport?.width ?? window.innerWidth };
     const checkViewport = () => {
       const vv = window.visualViewport;
       const currentH = vv ? vv.height : window.innerHeight;
-      if (currentH > baseHeightRef.current) {
+      const currentW = vv ? vv.width : window.innerWidth;
+      if (Math.abs(currentW - baseWidthRef.current) > 40) {
+        baseWidthRef.current = currentW;
+        baseHeightRef.current = currentH;
+      } else if (currentH > baseHeightRef.current) {
         baseHeightRef.current = currentH;
       }
-      const delta = baseHeightRef.current - currentH;
+      const layoutDelta = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+      const delta = Math.max(baseHeightRef.current - currentH, layoutDelta);
       setKeyboardOpen(delta > 120);
     };
+    checkViewport();
     const vv = window.visualViewport;
     vv?.addEventListener('resize', checkViewport);
+    vv?.addEventListener('scroll', checkViewport);
     window.addEventListener('resize', checkViewport);
+    window.addEventListener('orientationchange', checkViewport);
     return () => {
       vv?.removeEventListener('resize', checkViewport);
+      vv?.removeEventListener('scroll', checkViewport);
       window.removeEventListener('resize', checkViewport);
+      window.removeEventListener('orientationchange', checkViewport);
     };
   }, [revisionMode]);
   const [anchors, setAnchors] = useState<Record<string, AnchorGeometry>>({});
@@ -888,11 +903,78 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     return () => document.removeEventListener('selectionchange', clearRevLp);
   }, []);
 
-  const focusParaEditor = useCallback((paraStart: number) => {
+  const getCharOffsetAtPoint = useCallback(
+    (container: HTMLElement | null, clientX: number, clientY: number, fallbackLength: number): number => {
+      if (!container) return fallbackLength;
+      try {
+        let rangeNode: Node | null = null;
+        let rangeOffset = 0;
+        const ownerDoc = container.ownerDocument as Document & {
+          caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+          caretRangeFromPoint?: (x: number, y: number) => Range | null;
+        };
+        if (typeof ownerDoc.caretPositionFromPoint === 'function') {
+          const pos = ownerDoc.caretPositionFromPoint(clientX, clientY);
+          if (pos) {
+            rangeNode = pos.offsetNode;
+            rangeOffset = pos.offset;
+          }
+        } else if (typeof ownerDoc.caretRangeFromPoint === 'function') {
+          const range = ownerDoc.caretRangeFromPoint(clientX, clientY);
+          if (range) {
+            rangeNode = range.startContainer;
+            rangeOffset = range.startOffset;
+          }
+        }
+        if (!rangeNode || !container.contains(rangeNode)) return fallbackLength;
+
+        const walker = ownerDoc.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        let total = 0;
+        let node = walker.nextNode();
+        while (node) {
+          const raw = node.textContent ?? '';
+          const textLen = raw.replace(/\u200B/g, '').length;
+          if (node === rangeNode) {
+            return Math.max(0, Math.min(fallbackLength, total + Math.min(textLen, rangeOffset)));
+          }
+          total += textLen;
+          node = walker.nextNode();
+        }
+        if (rangeNode.nodeType === Node.ELEMENT_NODE) {
+          return Math.max(0, Math.min(fallbackLength, total));
+        }
+      } catch {
+        // ignore browser caret API edge cases
+      }
+      return fallbackLength;
+    },
+    [],
+  );
+
+  const focusParaEditor = useCallback((paraStart: number, cursorOffset?: number) => {
     setEditingParaStart(paraStart);
+    const ta = paraTextareaMapRef.current.get(paraStart) ?? activeParaTextareaRef.current;
+    if (ta) {
+      ta.readOnly = false;
+      ta.tabIndex = 0;
+      ta.focus({ preventScroll: true });
+      if (typeof cursorOffset === 'number') {
+        const clamped = Math.max(0, Math.min(ta.value.length, cursorOffset));
+        ta.setSelectionRange(clamped, clamped);
+      }
+      ta.scrollTop = 0;
+      return;
+    }
     window.setTimeout(() => {
-      activeParaTextareaRef.current?.focus();
-    }, 40);
+      const delayedTa = paraTextareaMapRef.current.get(paraStart) ?? activeParaTextareaRef.current;
+      if (!delayedTa) return;
+      delayedTa.focus({ preventScroll: true });
+      if (typeof cursorOffset === 'number') {
+        const clamped = Math.max(0, Math.min(delayedTa.value.length, cursorOffset));
+        delayedTa.setSelectionRange(clamped, clamped);
+      }
+      delayedTa.scrollTop = 0;
+    }, 30);
   }, []);
 
   const buildParaConfirmState = useCallback(
@@ -1140,11 +1222,6 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             key={item.ann.id}
             data-ann-id={item.ann.id}
             className={cls}
-            onClick={(e) => {
-              e.stopPropagation();
-              onHaptic?.('selection');
-              setSelectedId(item.ann.id);
-            }}
           >
             {p.text.slice(start, item.relEnd)}
           </span>,
@@ -1155,13 +1232,45 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     if (cursor < p.text.length) {
       nodes.push(p.text.slice(cursor));
     }
+    if (p.text.length === 0 || p.text.endsWith('\n')) {
+      nodes.push('\u200B');
+    }
     return nodes;
+  };
+
+  const reviewStrategy = settings.reviewEditStrategy ?? 'smart-split';
+
+  const startParagraphEditSession = (
+    p: { start: number; end: number; text: string; anns: typeof doc.annotations },
+    cursorOffset?: number,
+    annIdHint?: string,
+  ) => {
+    if (doc.isSealed) return;
+    if (paraSessionRef.current && paraSessionRef.current.paraStart !== p.start && paraSessionRef.current.dirty) {
+      setPendingParaConfirm((prev) => prev ?? buildParaConfirmState(paraSessionRef.current!));
+      return;
+    }
+    if (!paraSessionRef.current || paraSessionRef.current.paraStart !== p.start) {
+      paraSessionRef.current = {
+        paraStart: p.start,
+        annId:
+          annIdHint ??
+          (selectedId && p.anns.some((a) => a.id === selectedId) ? selectedId : p.anns[0].id),
+        originalFullText: currentText,
+        originalParaText: p.text,
+        latestParaText: p.text,
+        dirty: false,
+      };
+    }
+    focusParaEditor(p.start, cursorOffset);
   };
 
   const renderOriginalEditorPane = () => {
     if (revisionMode) {
+      const isZh = settings.locale === 'zh-CN';
       return (
         <div
+          data-tour="revision-original-pane"
           className="arc-revision-original-pane"
           onFocusCapture={() => setKeyboardFocusZone('original')}
           style={{
@@ -1189,6 +1298,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             }}
             onPointerDown={(e) => {
               if (e.button !== 0 && e.pointerType === 'mouse') return;
+              const target = e.target as HTMLElement | null;
+              if (target?.closest('textarea')) {
+                clearRevLp();
+                return;
+              }
+              longPressFiredRevRef.current = false;
               const domSel = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
               if (domSel.length > 0) {
                 clearRevLp();
@@ -1196,13 +1311,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               }
               clearRevLp();
               lpRevStartRef.current = { x: e.clientX, y: e.clientY };
-              const target = e.target as HTMLElement | null;
               const annEl = target?.closest('[data-ann-id]') as HTMLElement | null;
               const annId = annEl?.getAttribute('data-ann-id') ?? null;
               lpRevTimerRef.current = window.setTimeout(() => {
                 lpRevTimerRef.current = null;
                 const curDomSel = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
                 if (curDomSel.length > 0) return;
+                longPressFiredRevRef.current = true;
                 onHaptic?.('medium');
                 if (annId) setSelectedId(annId);
                 setLongPressMenu({
@@ -1223,65 +1338,181 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           >
             {annotatedParagraphs.length === 0 ? (
               <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
-                {settings.locale === 'zh-CN'
+                {isZh
                   ? '当前文档暂无批注或修订对应的段落'
                   : 'No annotated or revised paragraphs in this document'}
               </div>
             ) : (
-              annotatedParagraphs.map((p) => {
+              annotatedParagraphs.map((p, idx) => {
                 const hasSelected = p.anns.some((a) => a.id === selectedId);
                 const isEditingThis = editingParaStart === p.start && !doc.isSealed;
+                const prevPara = idx > 0 ? annotatedParagraphs[idx - 1] : null;
+                const hasSkippedText =
+                  prevPara !== null &&
+                  currentText.slice(prevPara.end, p.start).trim().length > 0;
+
                 return (
-                  <div
-                    key={p.start}
-                    data-para-start={p.start}
-                    className={`arc-revision-para-block ${hasSelected ? 'is-focused-para' : ''}`}
-                    onClick={() => {
-                      if (doc.isSealed || isEditingThis) return;
-                      const domSel = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
-                      if (domSel.length > 0) return;
-                      paraSessionRef.current = {
-                        paraStart: p.start,
-                        annId: selectedId && p.anns.some((a) => a.id === selectedId) ? selectedId : p.anns[0].id,
-                        originalFullText: currentText,
-                        originalParaText: p.text,
-                        latestParaText: p.text,
-                        dirty: false,
-                      };
-                      focusParaEditor(p.start);
-                    }}
-                  >
-                    {isEditingThis ? (
-                      <textarea
-                        ref={activeParaTextareaRef}
-                        className="arc-revision-para-textarea"
-                        value={p.text}
-                        rows={Math.max(3, Math.min(8, p.text.split('\n').length + 1))}
-                        onChange={(e) => {
-                          const nextPara = e.target.value;
-                          const nextFull =
-                            currentText.slice(0, p.start) + nextPara + currentText.slice(p.end);
-                          if (paraSessionRef.current && paraSessionRef.current.paraStart === p.start) {
-                            paraSessionRef.current.dirty = nextPara !== paraSessionRef.current.originalParaText;
-                            paraSessionRef.current.latestParaText = nextPara;
-                          }
-                          onTextChange(nextFull);
-                        }}
-                        onBlur={() => {
-                          setEditingParaStart(null);
-                          if (suppressBlurConfirmRef.current) return;
-                          const sess = paraSessionRef.current;
-                          if (sess && sess.paraStart === p.start && sess.dirty) {
-                            setPendingParaConfirm((prev) => prev ?? buildParaConfirmState(sess));
-                          } else {
-                            paraSessionRef.current = null;
-                          }
-                        }}
-                      />
-                    ) : (
-                      renderAnnotatedParagraphContent(p)
+                  <React.Fragment key={p.start}>
+                    {hasSkippedText && (
+                      <div className="arc-revision-para-gap-omission" aria-hidden="true">
+                        <span>{isZh ? '已略过无批注正文' : 'Unannotated text omitted'}</span>
+                      </div>
                     )}
-                  </div>
+                    <div
+                      data-para-start={p.start}
+                      className={`arc-revision-para-block ${hasSelected ? 'is-focused-para' : ''} ${isEditingThis ? 'is-editing-para' : ''}`}
+                    >
+                      <div className="arc-revision-para-meta">
+                        <span className="arc-revision-para-meta-label">
+                          <span>
+                            {isZh
+                              ? `关联片段 ${idx + 1} · ${p.anns.length} 处标记`
+                              : `Segment ${idx + 1} · ${p.anns.length} mark(s)`}
+                          </span>
+                        </span>
+                        {!doc.isSealed && (
+                          <button
+                            type="button"
+                            className={`arc-revision-para-edit-chip ${isEditingThis ? 'is-active' : ''}`}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isEditingThis) {
+                                activeParaTextareaRef.current?.blur();
+                                return;
+                              }
+                              onHaptic?.('light');
+                              startParagraphEditSession(p, p.text.length);
+                            }}
+                          >
+                            {isEditingThis ? <Check size={11} /> : <Pencil size={11} />}
+                            <span>{isEditingThis ? (isZh ? '完成' : 'Done') : isZh ? '编辑' : 'Edit'}</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="arc-revision-para-stack">
+                        <div
+                          ref={(el) => {
+                            if (el) paraMirrorMapRef.current.set(p.start, el);
+                            else paraMirrorMapRef.current.delete(p.start);
+                          }}
+                          className="arc-revision-para-mirror"
+                          onClick={(e) => {
+                            if (longPressFiredRevRef.current) {
+                              longPressFiredRevRef.current = false;
+                              return;
+                            }
+                            if (isEditingThis) return;
+                            const domSel = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+                            if (domSel.length > 0) return;
+
+                            const target = e.target as HTMLElement | null;
+                            const annEl = target?.closest('[data-ann-id]') as HTMLElement | null;
+                            const clickedAnnId = annEl?.getAttribute('data-ann-id') ?? null;
+
+                            const now = Date.now();
+                            const prevTap = lastRevTapRef.current;
+                            const isDoubleTap =
+                              prevTap !== null &&
+                              prevTap.paraStart === p.start &&
+                              now - prevTap.time <= 340 &&
+                              Math.hypot(e.clientX - prevTap.x, e.clientY - prevTap.y) <= 28;
+                            lastRevTapRef.current = isDoubleTap
+                              ? null
+                              : { paraStart: p.start, time: now, x: e.clientX, y: e.clientY };
+
+                            if (doc.isSealed) {
+                              if (clickedAnnId) {
+                                onHaptic?.('selection');
+                                setSelectedId(clickedAnnId);
+                              }
+                              return;
+                            }
+
+                            if (isDoubleTap) {
+                              const offset = getCharOffsetAtPoint(
+                                paraMirrorMapRef.current.get(p.start) ?? null,
+                                e.clientX,
+                                e.clientY,
+                                p.text.length,
+                              );
+                              if (clickedAnnId) setSelectedId(clickedAnnId);
+                              onHaptic?.('light');
+                              startParagraphEditSession(p, offset, clickedAnnId ?? undefined);
+                              return;
+                            }
+
+                            if (clickedAnnId) {
+                              onHaptic?.('selection');
+                              setSelectedId(clickedAnnId);
+                              return;
+                            }
+
+                            if (reviewStrategy === 'smart-split') {
+                              const offset = getCharOffsetAtPoint(
+                                paraMirrorMapRef.current.get(p.start) ?? null,
+                                e.clientX,
+                                e.clientY,
+                                p.text.length,
+                              );
+                              onHaptic?.('light');
+                              startParagraphEditSession(p, offset);
+                            } else {
+                              onHaptic?.('selection');
+                              if (!hasSelected && p.anns[0]) {
+                                setSelectedId(p.anns[0].id);
+                              }
+                            }
+                          }}
+                        >
+                          {renderAnnotatedParagraphContent(p)}
+                        </div>
+
+                        <textarea
+                          ref={(el) => {
+                            if (el) paraTextareaMapRef.current.set(p.start, el);
+                            else paraTextareaMapRef.current.delete(p.start);
+                            if (isEditingThis) {
+                              (activeParaTextareaRef as React.MutableRefObject<HTMLTextAreaElement | null>).current = el;
+                            }
+                          }}
+                          className={`arc-revision-para-textarea-inline ${isEditingThis ? 'is-active' : 'is-inactive'}`}
+                          rows={1}
+                          value={p.text}
+                          readOnly={doc.isSealed || !isEditingThis}
+                          tabIndex={isEditingThis ? 0 : -1}
+                          aria-hidden={!isEditingThis}
+                          spellCheck={false}
+                          onScroll={(e) => {
+                            if (e.currentTarget.scrollTop !== 0) {
+                              e.currentTarget.scrollTop = 0;
+                            }
+                          }}
+                          onChange={(e) => {
+                            const nextPara = e.target.value;
+                            const nextFull =
+                              currentText.slice(0, p.start) + nextPara + currentText.slice(p.end);
+                            if (paraSessionRef.current && paraSessionRef.current.paraStart === p.start) {
+                              paraSessionRef.current.dirty = nextPara !== paraSessionRef.current.originalParaText;
+                              paraSessionRef.current.latestParaText = nextPara;
+                            }
+                            onTextChange(nextFull);
+                          }}
+                          onBlur={() => {
+                            setEditingParaStart((prev) => (prev === p.start ? null : prev));
+                            if (suppressBlurConfirmRef.current) return;
+                            const sess = paraSessionRef.current;
+                            if (sess && sess.paraStart === p.start && sess.dirty) {
+                              setPendingParaConfirm((prev) => prev ?? buildParaConfirmState(sess));
+                            } else if (sess && sess.paraStart === p.start) {
+                              paraSessionRef.current = null;
+                            }
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </React.Fragment>
                 );
               })
             )}
@@ -1291,6 +1522,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             <MobileQuickFormatBar
               isZh={settings.locale === 'zh-CN'}
               inRevisionMode
+              keyboardDocked={keyboardOpen}
               readOnly={doc.isSealed}
               activeFormat={activeFormat}
               splitPreview={splitPreview}
@@ -1548,9 +1780,6 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               onToggleResolveComment={onToggleResolveComment}
               onReplyComment={onReplyComment}
               onApplyAiSuggestion={handleRevisionApplyAiSuggestion}
-              onBatchAcceptRevisions={onBatchAcceptRevisions}
-              onBatchRejectRevisions={onBatchRejectRevisions}
-              onBatchResolveComments={onBatchResolveComments}
               onHaptic={(p) => onHaptic?.(p)}
             />
           </div>

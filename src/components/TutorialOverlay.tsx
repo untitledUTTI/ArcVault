@@ -66,7 +66,7 @@ import {
 } from '../platform/bridge';
 import type { DeviceEnvironment } from '../platform/device';
 import type { I18nDict } from '../i18n/dictionaries';
-import type { HapticPattern, Locale, ThemeId } from '../types/archive';
+import type { HapticPattern, Locale, ReviewEditStrategy, ThemeId } from '../types/archive';
 
 const WELCOME_THEMES: ThemeId[] = [
   'light',
@@ -83,6 +83,7 @@ export interface TutorialOverlayProps {
   dict: I18nDict;
   theme: ThemeId;
   locale: Locale;
+  reviewEditStrategy?: ReviewEditStrategy;
   readyToStart?: boolean;
   runtimeInfo?: {
     isTauri: boolean;
@@ -93,6 +94,7 @@ export interface TutorialOverlayProps {
   onPickVaultDirectory?: () => Promise<string | null>;
   onSetCustomVaultDir?: (path: string) => Promise<void>;
   onSelectTheme: (theme: ThemeId) => void;
+  onChangeReviewEditStrategy?: (strategy: ReviewEditStrategy) => void;
   onHaptic?: (pattern: HapticPattern) => void;
   onApplyScene: (scene: TutorialSceneId) => void;
   onCompleteFirstRun: () => void;
@@ -154,11 +156,13 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
   deviceEnv,
   dict,
   theme,
+  reviewEditStrategy = 'smart-split',
   readyToStart = true,
   runtimeInfo,
   onPickVaultDirectory,
   onSetCustomVaultDir,
   onSelectTheme,
+  onChangeReviewEditStrategy,
   onHaptic,
   onApplyScene,
   onCompleteFirstRun,
@@ -1691,6 +1695,47 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                 <li key={b}>{b}</li>
               ))}
             </ul>
+          )}
+
+          {step.interactiveKind === 'review-strategy-lab' && (
+            <div className="arc-tour-strategy-lab">
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                实时切换体验（点上方原文区域测试区别）：
+              </div>
+              <div className="arc-tour-strategy-pills">
+                <button
+                  type="button"
+                  className={`arc-tour-strategy-pill ${reviewEditStrategy === 'smart-split' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    onHaptic?.('selection');
+                    onChangeReviewEditStrategy?.('smart-split');
+                  }}
+                >
+                  <div style={{ fontWeight: 700 }}>策略 A · 智能防误触</div>
+                  <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 2 }}>
+                    点高亮仅定位 · 点正文即改
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  className={`arc-tour-strategy-pill ${reviewEditStrategy === 'double-tap' ? 'is-active' : ''}`}
+                  onClick={() => {
+                    onHaptic?.('selection');
+                    onChangeReviewEditStrategy?.('double-tap');
+                  }}
+                >
+                  <div style={{ fontWeight: 700 }}>策略 B · 浏览优先</div>
+                  <div style={{ fontSize: 10.5, opacity: 0.85, marginTop: 2 }}>
+                    单击只定位 · 双击/铅笔编辑
+                  </div>
+                </button>
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                {reviewEditStrategy === 'smart-split'
+                  ? '当前为【策略 A】：试试单击蓝色/红色文字（只定位不弹键盘），再单击普通文字（原地直接出光标）。'
+                  : '当前为【策略 B】：试试单击任意文字（绝不弹键盘），再双击文字或点击段落右上角「编辑」图标开始原地改稿。'}
+              </div>
+            </div>
           )}
 
           {isActionGated && step.actionGate && (

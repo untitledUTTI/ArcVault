@@ -209,7 +209,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   weather: { ...DEFAULT_WEATHER },
   haptics: { ...DEFAULT_HAPTICS },
   gyroscope: { ...DEFAULT_GYROSCOPE },
+  reviewEditStrategy: 'smart-split',
   devicePreview: 'auto',
+  displayCornerMode: 'auto',
   sync: { ...DEFAULT_SYNC_SETTINGS },
   biometricEnabled: false,
 };
@@ -237,7 +239,9 @@ function loadSavedSettings(): AppSettings {
       weather: { ...DEFAULT_WEATHER, ...(parsed.weather ?? {}) },
       haptics: normalizeHapticsSettings(parsed.haptics),
       gyroscope: normalizeGyroscopeSettings(parsed.gyroscope),
+      reviewEditStrategy: parsed.reviewEditStrategy === 'double-tap' ? 'double-tap' : 'smart-split',
       devicePreview: parsed.devicePreview ?? 'auto',
+      displayCornerMode: parsed.displayCornerMode ?? 'auto',
       sync: normalizeSyncSettings(parsed.sync),
       skills: resolveMergedSkills(parsed.skills),
       phrasebank: normalizePhrasebankSettings(parsed.phrasebank),
@@ -311,7 +315,10 @@ export function App() {
   const vaultPassRef = useRef<string | null>(null);
 
   // Phase 4: Cross-platform device environment, haptics, mobile drawers/sheets, sync & native intake
-  const deviceEnv = useDeviceEnvironment(settings.devicePreview ?? 'auto');
+  const deviceEnv = useDeviceEnvironment(
+    settings.devicePreview ?? 'auto',
+    settings.displayCornerMode ?? 'auto',
+  );
   const hapticsConfig = useMemo(
     () => normalizeHapticsSettings(settings.haptics),
     [settings.haptics],
@@ -1817,7 +1824,12 @@ export function App() {
       setDocuments((prev) => prev.map((d) => (d.id === syncedDoc.id ? syncedDoc : d)));
     }
     const baselineSnap = docSnapshots[0];
-    const baselineText = baselineSnap ? casRef.current.getText(baselineSnap.markdownHash) : undefined;
+    const baselineHash = baselineSnap
+      ? syncedDoc.activeFormat === 'latex'
+        ? baselineSnap.latexHash
+        : baselineSnap.markdownHash
+      : undefined;
+    const baselineText = baselineHash ? casRef.current.getText(baselineHash) : undefined;
 
     const bytes = await exportToDocx({
       baseDocxBase64: syncedDoc.baseDocxBase64,
@@ -2083,6 +2095,12 @@ export function App() {
           } else {
             setRightSidebarCollapsed(false);
           }
+          break;
+
+        case 'revision-review':
+          activateThesis();
+          setSplitPreview(false);
+          setRevisionMode(true);
           break;
 
         case 'snapshot-topbar':
@@ -3562,11 +3580,15 @@ export function App() {
           dict={dict}
           theme={settings.theme}
           locale={settings.locale}
+          reviewEditStrategy={settings.reviewEditStrategy ?? 'smart-split'}
           readyToStart={documents.length > 0}
           runtimeInfo={runtimeInfo}
           onPickVaultDirectory={handlePickVaultDirectory}
           onSetCustomVaultDir={handleSetCustomVaultDir}
           onSelectTheme={(nextTheme) => setSettings((s) => ({ ...s, theme: nextTheme }))}
+          onChangeReviewEditStrategy={(nextStrategy) =>
+            setSettings((s) => ({ ...s, reviewEditStrategy: nextStrategy }))
+          }
           onHaptic={triggerAppHaptic}
           onApplyScene={applyTutorialScene}
           onCompleteFirstRun={() => {

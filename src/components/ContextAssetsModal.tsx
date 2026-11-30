@@ -97,7 +97,7 @@ export const ContextAssetsModal: React.FC<ContextAssetsModalProps> = ({
     <div className="arc-modal-backdrop" onClick={onClose}>
       <div className="arc-modal" data-tour="context-assets-modal" style={{ width: 'min(880px, 95vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="arc-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
             <div className="arc-segmented">
               <button className={tab === 'motivation' ? 'active' : ''} onClick={() => setTab('motivation')}>
                 <Paperclip size={13} style={{ marginRight: 5 }} />
@@ -108,9 +108,9 @@ export const ContextAssetsModal: React.FC<ContextAssetsModalProps> = ({
                 {isZh ? `关联科研资产快照 (${linkedAssets.length})` : `Linked Research Assets (${linkedAssets.length})`}
               </button>
             </div>
-            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{docTitle}</span>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>{docTitle}</span>
           </div>
-          <button className="arc-btn" onClick={onClose}>
+          <button className="arc-btn" onClick={onClose} style={{ flexShrink: 0 }}>
             <X size={14} />
           </button>
         </div>
@@ -131,11 +131,11 @@ export const ContextAssetsModal: React.FC<ContextAssetsModalProps> = ({
                 <div style={{ fontWeight: 600, fontSize: 13 }}>
                   {isZh ? '记录本次修改原因（微信截图 / 导师邮件 / 审稿意见）' : 'Log Revision Motivation (Screenshots / Emails / Reviewer Notes)'}
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr 180px', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(118px, 150px) minmax(0, 1fr)', gap: 8 }}>
                   <select
                     value={motKind}
                     onChange={(e) => setMotKind(e.target.value as MotivationAttachment['kind'])}
-                    style={{ height: 32, borderRadius: 6, padding: '0 8px' }}
+                    style={{ height: 32, borderRadius: 6, padding: '0 8px', width: '100%', minWidth: 0 }}
                   >
                     <option value="screenshot">{isZh ? '微信/聊天截图' : 'Chat Screenshot'}</option>
                     <option value="email">{isZh ? '导师邮件原文' : 'Advisor Email'}</option>
@@ -146,20 +146,20 @@ export const ContextAssetsModal: React.FC<ContextAssetsModalProps> = ({
                     value={motTitle}
                     onChange={(e) => setMotTitle(e.target.value)}
                     placeholder={isZh ? '标题（如：导师微信语音整理）' : 'Title (e.g. Advisor Feedback)'}
-                    style={{ height: 32, borderRadius: 6, padding: '0 10px', border: '1px solid var(--border-subtle)' }}
+                    style={{ height: 32, borderRadius: 6, padding: '0 10px', border: '1px solid var(--border-subtle)', width: '100%', minWidth: 0 }}
                   />
-                  <select
-                    value={motSnapId}
-                    onChange={(e) => setMotSnapId(e.target.value)}
-                    style={{ height: 32, borderRadius: 6, padding: '0 8px' }}
-                  >
-                    {snapshots.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {isZh ? '关联：' : 'Link: '}{s.label}
-                      </option>
-                    ))}
-                  </select>
                 </div>
+                <select
+                  value={motSnapId}
+                  onChange={(e) => setMotSnapId(e.target.value)}
+                  style={{ height: 32, borderRadius: 6, padding: '0 8px', width: '100%', minWidth: 0 }}
+                >
+                  {snapshots.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {isZh ? '关联：' : 'Link: '}{s.label}
+                    </option>
+                  ))}
+                </select>
 
                 <textarea
                   rows={3}
@@ -176,7 +176,7 @@ export const ContextAssetsModal: React.FC<ContextAssetsModalProps> = ({
                   }}
                 />
 
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <input
                       ref={imgInputRef}
@@ -238,9 +238,9 @@ export const ContextAssetsModal: React.FC<ContextAssetsModalProps> = ({
                       background: 'var(--bg-app)',
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                       <strong style={{ fontSize: 13 }}>{m.title}</strong>
-                      <div style={{ display: 'flex', gap: 6 }}>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                         {snapLabel && <span className="arc-badge">{isZh ? '绑定快照：' : 'Snapshot: '}{snapLabel}</span>}
                         <span className="arc-badge">{new Date(m.createdAt).toLocaleString()}</span>
                       </div>
@@ -259,8 +259,8 @@ export const ContextAssetsModal: React.FC<ContextAssetsModalProps> = ({
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--text-secondary)', flex: '1 1 220px' }}>
                   {isZh
                     ? '把 Origin/Visio 图表源文件、实验数据表、Python 绘图脚本与 `.bib` 文献库“连坐”归档，避免正文退回历史版本时图和数据对不上。'
                     : 'Archive Origin/Visio figures, datasets, plotting scripts, and `.bib` files alongside snapshots so assets always match.'}

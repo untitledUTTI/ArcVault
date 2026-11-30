@@ -32,6 +32,7 @@ enum TutorialSceneId {
   workspaceFormat,
   coverSplit,
   annotations,
+  revisionReview,
   snapshotTopbar,
   timelineDome,
   diffDarlings,
@@ -61,6 +62,7 @@ enum TutorialTargetId {
   coverConfirmBtn,
   annotationSidebar,
   mobileAnnotationSheet,
+  revisionOriginalPane,
   topbarSnapshotBtn,
   mobileSnapshotBtn,
   timelinePanel,
@@ -180,6 +182,7 @@ class TutorialSpotlightStep {
     this.preferredPlacement = SpotlightPlacement.auto,
     this.phoneForceBottom = false,
     this.actionGate,
+    this.interactiveKind,
   });
 
   final String id;
@@ -194,6 +197,7 @@ class TutorialSpotlightStep {
   final SpotlightPlacement preferredPlacement;
   final bool phoneForceBottom;
   final TutorialActionGate? actionGate;
+  final String? interactiveKind;
 }
 
 class TutorialModuleDef {
@@ -471,9 +475,27 @@ class TutorialFlow {
           padding: 6,
         ),
         TutorialSpotlightStep(
+          id: 'ann-review-strategies',
+          moduleId: TutorialModuleId.wordAnnotations,
+          title: '第四步：实战对比审阅模式「原地编辑」防误触策略',
+          description:
+              '已为你进入沉浸式审阅模式！原文区采用无重框轻分隔排版，可直接原地改稿（零背景闪烁、高度完全贴合长段落，且保留蓝/红高亮）。点击下方策略按钮可随时来回切换，直接在上方高亮原文区亲自点一点感受区别：',
+          bullets: [
+            '策略 A（分区域智能防误触）：点蓝/红高亮文字只定位批注、绝不呼出键盘；点普通正文直接原地落光标改稿；双击高亮也可编辑。',
+            '策略 B（浏览优先 / 双击编辑）：单击任意处只浏览定位、绝不误弹键盘；双击段落任意处（或点段落右上角铅笔图标）再原地编辑。',
+            '你可以在「设置 → 触控与多端 → 审阅模式原文编辑防误触策略」中随时切换这两种方案。',
+          ],
+          scene: TutorialSceneId.revisionReview,
+          targetIds: [TutorialTargetId.revisionOriginalPane],
+          preferredPlacement: SpotlightPlacement.bottom,
+          phoneForceBottom: true,
+          padding: 6,
+          interactiveKind: 'review-strategy-lab',
+        ),
+        TutorialSpotlightStep(
           id: 'ann-actions',
           moduleId: TutorialModuleId.wordAnnotations,
-          title: '第四步：修订处理、独立草稿与贴纸存档',
+          title: '第五步：修订处理、独立草稿与贴纸存档',
           description:
               '在平行批注栏或分屏审阅区中，你可以直接处理批注与修订，未保存的草稿与段落修改也会绑定手帐贴纸存档：',
           bullets: [

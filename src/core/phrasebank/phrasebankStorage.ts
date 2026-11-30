@@ -155,6 +155,14 @@ export function normalizePhrasebankSettings(
       Number.isFinite(raw.position.y)
         ? { x: raw.position.x, y: raw.position.y }
         : null,
+    fabPosition:
+      raw?.fabPosition &&
+      typeof raw.fabPosition.x === 'number' &&
+      typeof raw.fabPosition.y === 'number' &&
+      Number.isFinite(raw.fabPosition.x) &&
+      Number.isFinite(raw.fabPosition.y)
+        ? { x: raw.fabPosition.x, y: raw.fabPosition.y }
+        : null,
   };
 }
 

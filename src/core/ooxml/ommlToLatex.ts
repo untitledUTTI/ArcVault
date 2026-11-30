@@ -198,6 +198,72 @@ function readBracedGroup(src: string, idx: number): { content: string; nextIdx: 
   return { content: src.slice(idx + 1), nextIdx: src.length };
 }
 
+const NARY_CMD_MAP: Record<string, string> = {
+  '\\sum': '∑',
+  '\\int': '∫',
+  '\\prod': '∏',
+};
+
+function readSubAndSup(s: string, startIdx: number): { sub?: string; sup?: string; nextIdx: number } {
+  let i = startIdx;
+  let sub: string | undefined;
+  let sup: string | undefined;
+
+  for (let pass = 0; pass < 2; pass++) {
+    let k = i;
+    while (k < s.length && s[k] === ' ') k++;
+    if (s[k] === '_' && sub === undefined) {
+      const grp = readBracedGroup(s, k + 1);
+      sub = grp.content;
+      i = grp.nextIdx;
+    } else if (s[k] === '^' && sup === undefined) {
+      const grp = readBracedGroup(s, k + 1);
+      sup = grp.content;
+      i = grp.nextIdx;
+    } else {
+      break;
+    }
+  }
+  return { sub, sup, nextIdx: i };
+}
+
+function readSingleOperand(s: string, startIdx: number): { operand: string; nextIdx: number } {
+  let i = startIdx;
+  while (i < s.length && s[i] === ' ') i++;
+  if (i >= s.length) return { operand: '', nextIdx: startIdx };
+
+  const start = i;
+  if (s[i] === '{') {
+    const grp = readBracedGroup(s, i);
+    i = grp.nextIdx;
+  } else if (s.startsWith('\\frac', i)) {
+    i += 5;
+    while (s[i] === ' ') i++;
+    i = readBracedGroup(s, i).nextIdx;
+    while (s[i] === ' ') i++;
+    i = readBracedGroup(s, i).nextIdx;
+  } else if (s.startsWith('\\sqrt', i)) {
+    i += 5;
+    if (s[i] === '[') {
+      const close = s.indexOf(']', i);
+      if (close > i) i = close + 1;
+    }
+    i = readBracedGroup(s, i).nextIdx;
+  } else if (s[i] === '\\') {
+    const m = s.slice(i).match(/^\\[a-zA-Z]+/);
+    i += m ? m[0].length : 1;
+  } else if (!'+-=<>'.includes(s[i])) {
+    i += 1;
+  } else {
+    return { operand: '', nextIdx: startIdx };
+  }
+
+  // Attach trailing _{...} / ^{...} scripts belonging to this base operand
+  const scripts = readSubAndSup(s, i);
+  i = scripts.nextIdx;
+  return { operand: s.slice(start, i), nextIdx: i };
+}
+
 function latexBodyToOmmlInner(latex: string): string {
   let out = '';
   let i = 0;
@@ -236,6 +302,18 @@ function latexBodyToOmmlInner(latex: string): string {
       const match = s.slice(i).match(/^\\[a-zA-Z]+/);
       if (match) {
         const cmd = match[0];
+        if (NARY_CMD_MAP[cmd]) {
+          i += cmd.length;
+          const scripts = readSubAndSup(s, i);
+          i = scripts.nextIdx;
+          const op = readSingleOperand(s, i);
+          i = op.nextIdx;
+          const subTag = scripts.sub !== undefined ? `<m:sub>${latexBodyToOmmlInner(scripts.sub)}</m:sub>` : '<m:sub/>';
+          const supTag = scripts.sup !== undefined ? `<m:sup>${latexBodyToOmmlInner(scripts.sup)}</m:sup>` : '<m:sup/>';
+          const eTag = op.operand ? `<m:e>${latexBodyToOmmlInner(op.operand)}</m:e>` : '<m:e/>';
+          out += `<m:nary><m:naryPr><m:chr m:val="${escapeXml(NARY_CMD_MAP[cmd])}"/></m:naryPr>${subTag}${supTag}${eTag}</m:nary>`;
+          continue;
+        }
         i += cmd.length;
         const sym = REVERSE_SYMBOL_MAP[cmd] ?? cmd;
         out += `<m:r><m:t>${escapeXml(sym)}</m:t></m:r>`;
@@ -243,16 +321,17 @@ function latexBodyToOmmlInner(latex: string): string {
       }
     }
 
-    // Handle base^{sup} or base_{sub}
+    // Handle base^{sup}, base_{sub}, or base_{sub}^{sup}
     if (i + 1 < s.length && (s[i + 1] === '^' || s[i + 1] === '_')) {
       const base = s[i];
-      const op = s[i + 1];
-      const grp = readBracedGroup(s, i + 2);
-      i = grp.nextIdx;
-      if (op === '^') {
-        out += `<m:sSup><m:e><m:r><m:t>${escapeXml(base)}</m:t></m:r></m:e><m:sup>${latexBodyToOmmlInner(grp.content)}</m:sup></m:sSup>`;
-      } else {
-        out += `<m:sSub><m:e><m:r><m:t>${escapeXml(base)}</m:t></m:r></m:e><m:sub>${latexBodyToOmmlInner(grp.content)}</m:sub></m:sSub>`;
+      const scripts = readSubAndSup(s, i + 1);
+      i = scripts.nextIdx;
+      if (scripts.sub !== undefined && scripts.sup !== undefined) {
+        out += `<m:sSubSup><m:e><m:r><m:t>${escapeXml(base)}</m:t></m:r></m:e><m:sub>${latexBodyToOmmlInner(scripts.sub)}</m:sub><m:sup>${latexBodyToOmmlInner(scripts.sup)}</m:sup></m:sSubSup>`;
+      } else if (scripts.sup !== undefined) {
+        out += `<m:sSup><m:e><m:r><m:t>${escapeXml(base)}</m:t></m:r></m:e><m:sup>${latexBodyToOmmlInner(scripts.sup)}</m:sup></m:sSup>`;
+      } else if (scripts.sub !== undefined) {
+        out += `<m:sSub><m:e><m:r><m:t>${escapeXml(base)}</m:t></m:r></m:e><m:sub>${latexBodyToOmmlInner(scripts.sub)}</m:sub></m:sSub>`;
       }
       continue;
     }

@@ -24,13 +24,6 @@ import {
 } from 'lucide-react';
 import { AiPrivacyBlockedError, generateAnnotationRewrite } from '../core/aiGateway';
 import {
-  DEFAULT_ANNOTATION_FILTER,
-  countAnnotationStats,
-  filterAnnotations,
-  isAnnotationFilterActive,
-  type AnnotationFilterState,
-} from '../core/annotationFilter';
-import {
   DEFAULT_REVISION_STICKERS,
   JOURNAL_STRIP_STICKERS,
   createDefaultStickerTextStyle,
@@ -81,9 +74,6 @@ interface RevisionSplitWorkspaceProps {
   onToggleResolveComment: (id: string) => void;
   onReplyComment: (id: string, text: string) => void;
   onApplyAiSuggestion: (id: string, rewrite: string) => void;
-  onBatchAcceptRevisions?: (targetIds?: string[]) => void;
-  onBatchRejectRevisions?: (targetIds?: string[]) => void;
-  onBatchResolveComments?: (targetIds?: string[]) => void;
   onHaptic: (pattern: HapticPattern) => void;
 }
 
@@ -109,9 +99,6 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
   onToggleResolveComment,
   onReplyComment,
   onApplyAiSuggestion,
-  onBatchAcceptRevisions,
-  onBatchRejectRevisions,
-  onBatchResolveComments,
   onHaptic,
 }) => {
   const isZh = settings.locale === 'zh-CN';
@@ -119,7 +106,6 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
   const [boardZoom, setBoardZoom] = useState(1);
   const [boardPan, setBoardPan] = useState({ x: 0, y: 0 });
   const [boardSearch, setBoardSearch] = useState('');
-  const [annFilter, setAnnFilter] = useState<AnnotationFilterState>(DEFAULT_ANNOTATION_FILTER);
   const [showListOverview, setShowListOverview] = useState(false);
   const [activeSectionPos, setActiveSectionPos] = useState<number | null>(null);
 
@@ -184,7 +170,6 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
     } catch {
       setDraftsByAnnId({});
     }
-    setAnnFilter(DEFAULT_ANNOTATION_FILTER);
     setShowListOverview(false);
   }, [docId]);
 
@@ -196,21 +181,16 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
     }
   }, [draftsStorageKey, draftsByAnnId]);
 
-  const allStats = useMemo(() => countAnnotationStats(annotations), [annotations]);
-  const filteredAnnotations = useMemo(
-    () => filterAnnotations(annotations, annFilter),
-    [annotations, annFilter],
-  );
-  const filteredStats = useMemo(
-    () => countAnnotationStats(filteredAnnotations),
-    [filteredAnnotations],
+  const openCount = useMemo(
+    () => annotations.filter((a) => a.status === 'open').length,
+    [annotations],
   );
 
   const ordered = useMemo(() => {
-    const openFirst = filteredAnnotations.filter((a) => a.status === 'open');
-    const resolvedRest = filteredAnnotations.filter((a) => a.status !== 'open');
+    const openFirst = annotations.filter((a) => a.status === 'open');
+    const resolvedRest = annotations.filter((a) => a.status !== 'open');
     return [...openFirst, ...resolvedRest];
-  }, [filteredAnnotations]);
+  }, [annotations]);
 
   const activeIdx = Math.max(
     0,
@@ -1317,8 +1297,8 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
           <strong style={{ fontSize: 13 }}>
             {isZh
-              ? `批注与修订 (${filteredStats.open}/${filteredAnnotations.length})`
-              : `Review (${filteredStats.open}/${filteredAnnotations.length})`}
+              ? `批注与修订 (${openCount}/${annotations.length})`
+              : `Review (${openCount}/${annotations.length})`}
           </strong>
           <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
             {isZh ? '· 长按进入审阅黑板' : '· Long-press for Review Board'}
@@ -1381,136 +1361,10 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
         </div>
       </div>
 
-      {annotations.length > 0 && (
-        <div className="arc-annotation-toolbar" style={{ padding: '6px 12px' }}>
-          <div className="arc-annotation-search">
-            <Search size={12} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-            <input
-              type="text"
-              value={annFilter.query}
-              onChange={(e) => setAnnFilter((p) => ({ ...p, query: e.target.value }))}
-              placeholder={isZh ? '搜索批注、原文或作者...' : 'Search notes, quotes, authors...'}
-            />
-            {annFilter.query && (
-              <button
-                type="button"
-                className="arc-ann-clear-btn"
-                onClick={() => setAnnFilter((p) => ({ ...p, query: '' }))}
-              >
-                <X size={11} />
-              </button>
-            )}
-            <span className="arc-badge" style={{ fontSize: 10 }}>
-              {filteredAnnotations.length}/{allStats.total}
-            </span>
-          </div>
-          <div className="arc-annotation-filter-row">
-            {(['all', 'open', 'handled'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                className={`arc-ann-chip ${annFilter.status === st ? 'is-active' : ''}`}
-                onClick={() => setAnnFilter((p) => ({ ...p, status: st }))}
-              >
-                {st === 'all'
-                  ? `${isZh ? '全部' : 'All'} (${allStats.total})`
-                  : st === 'open'
-                    ? `${isZh ? '待处理' : 'Open'} (${allStats.open})`
-                    : `${isZh ? '已处理' : 'Handled'} (${allStats.handled})`}
-              </button>
-            ))}
-            <span className="arc-ann-chip-sep" aria-hidden="true" />
-            {(['all', 'comment', 'revision'] as const).map((tp) => (
-              <button
-                key={tp}
-                type="button"
-                className={`arc-ann-chip ${annFilter.type === tp ? 'is-active' : ''}`}
-                onClick={() => setAnnFilter((p) => ({ ...p, type: tp }))}
-              >
-                {tp === 'all'
-                  ? (isZh ? '全类型' : 'Any')
-                  : tp === 'comment'
-                    ? `${isZh ? '批注' : 'Comment'} (${allStats.comments})`
-                    : `${isZh ? '修订' : 'Revision'} (${allStats.revisions})`}
-              </button>
-            ))}
-          </div>
-          {!readOnly && (filteredStats.openRevisions > 0 || filteredStats.openComments > 0) && (
-            <div className="arc-annotation-batch-row">
-              {filteredStats.openRevisions > 0 && onBatchAcceptRevisions && (
-                <button
-                  type="button"
-                  className="arc-btn arc-btn-primary"
-                  style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                  onClick={() =>
-                    onBatchAcceptRevisions(
-                      filteredAnnotations
-                        .filter((a) => a.type === 'revision' && a.status === 'open')
-                        .map((a) => a.id),
-                    )
-                  }
-                >
-                  <Check size={11} />
-                  <span>{isZh ? `批量接受 (${filteredStats.openRevisions})` : `Accept (${filteredStats.openRevisions})`}</span>
-                </button>
-              )}
-              {filteredStats.openRevisions > 0 && onBatchRejectRevisions && (
-                <button
-                  type="button"
-                  className="arc-btn"
-                  style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                  onClick={() =>
-                    onBatchRejectRevisions(
-                      filteredAnnotations
-                        .filter((a) => a.type === 'revision' && a.status === 'open')
-                        .map((a) => a.id),
-                    )
-                  }
-                >
-                  <X size={11} />
-                  <span>{isZh ? `批量拒绝 (${filteredStats.openRevisions})` : `Reject (${filteredStats.openRevisions})`}</span>
-                </button>
-              )}
-              {filteredStats.openComments > 0 && onBatchResolveComments && (
-                <button
-                  type="button"
-                  className="arc-btn"
-                  style={{ height: 24, fontSize: 11, padding: '0 8px' }}
-                  onClick={() =>
-                    onBatchResolveComments(
-                      filteredAnnotations
-                        .filter((a) => a.type === 'comment' && a.status === 'open')
-                        .map((a) => a.id),
-                    )
-                  }
-                >
-                  <Check size={11} />
-                  <span>{isZh ? `批量解决 (${filteredStats.openComments})` : `Resolve (${filteredStats.openComments})`}</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       <div className="arc-revision-body">
         {!current ? (
           <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)', fontSize: 12.5 }}>
-            <div>
-              {annotations.length > 0 && isAnnotationFilterActive(annFilter)
-                ? (isZh ? '没有符合筛选条件的批注或修订' : 'No matching annotations or revisions')
-                : (isZh ? '当前文档暂无批注与修订' : 'No annotations or revisions')}
-            </div>
-            {annotations.length > 0 && isAnnotationFilterActive(annFilter) && (
-              <button
-                type="button"
-                className="arc-btn"
-                style={{ marginTop: 8, height: 26, fontSize: 11.5 }}
-                onClick={() => setAnnFilter(DEFAULT_ANNOTATION_FILTER)}
-              >
-                {isZh ? '重置筛选' : 'Reset Filters'}
-              </button>
-            )}
+            {isZh ? '当前文档暂无批注与修订' : 'No annotations or revisions'}
           </div>
         ) : showListOverview ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

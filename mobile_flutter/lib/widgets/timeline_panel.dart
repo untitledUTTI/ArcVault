@@ -1,7 +1,9 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/cas_store.dart';
+import '../core/device_layout.dart';
 import '../core/tutorial_flow.dart';
 import '../i18n/dictionaries.dart';
 import '../models/archive_models.dart';
@@ -889,13 +891,26 @@ class _TimelinePanelState extends State<TimelinePanel> {
       );
     }
 
+    final layout = DeviceLayoutInfo.fromContext(
+      context,
+      cornerMode: c.settings.displayCornerMode,
+    );
+
     return Container(
       key: c.tourTargets.keyFor(TutorialTargetId.timelinePanel),
       decoration: BoxDecoration(
         color: t.bgSurface,
         border: Border(top: BorderSide(color: t.borderSubtle)),
       ),
-      child: body,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          math.max(0.0, layout.bottomBarLeftInset - 10),
+          0,
+          math.max(0.0, layout.bottomBarRightInset - 10),
+          layout.bottomContentClearance,
+        ),
+        child: body,
+      ),
     );
   }
 }

@@ -53,9 +53,9 @@ class TopBar extends StatelessWidget {
 
     final barContent = Padding(
       padding: EdgeInsets.only(
-        top: layout.topPadding + 4,
-        left: 10,
-        right: 10,
+        top: layout.topBarTopPadding,
+        left: layout.topBarLeftInset,
+        right: layout.topBarRightInset,
         bottom: 8,
       ),
       child: Row(

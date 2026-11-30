@@ -30,7 +30,9 @@ export interface ExportDocxParams {
 }
 
 function escapeXml(str: string): string {
-  return str
+  // Strip illegal XML 1.0 control chars (keeping \t, \n, \r)
+  const sanitized = str.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '');
+  return sanitized
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -58,9 +60,52 @@ interface InlineFormatFlags {
   strike?: boolean;
 }
 
+const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+
+// ECMA-376 CT_RPr child element sequence
+const RPR_CHILD_ORDER = [
+  'rStyle',
+  'rFonts',
+  'b',
+  'bCs',
+  'i',
+  'iCs',
+  'caps',
+  'smallCaps',
+  'strike',
+  'dstrike',
+  'outline',
+  'shadow',
+  'emboss',
+  'imprint',
+  'noProof',
+  'snapToGrid',
+  'vanish',
+  'webHidden',
+  'color',
+  'spacing',
+  'w',
+  'kern',
+  'position',
+  'sz',
+  'szCs',
+  'highlight',
+  'u',
+  'effect',
+  'bdr',
+  'shd',
+  'fitText',
+  'vertAlign',
+  'rtl',
+  'cs',
+  'em',
+  'lang',
+];
+
 /**
  * Safely merges Markdown/LaTeX inline formatting flags (<w:b/>, <w:i/>, <w:strike/>)
- * into an existing <w:rPr>...</w:rPr> XML string without clobbering original fonts/sizes/colors.
+ * into an existing <w:rPr>...</w:rPr> XML string while preserving ECMA-376 CT_RPr element ordering
+ * and without clobbering original fonts/sizes/colors.
  */
 function mergeRPrXml(
   baseRPrXml: string | undefined,
@@ -78,6 +123,44 @@ function mergeRPrXml(
   if (baseRPrXml) {
     const m = baseRPrXml.match(/^<w:rPr(?:\s[^>]*)?>([\s\S]*)<\/w:rPr>$/);
     if (m) inner = m[1];
+  }
+
+  try {
+    const parser = new DOMParser();
+    const serializer = new XMLSerializer();
+    const doc = parser.parseFromString(`<w:rPr xmlns:w="${W_NS}">${inner}</w:rPr>`, 'application/xml');
+    const rPrEl = doc.documentElement;
+    if (rPrEl && localName(rPrEl) === 'rPr') {
+      const children = childElements(rPrEl);
+      const hasChild = (name: string) => children.some((c) => localName(c) === name);
+
+      if (needsBold && !hasChild('b')) {
+        children.push(doc.createElementNS(W_NS, 'w:b'));
+      }
+      if (needsItalic && !hasChild('i')) {
+        children.push(doc.createElementNS(W_NS, 'w:i'));
+      }
+      if (needsStrike && !hasChild('strike')) {
+        children.push(doc.createElementNS(W_NS, 'w:strike'));
+      }
+
+      const indexed = children.map((el, origIdx) => {
+        const orderIdx = RPR_CHILD_ORDER.indexOf(localName(el));
+        return { el, origIdx, orderIdx: orderIdx === -1 ? RPR_CHILD_ORDER.length : orderIdx };
+      });
+      indexed.sort((a, b) => (a.orderIdx !== b.orderIdx ? a.orderIdx - b.orderIdx : a.origIdx - b.origIdx));
+
+      const sortedInner = indexed
+        .map(({ el }) =>
+          serializer
+            .serializeToString(el)
+            .replace(/\s+xmlns:w="http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main"/g, ''),
+        )
+        .join('');
+      return sortedInner ? `<w:rPr>${sortedInner}</w:rPr>` : '';
+    }
+  } catch {
+    // Fallback below if baseRPrXml contains unexpected XML fragments
   }
 
   if (needsBold && !/<w:b(?:\s|\/|>)/.test(inner)) {
@@ -214,6 +297,7 @@ function renderStyledInlineToOoxml(
   citationMap: Map<string, CitationSidecarEntry>,
   originalRuns: DocxStyledRun[],
   defaultRPrXml?: string,
+  hasFootnotesPart = true,
 ): string {
   const tokens = tokenizeInlineContent(content, format);
   if (tokens.length === 0) {
@@ -251,7 +335,11 @@ function renderStyledInlineToOoxml(
     }
     if (tok.kind === 'footnote') {
       cursor += `[^fn${tok.id}]`.length;
-      xml += `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${escapeXml(tok.id)}"/></w:r>`;
+      if (hasFootnotesPart) {
+        xml += `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${escapeXml(tok.id)}"/></w:r>`;
+      } else {
+        xml += makeRunXml(`[^fn${tok.id}]`, defaultRPrXml);
+      }
       continue;
     }
 
@@ -498,6 +586,7 @@ function patchOriginalTableXml(
   editedRows: string[][],
   format: EditorFormat,
   citationMap: Map<string, CitationSidecarEntry>,
+  hasFootnotesPart = true,
 ): string | null {
   try {
     const parser = new DOMParser();
@@ -508,6 +597,53 @@ function patchOriginalTableXml(
 
     const origTrs = childElements(tblEl).filter((c) => localName(c) === 'tr');
     if (origTrs.length === 0) return null;
+
+    const firstTrCols = childElements(origTrs[0]).filter((c) => localName(c) === 'tc').length;
+    const colCount = Math.max(1, ...editedRows.map((r) => r.length), firstTrCols);
+    const colW = Math.max(800, Math.floor(9000 / colCount));
+
+    // Ensure mandatory <w:tblPr> exists before <w:tblGrid> and <w:tr>
+    let tblPrEl = childElements(tblEl).find((c) => localName(c) === 'tblPr');
+    if (!tblPrEl) {
+      const tblPrDoc = parser.parseFromString(
+        `<w:tblPr xmlns:w="${W_NS}"><w:tblW w:w="5000" w:type="pct"/></w:tblPr>`,
+        'application/xml',
+      );
+      if (tblPrDoc.documentElement) {
+        const importedTblPr = doc.importNode
+          ? (doc.importNode(tblPrDoc.documentElement, true) as XmlElement)
+          : tblPrDoc.documentElement;
+        const firstElem = childElements(tblEl)[0] ?? null;
+        tblEl.insertBefore(importedTblPr, firstElem);
+        tblPrEl = importedTblPr;
+      }
+    }
+
+    // Ensure mandatory <w:tblGrid> exists right after <w:tblPr> and before first <w:tr>
+    let tblGridEl = childElements(tblEl).find((c) => localName(c) === 'tblGrid');
+    if (!tblGridEl) {
+      const gridColsXml = Array.from({ length: colCount }, () => `<w:gridCol w:w="${colW}"/>`).join(
+        '',
+      );
+      const gridDoc = parser.parseFromString(
+        `<w:tblGrid xmlns:w="${W_NS}">${gridColsXml}</w:tblGrid>`,
+        'application/xml',
+      );
+      if (gridDoc.documentElement) {
+        const importedGrid = doc.importNode
+          ? (doc.importNode(gridDoc.documentElement, true) as XmlElement)
+          : gridDoc.documentElement;
+        tblEl.insertBefore(importedGrid, origTrs[0]);
+        tblGridEl = importedGrid;
+      }
+    } else {
+      const existingCols = childElements(tblGridEl).filter((c) => localName(c) === 'gridCol');
+      for (let c = existingCols.length; c < colCount; c++) {
+        const colEl = doc.createElementNS(W_NS, 'w:gridCol');
+        colEl.setAttribute('w:w', String(colW));
+        tblGridEl.appendChild(colEl);
+      }
+    }
 
     const fallbackTr = origTrs[origTrs.length - 1];
     // Remove extra trailing rows if rows were deleted
@@ -560,6 +696,7 @@ function patchOriginalTableXml(
           citationMap,
           [],
           firstRPrXml,
+          hasFootnotesPart,
         );
         const newPDoc = parser.parseFromString(
           `<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${pPrXml}${newRunsXml}</w:p>`,
@@ -589,6 +726,9 @@ function buildBlockXml(params: {
   mode: 'clean' | 'redline';
   redlineBaseline?: string;
   author: string;
+  nextRevId: () => number;
+  nowIso: string;
+  hasFootnotesPart: boolean;
 }): string {
   const {
     block,
@@ -599,6 +739,9 @@ function buildBlockXml(params: {
     mode,
     redlineBaseline,
     author,
+    nextRevId,
+    nowIso,
+    hasFootnotesPart,
   } = params;
 
   // 1. Display math block
@@ -613,7 +756,12 @@ function buildBlockXml(params: {
   // 2. Table block
   if (block.kind === 'table' && block.tableRows && block.tableRows.length > 0) {
     if (matched?.kind === 'table') {
-      if (mode === 'clean' && matched.originalBlockText === block.trimmed) {
+      if (
+        mode === 'clean' &&
+        matched.originalBlockText === block.trimmed &&
+        matched.rawXml.includes('<w:tblPr') &&
+        matched.rawXml.includes('<w:tblGrid')
+      ) {
         return matched.rawXml;
       }
       const patched = patchOriginalTableXml(
@@ -621,22 +769,26 @@ function buildBlockXml(params: {
         block.tableRows,
         format,
         citationMap,
+        hasFootnotesPart,
       );
       if (patched) return patched;
     }
 
+    const colCount = Math.max(1, ...block.tableRows.map((r) => r.length));
+    const colW = Math.max(800, Math.floor(9000 / colCount));
+    const tblGrid = `<w:tblGrid>${`<w:gridCol w:w="${colW}"/>`.repeat(colCount)}</w:tblGrid>`;
     const trs = block.tableRows
       .map(
         (row) =>
           `<w:tr>${row
             .map(
               (cell) =>
-                `<w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/></w:tcBorders></w:tcPr><w:p>${renderStyledInlineToOoxml(cell, format, citationMap, [])}</w:p></w:tc>`,
+                `<w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders></w:tcPr><w:p>${renderStyledInlineToOoxml(cell, format, citationMap, [], undefined, hasFootnotesPart)}</w:p></w:tc>`,
             )
             .join('')}</w:tr>`,
       )
       .join('');
-    return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr>${trs}</w:tbl>`;
+    return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr>${tblGrid}${trs}</w:tbl>`;
   }
 
   // 3. Verbatim lossless return for unmodified clean paragraphs/headings without review markup
@@ -685,16 +837,14 @@ function buildBlockXml(params: {
     const parts = hasCjk
       ? diffChars(cleanBase, block.content)
       : diffWordsWithSpace(cleanBase, block.content);
-    const nowIso = new Date().toISOString();
-    let revId = 100;
     const revRuns = parts
       .map((p) => {
         if (p.added) {
-          return `<w:ins w:id="${revId++}" w:author="${escapeXml(author)}" w:date="${nowIso}">${makeRunXml(p.value, defaultRPr)}</w:ins>`;
+          return `<w:ins w:id="${nextRevId()}" w:author="${escapeXml(author)}" w:date="${nowIso}">${makeRunXml(p.value, defaultRPr)}</w:ins>`;
         }
         if (p.removed) {
           const rPr = defaultRPr || '';
-          return `<w:del w:id="${revId++}" w:author="${escapeXml(author)}" w:date="${nowIso}"><w:r>${rPr}<w:delText xml:space="preserve">${escapeXml(p.value)}</w:delText></w:r></w:del>`;
+          return `<w:del w:id="${nextRevId()}" w:author="${escapeXml(author)}" w:date="${nowIso}"><w:r>${rPr}<w:delText xml:space="preserve">${escapeXml(p.value)}</w:delText></w:r></w:del>`;
         }
         return renderStyledInlineToOoxml(
           p.value,
@@ -702,6 +852,7 @@ function buildBlockXml(params: {
           citationMap,
           originalRuns,
           defaultRPr,
+          hasFootnotesPart,
         );
       })
       .join('');
@@ -715,6 +866,7 @@ function buildBlockXml(params: {
     citationMap,
     originalRuns,
     defaultRPr,
+    hasFootnotesPart,
   );
   return `<w:p>${pPr}${runsXml}</w:p>`;
 }
@@ -724,12 +876,13 @@ async function createMinimalDocxZip(title: string): Promise<JSZip> {
   zip.file(
     '[Content_Types].xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/contenttypes">
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
 </Types>`,
+    { createFolders: false },
   );
   zip.file(
     '_rels/.rels',
@@ -737,6 +890,7 @@ async function createMinimalDocxZip(title: string): Promise<JSZip> {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
 </Relationships>`,
+    { createFolders: false },
   );
   zip.file(
     'word/_rels/document.xml.rels',
@@ -744,16 +898,18 @@ async function createMinimalDocxZip(title: string): Promise<JSZip> {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`,
+    { createFolders: false },
   );
   zip.file(
     'word/styles.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading3"><w:name w:val="heading 3"/><w:rPr><w:b/><w:sz w:val="24"/></w:rPr></w:style>
 </w:styles>`,
+    { createFolders: false },
   );
   zip.file(
     'word/document.xml',
@@ -761,6 +917,7 @@ async function createMinimalDocxZip(title: string): Promise<JSZip> {
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <w:body><w:p><w:r><w:t>${escapeXml(title)}</w:t></w:r></w:p><w:sectPr/></w:body>
 </w:document>`,
+    { createFolders: false },
   );
   return zip;
 }
@@ -793,6 +950,45 @@ function extractDocumentRootTag(origDocXml?: string): string {
   return tag;
 }
 
+function extractBodySectPr(origDocXml?: string): string {
+  if (!origDocXml) return '<w:sectPr/>';
+  try {
+    const parser = new DOMParser();
+    const serializer = new XMLSerializer();
+    const doc = parser.parseFromString(origDocXml, 'application/xml');
+    const body = doc.documentElement
+      ? childElements(doc.documentElement).find((c) => localName(c) === 'body')
+      : undefined;
+    if (body) {
+      const sectPr = childElements(body).find((c) => localName(c) === 'sectPr');
+      if (sectPr) {
+        return serializer.serializeToString(sectPr);
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return '<w:sectPr/>';
+}
+
+function formatOoxmlDate(): string {
+  return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function computeInitialRevId(coverXmlNodes: string[], origDocXml?: string): number {
+  let maxId = 99;
+  const scan = (src?: string) => {
+    if (!src) return;
+    for (const m of src.matchAll(/\bw:id="(\d+)"/g)) {
+      const val = Number(m[1]);
+      if (Number.isFinite(val) && val > maxId) maxId = val;
+    }
+  };
+  for (const node of coverXmlNodes) scan(node);
+  scan(origDocXml);
+  return maxId + 1;
+}
+
 /**
  * Exports edited Markdown/LaTeX back into a real .docx binary:
  * - Preserves original styles.xml, media, headers/footers, root namespaces, and untouched cover XML
@@ -818,10 +1014,28 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     ? await JSZip.loadAsync(base64ToUint8(baseDocxBase64))
     : await createMinimalDocxZip(title);
 
+  // Auto-heal legacy [Content_Types].xml namespace typos stored in earlier snapshots
+  const ctFile = zip.file('[Content_Types].xml');
+  if (ctFile) {
+    const ctXml = await ctFile.async('string');
+    let fixedCt = ctXml
+      .replace(
+        /http:\/\/schemas\.openxmlformats\.org\/package\/2006\/contenttypes/g,
+        'http://schemas.openxmlformats.org/package/2006/content-types',
+      )
+      .replace(
+        /application\/vnd\.openxmlformats-officedocument\.relationships\+xml/g,
+        'application/vnd.openxmlformats-package.relationships+xml',
+      );
+    if (fixedCt !== ctXml) {
+      zip.file('[Content_Types].xml', fixedCt, { createFolders: false });
+    }
+  }
+
   const origDocXml = await zip.file('word/document.xml')?.async('string');
-  const sectPrMatch = origDocXml?.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/);
-  const sectPrXml = sectPrMatch ? sectPrMatch[0] : '<w:sectPr/>';
+  const sectPrXml = extractBodySectPr(origDocXml);
   const docOpenTag = extractDocumentRootTag(origDocXml);
+  const hasFootnotesPart = Boolean(zip.file('word/footnotes.xml'));
 
   const citationMap = new Map<string, CitationSidecarEntry>();
   for (const c of citationsSidecar) {
@@ -839,10 +1053,13 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     ? alignBlocksToSidecar(parsedBlocks, styleSidecar.blocks)
     : [];
 
-  const baseBlocks =
-    mode === 'redline' && baselineText !== undefined
-      ? normalizeBodyLines(baselineText)
-      : [];
+  const baseBlocks: string[] = [];
+  if (mode === 'redline' && baselineText !== undefined) {
+    for (const raw of normalizeBodyLines(baselineText)) {
+      const pb = classifyEditedBlock(raw, format);
+      if (pb) baseBlocks.push(pb.trimmed);
+    }
+  }
 
   const bodyXmlParts: string[] = [];
 
@@ -857,6 +1074,10 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     }
   }
 
+  let revCounter = computeInitialRevId(coverXmlNodes, origDocXml);
+  const nextRevId = () => revCounter++;
+  const nowIso = formatOoxmlDate();
+
   parsedBlocks.forEach((blk, idx) => {
     const matched = alignedSidecar[idx];
     const baseBlk = mode === 'redline' ? (baseBlocks[idx] ?? '') : undefined;
@@ -869,6 +1090,9 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       mode,
       redlineBaseline: baseBlk,
       author,
+      nextRevId,
+      nowIso,
+      hasFootnotesPart,
     });
     if (xml) bodyXmlParts.push(xml);
   });
@@ -881,6 +1105,6 @@ ${docOpenTag}
   </w:body>
 </w:document>`;
 
-  zip.file('word/document.xml', newDocXml);
-  return zip.generateAsync({ type: 'uint8array' });
+  zip.file('word/document.xml', newDocXml, { createFolders: false });
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

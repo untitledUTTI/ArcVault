@@ -103,6 +103,13 @@ describe('Live In-App Spotlight Tutorial & First-Run Warning Gate', () => {
     expect(wordMod.steps[1].targetSelectors).toContain('[data-tour="cover-split-footer"]');
     expect(wordMod.steps[1].actionGate?.buttonLabel).toBe('确认切分并提取正文');
     expect(wordMod.steps[1].actionGate?.triggerSelector).toBe('[data-tour="cover-confirm-btn"]');
+
+    const strategyStep = wordMod.steps.find((s) => s.id === 'ann-review-strategies');
+    expect(strategyStep).toBeDefined();
+    expect(strategyStep?.scene).toBe('revision-review');
+    expect(strategyStep?.interactiveKind).toBe('review-strategy-lab');
+    expect(strategyStep?.targetSelectors).toContain('[data-tour="revision-original-pane"]');
+    expect(strategyStep?.bullets?.join(' ')).toContain('设置');
   });
 
   it('builds flattened first-run flow ending with cache-setup and mandatory warning step', () => {
@@ -276,6 +283,7 @@ describe('Live In-App Spotlight Tutorial & First-Run Warning Gate', () => {
       'ws-trash-modal',
       'cover-pick-line',
       'cover-footer-btns',
+      'ann-review-strategies',
       'ver-diff-modal',
       'ver-branch-modal',
       'ai-paper-studio',

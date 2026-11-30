@@ -1710,7 +1710,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
 
                     {/* Live M3 HCT Palette Swatches */}
-                    <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 6 }}>
+                    <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(72px, 1fr))', gap: 6 }}>
                       {[
                         { label: 'Primary', bg: liveMonetTokens.primary, fg: liveMonetTokens.onPrimary },
                         { label: 'Pri-Cont', bg: liveMonetTokens.primaryContainer, fg: liveMonetTokens.onPrimaryContainer },
@@ -2390,6 +2390,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                         ))}
                       </div>
+
+                      <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                            {isZh ? '大 R 角屏幕避让适配' : 'Display R-Corner Adaptation'}
+                          </span>
+                          {deviceEnv && (
+                            <span className="arc-badge">
+                              {isZh
+                                ? `当前圆角 ${Math.max(deviceEnv.cornerMetrics.radii.topLeft, deviceEnv.cornerMetrics.radii.bottomLeft)}px`
+                                : `Corner ${Math.max(deviceEnv.cornerMetrics.radii.topLeft, deviceEnv.cornerMetrics.radii.bottomLeft)}px`}
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {(
+                            [
+                              { id: 'auto', label: isZh ? '自动适配（推荐）' : 'Auto (Recommended)' },
+                              { id: 'standard', label: isZh ? '标准圆角' : 'Standard' },
+                              { id: 'large-r', label: isZh ? '大 R 角增强' : 'Large R-Corner' },
+                              { id: 'compact', label: isZh ? '紧凑关闭' : 'Compact Off' },
+                            ] as const
+                          ).map((opt) => {
+                            const activeCornerMode = settings.displayCornerMode ?? 'auto';
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                className={`arc-btn ${activeCornerMode === opt.id ? 'arc-btn-primary' : ''}`}
+                                style={{ height: 28, fontSize: 11.5 }}
+                                onClick={() => {
+                                  onHaptic?.('selection');
+                                  onUpdate({ displayCornerMode: opt.id });
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
 
                     <div className="arc-settings-card">
@@ -2670,6 +2711,83 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             ))}
                           </div>
                         </div>
+                      </div>
+                    </div>
+
+                    <div className="arc-settings-card" data-tour="settings-review-strategy">
+                      <div className="arc-settings-card-title">
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Sparkles size={15} color="var(--accent)" />
+                          {isZh ? '审阅模式原文编辑防误触策略' : 'Review Mode Inline Editing Strategy'}
+                        </span>
+                        <span className="arc-badge">
+                          {(settings.reviewEditStrategy ?? 'smart-split') === 'smart-split'
+                            ? isZh
+                              ? '策略 A · 智能防误触'
+                              : 'Strategy A · Smart Split'
+                            : isZh
+                              ? '策略 B · 双击编辑'
+                              : 'Strategy B · Double-Tap'}
+                        </span>
+                      </div>
+
+                      <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                        {isZh
+                          ? '审阅模式支持在原文上直接原地改稿（零闪烁、高度自适应且保留蓝/红标记）。可随时在此切换点击原文时的键盘呼出策略：'
+                          : 'Review Mode lets you edit paragraphs directly inline without layout flicker. Choose how taps interact with highlights and body text:'}
+                      </p>
+
+                      <div className="arc-responsive-2col" style={{ gap: 8 }}>
+                        {(
+                          [
+                            {
+                              id: 'smart-split' as const,
+                              title: isZh ? '策略 A · 分区域智能防误触（推荐）' : 'Strategy A · Smart Region Split (Recommended)',
+                              desc: isZh
+                                ? '单击蓝色/红色高亮标记只定位批注、不弹键盘；单击普通正文直接原地落光标编辑；双击高亮也可原地编辑。'
+                                : 'Tap blue/red highlights to locate notes without popping the keyboard; tap normal text to edit inline; double-tap highlights to edit them.',
+                            },
+                            {
+                              id: 'double-tap' as const,
+                              title: isZh ? '策略 B · 浏览优先 / 双击编辑' : 'Strategy B · Browse First / Double-Tap',
+                              desc: isZh
+                                ? '单击段落任意处仅浏览或定位批注、绝不误弹键盘；双击段落任意位置（或点右上角铅笔图标）进入原地编辑。'
+                                : 'Single taps anywhere only browse & locate notes without opening the keyboard; double-tap or click the pencil button to edit inline.',
+                            },
+                          ] as const
+                        ).map((opt) => {
+                          const active = (settings.reviewEditStrategy ?? 'smart-split') === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => {
+                                onHaptic?.('selection');
+                                onUpdate({ reviewEditStrategy: opt.id });
+                              }}
+                              style={{
+                                textAlign: 'left',
+                                padding: '10px 12px',
+                                borderRadius: 10,
+                                border: active ? '1.5px solid var(--accent)' : '1px solid var(--border-subtle)',
+                                background: active
+                                  ? 'color-mix(in srgb, var(--accent) 8%, var(--bg-surface))'
+                                  : 'var(--bg-surface)',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 4,
+                              }}
+                            >
+                              <div style={{ fontSize: 12.5, fontWeight: 700, color: active ? 'var(--accent)' : 'var(--text-primary)' }}>
+                                {opt.title}
+                              </div>
+                              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                                {opt.desc}
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
 

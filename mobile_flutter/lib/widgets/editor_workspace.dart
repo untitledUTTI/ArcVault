@@ -2,12 +2,14 @@ import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/academic_engines.dart';
 import '../core/command_history.dart';
+import '../core/device_layout.dart';
 import '../core/review_stickers.dart';
 import '../core/tutorial_flow.dart';
 import '../i18n/dictionaries.dart';
@@ -29,6 +31,8 @@ class AnnotationHighlightTextController extends TextEditingController {
     required this.commentColor,
     required this.revisionColor,
     required this.accentColor,
+    this.anchorOffset = 0,
+    this.includeAllStatuses = false,
   }) : _annotations = annotations;
 
   List<AnnotationItem> _annotations;
@@ -37,6 +41,8 @@ class AnnotationHighlightTextController extends TextEditingController {
   Color commentColor;
   Color revisionColor;
   Color accentColor;
+  int anchorOffset;
+  bool includeAllStatuses;
 
   List<AnnotationItem> get annotations => _annotations;
   set annotations(List<AnnotationItem> next) {
@@ -50,7 +56,8 @@ class AnnotationHighlightTextController extends TextEditingController {
     if (cached != null) return cached;
     final list = _annotations
         .where((a) =>
-            a.status == AnnotationStatus.open && a.anchorEnd > a.anchorStart)
+            (includeAllStatuses || a.status == AnnotationStatus.open) &&
+            a.anchorEnd > a.anchorStart)
         .toList()
       ..sort((a, b) => a.anchorStart.compareTo(b.anchorStart));
     _cachedOpenSorted = list;
@@ -77,8 +84,11 @@ class AnnotationHighlightTextController extends TextEditingController {
     final spans = <InlineSpan>[];
     var cursor = 0;
     for (final ann in openAnns) {
-      final start = ann.anchorStart.clamp(0, full.length);
-      final end = ann.anchorEnd.clamp(start, full.length);
+      final rawStart = ann.anchorStart - anchorOffset;
+      final rawEnd = ann.anchorEnd - anchorOffset;
+      if (rawEnd <= 0 || rawStart >= full.length) continue;
+      final start = rawStart.clamp(0, full.length);
+      final end = rawEnd.clamp(start, full.length);
       if (start < cursor) continue;
       if (start > cursor) {
         spans.add(TextSpan(text: full.substring(cursor, start)));
@@ -191,6 +201,7 @@ class EditorWorkspace extends StatefulWidget {
     required this.controller,
     required this.isCompact,
     this.reviewMode = false,
+    this.keyboardOpen,
     this.onSetReviewMode,
     this.onRegisterReviewBackHandler,
     this.onRegisterExitReviewGuard,
@@ -206,6 +217,7 @@ class EditorWorkspace extends StatefulWidget {
   final AppController controller;
   final bool isCompact;
   final bool reviewMode;
+  final bool? keyboardOpen;
   final ValueChanged<bool>? onSetReviewMode;
   final ValueChanged<bool Function()?>? onRegisterReviewBackHandler;
   final ValueChanged<bool Function()?>? onRegisterExitReviewGuard;
@@ -223,10 +235,10 @@ class EditorWorkspace extends StatefulWidget {
 
 class _EditorWorkspaceState extends State<EditorWorkspace> {
   late AnnotationHighlightTextController _textController;
+  late AnnotationHighlightTextController _paraEditCtrl;
   final ScrollController _editorScroll = ScrollController();
   final ScrollController _previewScroll = ScrollController();
   final ScrollController _reviewParaScroll = ScrollController();
-  final TextEditingController _paraEditCtrl = TextEditingController();
   final FocusNode _paraFocusNode = FocusNode();
 
   String? _lastDocId;
@@ -249,6 +261,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
   bool Function()? _boardBackHandler;
   ({Offset globalPos, String? annotationId})? _longPressMenu;
   final Map<int, GlobalKey> _paraKeys = {};
+  final Map<int, GlobalKey> _paraRichKeys = {};
+  int? _pendingDoubleTapOffset;
   final List<TapGestureRecognizer> _spanRecognizers = [];
 
   int? _editingParaStart;
@@ -268,6 +282,15 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       commentColor: t.commentColor,
       revisionColor: t.revisionColor,
       accentColor: t.accent,
+    );
+    _paraEditCtrl = AnnotationHighlightTextController(
+      text: '',
+      annotations: doc?.annotations ?? const [],
+      selectedAnnotationId: widget.controller.selectedAnnotationId,
+      commentColor: t.commentColor,
+      revisionColor: t.revisionColor,
+      accentColor: t.accent,
+      includeAllStatuses: true,
     );
     _lastDocId = doc?.id;
     _lastFmt = doc?.activeFormat;
@@ -293,12 +316,19 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     _textController.annotations = doc?.annotations ?? const [];
     _textController.selectedAnnotationId = widget.controller.selectedAnnotationId;
 
+    _paraEditCtrl.commentColor = t.commentColor;
+    _paraEditCtrl.revisionColor = t.revisionColor;
+    _paraEditCtrl.accentColor = t.accent;
+    _paraEditCtrl.annotations = doc?.annotations ?? const [];
+    _paraEditCtrl.selectedAnnotationId = widget.controller.selectedAnnotationId;
+
     if (doc != null && doc.id != _lastDocId) {
       _editingParaStart = null;
       _paraSession = null;
       _pendingParaConfirm = null;
       _longPressMenu = null;
       _paraKeys.clear();
+      _paraRichKeys.clear();
       _loadArchiveStickers(doc.id);
     }
 
@@ -406,13 +436,15 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     );
   }
 
-  void _focusParaEditor(int paraStart, String paraText) {
+  void _focusParaEditor(int paraStart, String paraText, {int? cursorOffset}) {
+    final safeCursor = (cursorOffset ?? paraText.length).clamp(0, paraText.length);
     setState(() {
       _editingParaStart = paraStart;
       _keyboardFocusZone = 'original';
+      _paraEditCtrl.anchorOffset = paraStart;
       _paraEditCtrl.value = TextEditingValue(
         text: paraText,
-        selection: TextSelection.collapsed(offset: paraText.length),
+        selection: TextSelection.collapsed(offset: safeCursor),
       );
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -420,6 +452,51 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
         _paraFocusNode.requestFocus();
       }
     });
+  }
+
+  int _resolveTapOffset(int paraStart, Offset localPos, int fallbackLen) {
+    final richKey = _paraRichKeys[paraStart];
+    final ro = richKey?.currentContext?.findRenderObject();
+    if (ro is RenderParagraph) {
+      return ro.getPositionForOffset(localPos).offset.clamp(0, fallbackLen);
+    }
+    return fallbackLen;
+  }
+
+  AnnotationItem? _findParaAnnotationAtOffset(AnnotatedParagraphBlock p, int docOffset) {
+    for (final ann in p.annotations) {
+      if (docOffset >= ann.anchorStart && docOffset <= ann.anchorEnd) {
+        return ann;
+      }
+    }
+    return null;
+  }
+
+  void _startParaEditSession(
+    ArchiveDocument doc,
+    AnnotatedParagraphBlock p,
+    String? selectedId, {
+    int? cursorOffset,
+  }) {
+    if (doc.isSealed) return;
+    final sess = _paraSession;
+    if (sess != null && sess.paraStart != p.start && sess.dirty) {
+      _triggerDirtyParaConfirm(false);
+      return;
+    }
+    if (sess == null || sess.paraStart != p.start) {
+      final annId = (selectedId != null && p.annotations.any((a) => a.id == selectedId))
+          ? selectedId
+          : p.annotations.first.id;
+      _paraSession = _ParaEditSession(
+        paraStart: p.start,
+        annId: annId,
+        originalFullText: doc.activeText,
+        originalParaText: p.text,
+        latestParaText: p.text,
+      );
+    }
+    _focusParaEditor(p.start, p.text, cursorOffset: cursorOffset);
   }
 
   bool _triggerDirtyParaConfirm(bool exitReviewAfter) {
@@ -667,7 +744,12 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     final d = ArcStrings.of(s.locale);
     final doc = c.activeDoc;
 
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 100;
+    final view = View.maybeOf(context);
+    final rawViewInsetBottom =
+        view != null ? view.viewInsets.bottom / view.devicePixelRatio : 0.0;
+    final keyboardOpen = widget.keyboardOpen ??
+        (math.max(MediaQuery.viewInsetsOf(context).bottom, rawViewInsetBottom) >
+            100);
     if (_prevKeyboardOpen &&
         !keyboardOpen &&
         widget.reviewMode &&
@@ -700,6 +782,10 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
 
     final policy = c.effectiveAiPolicy;
     final enabledSkills = SkillRegistry.enabledSkills(s.skills);
+    final layout = DeviceLayoutInfo.fromContext(
+      context,
+      cornerMode: s.displayCornerMode,
+    );
 
     return Container(
       key: c.tourTargets.keyFor(TutorialTargetId.workspaceMain),
@@ -710,7 +796,12 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
           Container(
             key: c.tourTargets.keyFor(TutorialTargetId.editorAiBar),
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            padding: EdgeInsets.fromLTRB(
+              math.max(12.0, layout.leftPadding + 12),
+              7,
+              math.max(12.0, layout.rightPadding + 12),
+              7,
+            ),
             decoration: BoxDecoration(
               color: t.bgSubtle,
               border: Border(bottom: BorderSide(color: t.borderSubtle)),
@@ -826,7 +917,13 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
             : math.min(_splitRatio, 0.30))
         : _splitRatio;
 
-    final originalPane = _buildReviewOriginalPane(doc, s, d, t);
+    final originalPane = _buildReviewOriginalPane(
+      doc,
+      s,
+      d,
+      t,
+      keyboardOpen: keyboardOpen,
+    );
     final reviewWorkspace = Focus(
       onFocusChange: (hasFocus) {
         if (hasFocus && _keyboardFocusZone != 'review') {
@@ -877,12 +974,6 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
         onToggleResolveComment: widget.controller.toggleResolveComment,
         onReplyComment: widget.controller.replyToComment,
         onApplyAiSuggestion: _handleReviewApplyAiSuggestion,
-        onBatchAcceptRevisions: (ids) =>
-            widget.controller.batchAcceptRevisions(targetIds: ids),
-        onBatchRejectRevisions: (ids) =>
-            widget.controller.batchRejectRevisions(targetIds: ids),
-        onBatchResolveComments: (ids) =>
-            widget.controller.batchResolveComments(targetIds: ids),
         onHaptic: widget.controller.triggerHaptic,
         tourKey: widget.controller.tourTargets.keyFor(TutorialTargetId.annotationSidebar),
         onRegisterBackHandler: (fn) => _boardBackHandler = fn,
@@ -894,75 +985,83 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       color: t.bgApp,
       child: Stack(
         children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              if (isLandscapeSplit) {
-                final totalW = math.max(1.0, constraints.maxWidth - 10);
-                final leftW = (totalW * effectiveRatio).clamp(totalW * 0.24, totalW * 0.76);
-                return Row(
-                  children: [
-                    SizedBox(width: leftW, child: originalPane),
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onHorizontalDragUpdate: (details) {
-                        setState(() {
-                          _splitRatio = ((_splitRatio * totalW + details.delta.dx) / totalW)
-                              .clamp(0.24, 0.76);
-                        });
-                      },
-                      child: Container(
-                        width: 10,
-                        color: t.bgSubtle,
-                        child: Center(
-                          child: Container(
-                            width: 3,
-                            height: 28,
-                            decoration: BoxDecoration(
-                              color: t.borderStrong,
-                              borderRadius: BorderRadius.circular(2),
+          Column(
+            children: [
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    if (isLandscapeSplit) {
+                      final totalW = math.max(1.0, constraints.maxWidth - 10);
+                      final leftW = (totalW * effectiveRatio).clamp(totalW * 0.24, totalW * 0.76);
+                      return Row(
+                        children: [
+                          SizedBox(width: leftW, child: originalPane),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onHorizontalDragUpdate: (details) {
+                              setState(() {
+                                _splitRatio = ((_splitRatio * totalW + details.delta.dx) / totalW)
+                                    .clamp(0.24, 0.76);
+                              });
+                            },
+                            child: Container(
+                              width: 10,
+                              color: t.bgSubtle,
+                              child: Center(
+                                child: Container(
+                                  width: 3,
+                                  height: 28,
+                                  decoration: BoxDecoration(
+                                    color: t.borderStrong,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                    ),
-                    Expanded(child: reviewWorkspace),
-                  ],
-                );
-              } else {
-                final totalH = math.max(1.0, constraints.maxHeight - 12);
-                final topH = (totalH * effectiveRatio).clamp(totalH * 0.24, totalH * 0.76);
-                return Column(
-                  children: [
-                    SizedBox(height: topH, child: originalPane),
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onVerticalDragUpdate: (details) {
-                        setState(() {
-                          _splitRatio = ((_splitRatio * totalH + details.delta.dy) / totalH)
-                              .clamp(0.24, 0.76);
-                        });
-                      },
-                      child: Container(
-                        height: 12,
-                        width: double.infinity,
-                        color: t.bgSubtle,
-                        child: Center(
-                          child: Container(
-                            width: 34,
-                            height: 3.5,
-                            decoration: BoxDecoration(
-                              color: t.borderStrong,
-                              borderRadius: BorderRadius.circular(2),
+                          Expanded(child: reviewWorkspace),
+                        ],
+                      );
+                    } else {
+                      final totalH = math.max(1.0, constraints.maxHeight - 12);
+                      final topH = (totalH * effectiveRatio).clamp(totalH * 0.24, totalH * 0.76);
+                      return Column(
+                        children: [
+                          SizedBox(height: topH, child: originalPane),
+                          GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onVerticalDragUpdate: (details) {
+                              setState(() {
+                                _splitRatio = ((_splitRatio * totalH + details.delta.dy) / totalH)
+                                    .clamp(0.24, 0.76);
+                              });
+                            },
+                            child: Container(
+                              height: 12,
+                              width: double.infinity,
+                              color: t.bgSubtle,
+                              child: Center(
+                                child: Container(
+                                  width: 34,
+                                  height: 3.5,
+                                  decoration: BoxDecoration(
+                                    color: t.borderStrong,
+                                    borderRadius: BorderRadius.circular(2),
+                                  ),
+                                ),
+                              ),
                             ),
                           ),
-                        ),
-                      ),
-                    ),
-                    Expanded(child: reviewWorkspace),
-                  ],
-                );
-              }
-            },
+                          Expanded(child: reviewWorkspace),
+                        ],
+                      );
+                    }
+                  },
+                ),
+              ),
+              if (widget.isCompact && doc.officePreview == null && keyboardOpen)
+                _buildReviewQuickFormatBar(doc, s),
+            ],
           ),
           if (_pendingParaConfirm != null)
             _buildPendingParaConfirmOverlay(doc, s.locale.isZh, t),
@@ -973,18 +1072,57 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     );
   }
 
+  Widget _buildReviewQuickFormatBar(ArchiveDocument doc, AppSettingsModel s) {
+    final c = widget.controller;
+    final openCount =
+        doc.annotations.where((a) => a.status == AnnotationStatus.open).length;
+    return MobileQuickFormatBar(
+      barKey: c.tourTargets.keyFor(TutorialTargetId.mobileFormatBar),
+      snapshotBtnKey:
+          c.tourTargets.keyFor(TutorialTargetId.mobileSnapshotBtn),
+      scrollController: widget.quickFormatScrollController,
+      isZh: s.locale.isZh,
+      inReviewMode: true,
+      cornerMode: s.displayCornerMode,
+      readOnly: doc.isSealed,
+      activeFormat: doc.activeFormat,
+      splitPreview: c.splitPreview,
+      canUndo: c.canUndo,
+      canRedo: c.canRedo,
+      openAnnotationCount: openCount,
+      phrasebankActive: s.phrasebank.enabled && !s.phrasebank.dismissed,
+      onUndo: c.undo,
+      onRedo: c.redo,
+      onInsertSnippet: c.insertSnippet,
+      onToggleFormat: c.toggleActiveFormat,
+      onToggleSplitPreview: c.toggleSplitPreview,
+      onOpenAnnotations: () {
+        if (!_triggerDirtyParaConfirm(true)) {
+          widget.onSetReviewMode?.call(false);
+        }
+      },
+      onTogglePhrasebank: widget.onTogglePhrasebank,
+      onOpenCameraScan: widget.onOpenCameraScan ?? () {},
+      onSaveMilestone: widget.onSaveMilestone ?? c.saveMilestoneSnapshot,
+      onHaptic: c.triggerHaptic,
+    );
+  }
+
   Widget _buildReviewOriginalPane(
     ArchiveDocument doc,
     AppSettingsModel s,
     ArcStrings d,
-    ArcThemeTokens t,
-  ) {
+    ArcThemeTokens t, {
+    required bool keyboardOpen,
+  }) {
     final c = widget.controller;
     final annotatedParas = extractAnnotatedParagraphs(doc.activeText, doc.annotations);
     final selectedId = c.selectedAnnotationId;
-    final openCount =
-        doc.annotations.where((a) => a.status == AnnotationStatus.open).length;
-    final topPad = MediaQuery.paddingOf(context).top;
+    final layout = DeviceLayoutInfo.fromContext(
+      context,
+      cornerMode: s.displayCornerMode,
+    );
+    final topPad = layout.topBarTopPadding;
 
     _disposeSpanRecognizers();
 
@@ -994,33 +1132,34 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
           setState(() => _keyboardFocusZone = 'original');
         }
       },
-      child: Stack(
+      child: Column(
         children: [
-          Container(
-            color: t.bgApp,
-            child: annotatedParas.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Text(
-                        s.locale.isZh
-                            ? '当前文档暂无批注或修订对应的段落'
-                            : 'No annotated or revised paragraphs in this document',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, color: t.textMuted),
+          Expanded(
+            child: Container(
+              key: c.tourTargets.keyFor(TutorialTargetId.revisionOriginalPane),
+              color: t.bgApp,
+              child: annotatedParas.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          s.locale.isZh
+                              ? '当前文档暂无批注或修订对应的段落'
+                              : 'No annotated or revised paragraphs in this document',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 13, color: t.textMuted),
+                        ),
                       ),
-                    ),
-                  )
-                : ListView.separated(
-                    controller: _reviewParaScroll,
-                    padding: EdgeInsets.fromLTRB(
-                      14,
-                      topPad + (widget.isCompact ? 34 : 16),
-                      14,
-                      widget.isCompact && doc.officePreview == null ? 72 : 24,
-                    ),
+                    )
+                  : ListView.builder(
+                      controller: _reviewParaScroll,
+                      padding: EdgeInsets.fromLTRB(
+                        math.max(8.0, layout.leftPadding + 8),
+                        topPad + (widget.isCompact ? 34 : 16),
+                        math.max(8.0, layout.rightPadding + 8),
+                        18,
+                      ),
                     itemCount: annotatedParas.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 12),
                     itemBuilder: (context, index) {
                       final p = annotatedParas[index];
                       final hasSelected =
@@ -1029,151 +1168,284 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
                           _editingParaStart == p.start && !doc.isSealed;
                       final paraKey =
                           _paraKeys.putIfAbsent(p.start, () => GlobalKey());
-
-                      return Container(
-                        key: paraKey,
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: t.bgSurface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: hasSelected
-                                ? t.accent.withValues(alpha: 0.65)
-                                : t.borderSubtle,
-                            width: hasSelected ? 1.4 : 1,
-                          ),
-                          boxShadow: hasSelected
-                              ? [
-                                  BoxShadow(
-                                    color: t.accent.withValues(alpha: 0.10),
-                                    blurRadius: 10,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ]
-                              : null,
-                        ),
-                        child: isEditingThis
-                            ? TextField(
-                                controller: _paraEditCtrl,
-                                focusNode: _paraFocusNode,
-                                maxLines: null,
-                                keyboardType: TextInputType.multiline,
-                                style: TextStyle(
-                                  fontSize: s.typography.editorFontSize,
-                                  height: s.typography.editorLineHeight,
-                                  color: t.textPrimary,
-                                ),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  filled: true,
-                                  fillColor: t.bgElevated,
-                                  contentPadding: const EdgeInsets.all(10),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                    borderSide:
-                                        BorderSide(color: t.accent, width: 1.5),
-                                  ),
-                                  focusedBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(10),
-                                    borderSide:
-                                        BorderSide(color: t.accent, width: 1.5),
-                                  ),
-                                ),
-                                onChanged: (nextPara) {
-                                  final full = doc.activeText;
-                                  final safeStart =
-                                      p.start.clamp(0, full.length);
-                                  final safeEnd =
-                                      p.end.clamp(safeStart, full.length);
-                                  final nextFull = full.substring(0, safeStart) +
-                                      nextPara +
-                                      full.substring(safeEnd);
-                                  if (_paraSession != null &&
-                                      _paraSession!.paraStart == p.start) {
-                                    _paraSession!.dirty =
-                                        nextPara != _paraSession!.originalParaText;
-                                    _paraSession!.latestParaText = nextPara;
-                                  }
-                                  c.updateActiveDocumentText(nextFull);
-                                },
+                      final richKey =
+                          _paraRichKeys.putIfAbsent(p.start, () => GlobalKey());
+                      final prevPara = index > 0 ? annotatedParas[index - 1] : null;
+                      final hasSkippedText = prevPara != null &&
+                          doc.activeText
+                              .substring(
+                                prevPara.end.clamp(0, doc.activeText.length),
+                                p.start.clamp(0, doc.activeText.length),
                               )
-                            : GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  if (doc.isSealed) return;
-                                  final annId = (selectedId != null &&
-                                          p.annotations
-                                              .any((a) => a.id == selectedId))
-                                      ? selectedId
-                                      : p.annotations.first.id;
-                                  _paraSession = _ParaEditSession(
-                                    paraStart: p.start,
-                                    annId: annId,
-                                    originalFullText: doc.activeText,
-                                    originalParaText: p.text,
-                                    latestParaText: p.text,
-                                  );
-                                  _focusParaEditor(p.start, p.text);
-                                },
-                                onLongPressStart: (details) {
-                                  c.triggerHaptic(HapticPattern.medium);
-                                  final annId = (selectedId != null &&
-                                          p.annotations
-                                              .any((a) => a.id == selectedId))
-                                      ? selectedId
-                                      : p.annotations.firstOrNull?.id;
-                                  setState(() {
-                                    _longPressMenu = (
-                                      globalPos: details.globalPosition,
-                                      annotationId: annId,
-                                    );
-                                  });
-                                },
-                                child: _buildRichParagraphText(p, s, t, selectedId),
+                              .trim()
+                              .isNotEmpty;
+                      final paraTextStyle = TextStyle(
+                        fontSize: s.typography.editorFontSize,
+                        height: s.typography.editorLineHeight,
+                        color: t.textPrimary,
+                      );
+
+                      return Column(
+                        key: paraKey,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (hasSkippedText)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 6),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Divider(
+                                      height: 1,
+                                      color: t.borderSubtle.withValues(alpha: 0.65),
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                                    child: Text(
+                                      s.locale.isZh
+                                          ? '已略过无批注正文'
+                                          : 'Unannotated text omitted',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        color: t.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: Divider(
+                                      height: 1,
+                                      color: t.borderSubtle.withValues(alpha: 0.65),
+                                    ),
+                                  ),
+                                ],
                               ),
+                            ),
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 140),
+                            padding: const EdgeInsets.fromLTRB(12, 10, 10, 14),
+                            decoration: BoxDecoration(
+                              color: (hasSelected || isEditingThis)
+                                  ? t.accent.withValues(alpha: 0.045)
+                                  : Colors.transparent,
+                              border: Border(
+                                left: BorderSide(
+                                  color: (hasSelected || isEditingThis)
+                                      ? t.accent
+                                      : Colors.transparent,
+                                  width: 3,
+                                ),
+                                bottom: BorderSide(
+                                  color: t.borderSubtle.withValues(alpha: 0.55),
+                                  width: 0.8,
+                                ),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        s.locale.isZh
+                                            ? '关联片段 ${index + 1} · ${p.annotations.length} 处标记'
+                                            : 'Segment ${index + 1} · ${p.annotations.length} mark(s)',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: t.textMuted,
+                                        ),
+                                      ),
+                                    ),
+                                    if (!doc.isSealed)
+                                      InkWell(
+                                        borderRadius: BorderRadius.circular(999),
+                                        onTap: () {
+                                          if (isEditingThis) {
+                                            _paraFocusNode.unfocus();
+                                            return;
+                                          }
+                                          c.triggerHaptic(HapticPattern.light);
+                                          _startParaEditSession(
+                                            doc,
+                                            p,
+                                            selectedId,
+                                            cursorOffset: p.text.length,
+                                          );
+                                        },
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 7, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: isEditingThis
+                                                ? t.accentSoft
+                                                : Colors.transparent,
+                                            borderRadius: BorderRadius.circular(999),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                isEditingThis
+                                                    ? LucideIcons.check
+                                                    : LucideIcons.pencil,
+                                                size: 11,
+                                                color: isEditingThis
+                                                    ? t.accent
+                                                    : t.textMuted,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                isEditingThis
+                                                    ? (s.locale.isZh ? '完成' : 'Done')
+                                                    : (s.locale.isZh ? '编辑' : 'Edit'),
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  color: isEditingThis
+                                                      ? t.accent
+                                                      : t.textMuted,
+                                                  fontWeight: isEditingThis
+                                                      ? FontWeight.w600
+                                                      : FontWeight.w500,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 5),
+                                isEditingThis
+                                    ? TextField(
+                                        controller: _paraEditCtrl,
+                                        focusNode: _paraFocusNode,
+                                        maxLines: null,
+                                        keyboardType: TextInputType.multiline,
+                                        style: paraTextStyle,
+                                        decoration: const InputDecoration.collapsed(
+                                          hintText: '',
+                                        ),
+                                        onChanged: (nextPara) {
+                                          final full = doc.activeText;
+                                          final safeStart =
+                                              p.start.clamp(0, full.length);
+                                          final safeEnd =
+                                              p.end.clamp(safeStart, full.length);
+                                          final nextFull =
+                                              full.substring(0, safeStart) +
+                                                  nextPara +
+                                                  full.substring(safeEnd);
+                                          if (_paraSession != null &&
+                                              _paraSession!.paraStart == p.start) {
+                                            _paraSession!.dirty = nextPara !=
+                                                _paraSession!.originalParaText;
+                                            _paraSession!.latestParaText =
+                                                nextPara;
+                                          }
+                                          c.updateActiveDocumentText(nextFull);
+                                        },
+                                      )
+                                    : GestureDetector(
+                                        behavior: HitTestBehavior.opaque,
+                                        onTapUp: (details) {
+                                          final offset = _resolveTapOffset(
+                                            p.start,
+                                            details.localPosition,
+                                            p.text.length,
+                                          );
+                                          final tappedAnn =
+                                              _findParaAnnotationAtOffset(
+                                                  p, p.start + offset);
+                                          if (tappedAnn != null) {
+                                            c.triggerHaptic(
+                                                HapticPattern.selection);
+                                            c.selectAnnotation(tappedAnn.id);
+                                            return;
+                                          }
+                                          if (doc.isSealed) return;
+                                          if (s.reviewEditStrategy ==
+                                              ReviewEditStrategy.smartSplit) {
+                                            c.triggerHaptic(HapticPattern.light);
+                                            _startParaEditSession(
+                                              doc,
+                                              p,
+                                              selectedId,
+                                              cursorOffset: offset,
+                                            );
+                                          } else {
+                                            c.triggerHaptic(
+                                                HapticPattern.selection);
+                                            if (!hasSelected &&
+                                                p.annotations.isNotEmpty) {
+                                              c.selectAnnotation(
+                                                  p.annotations.first.id);
+                                            }
+                                          }
+                                        },
+                                        onDoubleTapDown: (details) {
+                                          _pendingDoubleTapOffset =
+                                              _resolveTapOffset(
+                                            p.start,
+                                            details.localPosition,
+                                            p.text.length,
+                                          );
+                                        },
+                                        onDoubleTap: () {
+                                          final offset =
+                                              _pendingDoubleTapOffset ??
+                                                  p.text.length;
+                                          _pendingDoubleTapOffset = null;
+                                          if (doc.isSealed) return;
+                                          final tappedAnn =
+                                              _findParaAnnotationAtOffset(
+                                                  p, p.start + offset);
+                                          if (tappedAnn != null) {
+                                            c.selectAnnotation(tappedAnn.id);
+                                          }
+                                          c.triggerHaptic(HapticPattern.light);
+                                          _startParaEditSession(
+                                            doc,
+                                            p,
+                                            tappedAnn?.id ?? selectedId,
+                                            cursorOffset: offset,
+                                          );
+                                        },
+                                        onLongPressStart: (details) {
+                                          c.triggerHaptic(HapticPattern.medium);
+                                          final annId = (selectedId != null &&
+                                                  p.annotations.any(
+                                                      (a) => a.id == selectedId))
+                                              ? selectedId
+                                              : p.annotations.firstOrNull?.id;
+                                          setState(() {
+                                            _longPressMenu = (
+                                              globalPos: details.globalPosition,
+                                              annotationId: annId,
+                                            );
+                                          });
+                                        },
+                                        child: _buildRichParagraphText(
+                                          p,
+                                          s,
+                                          t,
+                                          selectedId,
+                                          paraTextStyle,
+                                          richKey,
+                                        ),
+                                      ),
+                              ],
+                            ),
+                          ),
+                        ],
                       );
                     },
                   ),
-          ),
-          if (widget.isCompact && doc.officePreview == null)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: SafeArea(
-                top: false,
-                child: MobileQuickFormatBar(
-                  barKey: c.tourTargets.keyFor(TutorialTargetId.mobileFormatBar),
-                  snapshotBtnKey:
-                      c.tourTargets.keyFor(TutorialTargetId.mobileSnapshotBtn),
-                  scrollController: widget.quickFormatScrollController,
-                  isZh: s.locale.isZh,
-                  inReviewMode: true,
-                  readOnly: doc.isSealed,
-                  activeFormat: doc.activeFormat,
-                  splitPreview: c.splitPreview,
-                  canUndo: c.canUndo,
-                  canRedo: c.canRedo,
-                  openAnnotationCount: openCount,
-                  phrasebankActive:
-                      s.phrasebank.enabled && !s.phrasebank.dismissed,
-                  onUndo: c.undo,
-                  onRedo: c.redo,
-                  onInsertSnippet: c.insertSnippet,
-                  onToggleFormat: c.toggleActiveFormat,
-                  onToggleSplitPreview: c.toggleSplitPreview,
-                  onOpenAnnotations: () {
-                    if (!_triggerDirtyParaConfirm(true)) {
-                      widget.onSetReviewMode?.call(false);
-                    }
-                  },
-                  onTogglePhrasebank: widget.onTogglePhrasebank,
-                  onOpenCameraScan: widget.onOpenCameraScan ?? () {},
-                  onSaveMilestone: widget.onSaveMilestone ?? c.saveMilestoneSnapshot,
-                  onHaptic: c.triggerHaptic,
-                ),
-              ),
             ),
+          ),
+          if (widget.isCompact && doc.officePreview == null && !keyboardOpen)
+            _buildReviewQuickFormatBar(doc, s),
         ],
       ),
     );
@@ -1184,6 +1456,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     AppSettingsModel s,
     ArcThemeTokens t,
     String? selectedId,
+    TextStyle textStyle,
+    GlobalKey richKey,
   ) {
     final sorted = p.annotations
         .map((a) => (
@@ -1206,15 +1480,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
         final isComment = item.ann.type == AnnotationType.comment;
         final baseColor = isComment ? t.commentColor : t.revisionColor;
         final isSel = selectedId == item.ann.id;
-        final rec = TapGestureRecognizer()
-          ..onTap = () {
-            widget.controller.triggerHaptic(HapticPattern.selection);
-            widget.controller.selectAnnotation(item.ann.id);
-          };
-        _spanRecognizers.add(rec);
         spans.add(TextSpan(
           text: p.text.substring(start, item.relEnd),
-          recognizer: rec,
           style: TextStyle(
             backgroundColor: baseColor.withValues(alpha: isSel ? 0.34 : 0.17),
             decoration: TextDecoration.underline,
@@ -1229,13 +1496,10 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       spans.add(TextSpan(text: p.text.substring(cursor)));
     }
 
-    return Text.rich(
-      TextSpan(
-        style: TextStyle(
-          fontSize: s.typography.editorFontSize,
-          height: s.typography.editorLineHeight,
-          color: t.textPrimary,
-        ),
+    return RichText(
+      key: richKey,
+      text: TextSpan(
+        style: textStyle,
         children: spans,
       ),
     );

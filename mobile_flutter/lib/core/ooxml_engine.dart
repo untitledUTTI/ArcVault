@@ -840,8 +840,8 @@ class OoxmlEngine {
     String? baselineText,
     String author = 'ArcVault',
   }) {
-    final normalizedMd =
-        format == EditorFormat.latex ? latexToMarkdown(bodyText) : bodyText;
+    final normalizedMd = (format == EditorFormat.latex ? latexToMarkdown(bodyText) : bodyText)
+        .replaceAll(insertionAnchorToken, '');
     final citationMap = {for (final c in citationsSidecar) c.placeholder: c};
 
     final bodyXml = StringBuffer();
@@ -850,11 +850,15 @@ class OoxmlEngine {
     }
 
     if (mode == 'redline' && baselineText != null) {
-      final baseMd = format == EditorFormat.latex ? latexToMarkdown(baselineText) : baselineText;
+      final baseMd = (format == EditorFormat.latex ? latexToMarkdown(baselineText) : baselineText)
+          .replaceAll(insertionAnchorToken, '');
       final dmp = DiffMatchPatch();
       final diffs = dmp.diff(baseMd, normalizedMd);
       dmp.diffCleanupSemantic(diffs);
-      final now = DateTime.now().toIso8601String();
+      final now = DateTime.now()
+          .toUtc()
+          .toIso8601String()
+          .replaceFirst(RegExp(r'\.\d+Z$'), 'Z');
       var revId = 100;
       bodyXml.write('<w:p>');
       for (final d in diffs) {
@@ -910,12 +914,27 @@ class OoxmlEngine {
       final origArchive = ZipDecoder().decodeBytes(base64Decode(baseDocxBase64));
       for (final f in origArchive.files) {
         if (!f.isFile || f.name == 'word/document.xml') continue;
-        final data = f.content as List<int>;
+        var data = f.content as List<int>;
+        if (f.name == '[Content_Types].xml') {
+          final ctStr = utf8.decode(data, allowMalformed: true);
+          final fixedCt = ctStr
+              .replaceAll(
+                'http://schemas.openxmlformats.org/package/2006/contenttypes',
+                'http://schemas.openxmlformats.org/package/2006/content-types',
+              )
+              .replaceAll(
+                'application/vnd.openxmlformats-officedocument.relationships+xml',
+                'application/vnd.openxmlformats-package.relationships+xml',
+              );
+          if (fixedCt != ctStr) {
+            data = utf8.encode(fixedCt);
+          }
+        }
         outArchive.addFile(ArchiveFile(f.name, data.length, data));
       }
     } else {
       const ct = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/contenttypes">
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
@@ -945,7 +964,7 @@ class OoxmlEngine {
     addText(
       '[Content_Types].xml',
       '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/contenttypes">
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
@@ -974,9 +993,10 @@ class OoxmlEngine {
       'word/styles.xml',
       '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:style w:type="paragraph" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/></w:style>
+  <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>
 </w:styles>''',
     );
     addText(
@@ -998,7 +1018,9 @@ class OoxmlEngine {
       'word/footnotes.xml',
       '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-  <w:footnote w:id="1"><w:p><w:r><w:t>实验均在单卡 RTX 4090 (24GB) 环境下重复三次取均值。</w:t></w:r></w:p></w:footnote>
+  <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+  <w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+  <w:footnote w:id="1"><w:p><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t>实验均在单卡 RTX 4090 (24GB) 环境下重复三次取均值。</w:t></w:r></w:p></w:footnote>
 </w:footnotes>''',
     );
     addText(
@@ -1059,6 +1081,22 @@ class OoxmlEngine {
     </w:p>
 
     <w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="5000" w:type="pct"/>
+        <w:tblBorders>
+          <w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+          <w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+        </w:tblBorders>
+      </w:tblPr>
+      <w:tblGrid>
+        <w:gridCol w:w="3000"/>
+        <w:gridCol w:w="3000"/>
+        <w:gridCol w:w="3000"/>
+      </w:tblGrid>
       <w:tr>
         <w:tc><w:p><w:r><w:t>方法</w:t></w:r></w:p></w:tc>
         <w:tc><w:p><w:r><w:t>准确率</w:t></w:r></w:p></w:tc>
@@ -1103,6 +1141,7 @@ class OoxmlEngine {
   }
 
   static String _escapeXml(String s) => s
+      .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]'), '')
       .replaceAll('&', '&amp;')
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;')

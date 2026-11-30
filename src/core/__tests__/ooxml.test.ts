@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
+import { DOMParser } from '@xmldom/xmldom';
 import { buildSamplePaperDocx } from '../ooxml/sampleDocxBuilder';
 import { parseDocxBytes, extractBodyWithCoverIndex, INSERTION_ANCHOR_TOKEN } from '../ooxml/docxParser';
 import { exportToDocx } from '../ooxml/docxExporter';
@@ -115,7 +116,7 @@ describe('OOXML Bidirectional Engine (Cover Strip, Comments/Revisions, Equations
     zip.file(
       '[Content_Types].xml',
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/contenttypes">
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
@@ -243,5 +244,216 @@ describe('OOXML Bidirectional Engine (Cover Strip, Comments/Revisions, Equations
     const newBodyBlock = reparsed.blocks.find((b) => b.previewText.includes('这是新增的总结段落'));
     expect(h2Block?.pStyleId).toBe('MyThesisH1');
     expect(newBodyBlock?.pStyleId).toBe('MyCustomBody');
+
+    // Verify <w:rPr> child ordering places <w:b/> before <w:sz> on **多端**
+    const multiRunMatch = outDocXml.match(/<w:r><w:rPr>((?:(?!<\/w:rPr>).)*)<\/w:rPr><w:t[^>]*>多端<\/w:t><\/w:r>/);
+    expect(multiRunMatch).not.toBeNull();
+    const rPrInner = multiRunMatch![1];
+    expect(rPrInner.indexOf('<w:b')).toBeGreaterThan(-1);
+    expect(rPrInner.indexOf('<w:b')).toBeLessThan(rPrInner.indexOf('<w:sz'));
+  });
+
+  it('produces ECMA-376 Word-compliant OOXML across sample, clean, redline, minimal, and legacy-corrupted docs', async () => {
+    const toBase64 = (bytes: Uint8Array) => {
+      let b = '';
+      for (let i = 0; i < bytes.length; i++) b += String.fromCharCode(bytes[i]);
+      return btoa(b);
+    };
+    const assertDocxCompliant = async (bytes: Uint8Array, opts?: { checkRedlineIds?: boolean }) => {
+      const zip = await JSZip.loadAsync(bytes);
+      const xmlErrors: string[] = [];
+      const parser = new DOMParser({
+        onError: (level, msg) => {
+          xmlErrors.push(`${level}: ${msg}`);
+        },
+      });
+
+      const ctXml = await zip.file('[Content_Types].xml')!.async('string');
+      expect(ctXml).toContain('xmlns="http://schemas.openxmlformats.org/package/2006/content-types"');
+      expect(ctXml).not.toContain('package/2006/contenttypes"');
+
+      for (const [name, entry] of Object.entries(zip.files)) {
+        if (entry.dir) continue;
+        if (name.endsWith('.xml') || name.endsWith('.rels')) {
+          const content = await entry.async('string');
+          const dom = parser.parseFromString(content, 'application/xml');
+          expect(dom.documentElement).toBeTruthy();
+        }
+      }
+      expect(xmlErrors).toEqual([]);
+
+      const docXml = await zip.file('word/document.xml')!.async('string');
+      const docDom = parser.parseFromString(docXml, 'application/xml');
+
+      // Every <w:tbl> must have <w:tblPr> followed by <w:tblGrid> (with <w:gridCol>) before any <w:tr>
+      const tbls = docDom.getElementsByTagName('w:tbl');
+      for (let i = 0; i < tbls.length; i++) {
+        const children = Array.from(tbls[i].childNodes).filter((n) => n.nodeType === 1);
+        const names = children.map((n) => n.nodeName);
+        const tblPrIdx = names.indexOf('w:tblPr');
+        const tblGridIdx = names.indexOf('w:tblGrid');
+        const firstTrIdx = names.indexOf('w:tr');
+        expect(tblPrIdx).toBeGreaterThanOrEqual(0);
+        expect(tblGridIdx).toBeGreaterThan(tblPrIdx);
+        expect(firstTrIdx).toBeGreaterThan(tblGridIdx);
+        const gridCols = Array.from(children[tblGridIdx].childNodes).filter(
+          (n) => n.nodeType === 1 && n.nodeName === 'w:gridCol',
+        );
+        expect(gridCols.length).toBeGreaterThan(0);
+      }
+
+      // Every <w:tcBorders> / <w:tblBorders> must order top < left < bottom < right
+      for (const tag of ['w:tcBorders', 'w:tblBorders']) {
+        const borders = docDom.getElementsByTagName(tag);
+        for (let i = 0; i < borders.length; i++) {
+          const names = Array.from(borders[i].childNodes)
+            .filter((n) => n.nodeType === 1)
+            .map((n) => n.nodeName);
+          const order = ['w:top', 'w:left', 'w:bottom', 'w:right'];
+          let lastPos = -1;
+          for (const side of order) {
+            const pos = names.indexOf(side);
+            if (pos !== -1) {
+              expect(pos).toBeGreaterThan(lastPos);
+              lastPos = pos;
+            }
+          }
+        }
+      }
+
+      if (opts?.checkRedlineIds) {
+        const seenIds = new Set<string>();
+        const revEls = [
+          ...Array.from(docDom.getElementsByTagName('w:ins')),
+          ...Array.from(docDom.getElementsByTagName('w:del')),
+        ];
+        expect(revEls.length).toBeGreaterThan(1);
+        for (const el of revEls) {
+          const id = el.getAttribute('w:id') || '';
+          const date = el.getAttribute('w:date') || '';
+          expect(id).not.toBe('');
+          expect(seenIds.has(id)).toBe(false);
+          seenIds.add(id);
+          expect(date).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+        }
+      }
+
+      return { zip, docXml };
+    };
+
+    // 1. Sample docx itself must be compliant
+    const sampleBytes = await buildSamplePaperDocx();
+    await assertDocxCompliant(sampleBytes);
+
+    const bundle = await parseDocxBytes(sampleBytes);
+    const extracted = extractBodyWithCoverIndex(bundle, bundle.detectedCoverEndIndex, 'markdown');
+
+    // Edit TWO separate paragraphs & table so multi-paragraph redline ID uniqueness is exercised
+    const editedBody = extracted.text
+      .replace('94.2%', '96.8%')
+      .replace('传统基于整文件哈希的网盘同步', '现代基于内容寻址的同步')
+      .replace('86.5%', '88.0%');
+
+    const baseDocxBase64 = toBase64(sampleBytes);
+
+    // 2. Redline export from sample docx
+    const redlineBytes = await exportToDocx({
+      baseDocxBase64,
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: editedBody,
+      format: 'markdown',
+      citationsSidecar: extracted.citationsSidecar,
+      styleSidecar: extracted.styleSidecar,
+      mode: 'redline',
+      baselineText: extracted.text,
+      author: '陈同学',
+    });
+    const { docXml: redlineDocXml } = await assertDocxCompliant(redlineBytes, {
+      checkRedlineIds: true,
+    });
+    // Sample formula \sum_{i=1}^{N} d^{2} should round-trip to valid <m:nary> without stray "_{i=1" text
+    expect(redlineDocXml).toContain('<m:nary>');
+    expect(redlineDocXml).not.toContain('_{i=1');
+
+    // 3. Clean export from sample docx
+    const cleanBytes = await exportToDocx({
+      baseDocxBase64,
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: editedBody,
+      format: 'markdown',
+      citationsSidecar: extracted.citationsSidecar,
+      styleSidecar: extracted.styleSidecar,
+      mode: 'clean',
+    });
+    await assertDocxCompliant(cleanBytes);
+
+    // 4. Minimal export without baseDocxBase64 (with new markdown table & footnote token)
+    const minimalBytes = await exportToDocx({
+      coverXmlNodes: [],
+      bodyText: '# 标题\n\n正文内容[^fn1]。\n\n| 列A | 列B |\n| --- | --- |\n| 1 | 2 |',
+      format: 'markdown',
+      citationsSidecar: [],
+      mode: 'clean',
+      title: '最小导出文档',
+    });
+    const { docXml: minimalDocXml } = await assertDocxCompliant(minimalBytes);
+    expect(minimalDocXml).not.toContain('<w:footnoteReference');
+
+    // 5. Legacy-corrupted baseDocxBase64: bad contenttypes NS + cover pPr/sectPr + body sectPr + <w:tbl> missing tblPr/tblGrid + colored+sized run edited with **bold**
+    const legacyZip = new JSZip();
+    legacyZip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/contenttypes">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`,
+    );
+    legacyZip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+    );
+    legacyZip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr><w:r><w:t>封面</w:t></w:r></w:p>
+    <w:p><w:r><w:rPr><w:color w:val="C00000"/><w:sz w:val="24"/></w:rPr><w:t>正文</w:t></w:r></w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>
+  </w:body>
+</w:document>`,
+    );
+    const legacyBytes = await legacyZip.generateAsync({ type: 'uint8array' });
+    const legacyBundle = await parseDocxBytes(legacyBytes);
+    const legacyExt = extractBodyWithCoverIndex(
+      legacyBundle,
+      legacyBundle.detectedCoverEndIndex,
+      'markdown',
+    );
+    const healedBytes = await exportToDocx({
+      baseDocxBase64: toBase64(legacyBytes),
+      coverXmlNodes: legacyExt.coverXmlNodes,
+      bodyText: legacyExt.text.replace('正文', '**正文**'),
+      format: 'markdown',
+      citationsSidecar: legacyExt.citationsSidecar,
+      styleSidecar: legacyExt.styleSidecar,
+      mode: 'clean',
+    });
+    const { zip: healedZip, docXml: healedDocXml } = await assertDocxCompliant(healedBytes);
+    const healedCt = await healedZip.file('[Content_Types].xml')!.async('string');
+    expect(healedCt).toContain('application/vnd.openxmlformats-package.relationships+xml');
+    // Body-level sectPr (12240x15840) must be preserved at end instead of cover sectPr (11906x16838)
+    expect(healedDocXml).toMatch(/<w:sectPr[^>]*><w:pgSz w:w="12240" w:h="15840"\/><\/w:sectPr>\s*<\/w:body>/);
+    // Bold merged into colored+sized run must order <w:b/> before <w:color> and <w:sz>
+    const styledRun = healedDocXml.match(/<w:r><w:rPr>((?:(?!<\/w:rPr>).)*)<\/w:rPr><w:t[^>]*>正文<\/w:t><\/w:r>/);
+    expect(styledRun).not.toBeNull();
+    expect(styledRun![1].indexOf('<w:b')).toBeLessThan(styledRun![1].indexOf('<w:color'));
+    expect(styledRun![1].indexOf('<w:color')).toBeLessThan(styledRun![1].indexOf('<w:sz'));
   });
 });

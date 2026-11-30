@@ -120,7 +120,7 @@ export const PaperStudioModal: React.FC<PaperStudioModalProps> = ({
     <div className="arc-modal-backdrop" onClick={onClose}>
       <div className="arc-modal" data-tour="paper-studio-modal" style={{ width: 'min(960px, 95vw)' }} onClick={(e) => e.stopPropagation()}>
         <div className="arc-modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
             <div className="arc-segmented">
               <button className={tab === 'consistency' ? 'active' : ''} onClick={() => setTab('consistency')}>
                 <Stethoscope size={13} style={{ marginRight: 5 }} />
@@ -229,8 +229,8 @@ export const PaperStudioModal: React.FC<PaperStudioModalProps> = ({
                     <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
                       {issue.detail}
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <code style={{ fontSize: 11.5, background: 'var(--bg-subtle)', padding: '3px 7px', borderRadius: 5 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                      <code style={{ fontSize: 11.5, background: 'var(--bg-subtle)', padding: '3px 7px', borderRadius: 5, wordBreak: 'break-word', maxWidth: '100%' }}>
                         {isZh ? '片段：' : 'Snippet: '}{issue.snippet}
                       </code>
                       {issue.suggestedFix && (
@@ -259,7 +259,7 @@ export const PaperStudioModal: React.FC<PaperStudioModalProps> = ({
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 160px 180px', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 10 }}>
                 <label style={{ fontSize: 12 }}>
                   {isZh ? '对比提交基线版本：' : 'Baseline Snapshot:'}
                   <select

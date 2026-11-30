@@ -84,6 +84,7 @@ export type TutorialSceneId =
   | 'workspace-format'
   | 'cover-split'
   | 'annotations'
+  | 'revision-review'
   | 'snapshot-topbar'
   | 'timeline-dome'
   | 'diff-darlings'
@@ -135,6 +136,8 @@ export interface TutorialSpotlightStep {
   forceBottom?: boolean;
   /** When set, the Next button is disabled and shows "点击「xxx」按钮进入下一步/下一板块"; clicking the real element auto-advances */
   actionGate?: TutorialActionGate;
+  /** Optional interactive experiment widget rendered inside the tutorial card */
+  interactiveKind?: 'review-strategy-lab';
 }
 
 export interface TutorialModuleDef {
@@ -320,7 +323,7 @@ export const TUTORIAL_MODULES: TutorialModuleDef[] = [
         moduleId: 'word-annotations',
         title: '第三步：分屏审阅模式与黑板便签视图',
         description:
-          '导入带批注的 .docx 后，电脑端可在右侧平行批注栏审阅；移动端点击标红/标蓝高亮不再弹出卡片，而是长按任意正文通过胶囊菜单「进入审阅模式」开启分屏审阅（可拖动句柄调整比例），长按审阅区还可切换为黑板大头针便签视图！',
+          '导入带批注的 .docx 后，电脑端可在右侧平行批注栏审阅；移动端点击标红/标蓝高亮仅定位选中，长按任意正文通过胶囊菜单「进入审阅模式」开启分屏审阅（可拖动句柄调整比例），长按审阅区还可切换为黑板大头针便签视图！',
         bullets: [
           '蓝色标识为「批注」，红色标识为「修订建议」，点击正文高亮仅定位选中，长按文本即可呼出胶囊菜单进入审阅模式。',
           '黑板视图第一行为批注便签、第二行为修订便签，支持上下左右滑动切签、双指缩放黑板，底部淡入胶囊支持快速切换章节与搜索。',
@@ -337,9 +340,27 @@ export const TUTORIAL_MODULES: TutorialModuleDef[] = [
         padding: 6,
       },
       {
+        id: 'ann-review-strategies',
+        moduleId: 'word-annotations',
+        title: '第四步：实战对比审阅模式「原地编辑」防误触策略',
+        description:
+          '已为你进入沉浸式审阅模式！原文区采用无重框轻分隔排版，可直接原地改稿（零背景闪烁、高度完全贴合长段落，且保留蓝/红高亮）。点击下方策略按钮可随时来回切换，直接在上方高亮原文区亲自点一点感受区别：',
+        bullets: [
+          '策略 A（分区域智能防误触）：点蓝/红高亮文字只定位批注、绝不呼出键盘；点普通正文直接原地落光标改稿；双击高亮也可编辑。',
+          '策略 B（浏览优先 / 双击编辑）：单击任意处只浏览定位、绝不误弹键盘；双击段落任意处（或点段落右上角铅笔图标）再原地编辑。',
+          '你可以在「设置 → 多端与触控 → 审阅模式原文编辑防误触策略」中随时切换这两种方案。',
+        ],
+        scene: 'revision-review',
+        targetSelectors: ['[data-tour="revision-original-pane"]'],
+        preferredPlacement: 'right',
+        phoneForceBottom: true,
+        padding: 6,
+        interactiveKind: 'review-strategy-lab',
+      },
+      {
         id: 'ann-actions',
         moduleId: 'word-annotations',
-        title: '第四步：修订处理、独立草稿与贴纸存档',
+        title: '第五步：修订处理、独立草稿与贴纸存档',
         description:
           '在平行批注栏或分屏审阅区中，你可以直接处理批注与修订，未保存的草稿也会与便签独立绑定并生成贴纸存档：',
         bullets: [

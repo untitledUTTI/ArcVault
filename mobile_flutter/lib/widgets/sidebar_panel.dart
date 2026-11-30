@@ -11,6 +11,7 @@ class SidebarPanel extends StatelessWidget {
     super.key,
     required this.controller,
     required this.isDrawer,
+    this.drawerCornerRadius,
     this.onCloseDrawer,
     required this.onImportPicked,
     required this.onOpenVaultLock,
@@ -22,6 +23,7 @@ class SidebarPanel extends StatelessWidget {
 
   final AppController controller;
   final bool isDrawer;
+  final double? drawerCornerRadius;
   final VoidCallback? onCloseDrawer;
   final Future<void> Function() onImportPicked;
   final VoidCallback onOpenVaultLock;
@@ -419,9 +421,12 @@ class SidebarPanel extends StatelessWidget {
     if (isDrawer) {
       return ArcSurface(
         key: controller.tourTargets.keyFor(TutorialTargetId.sidebarPanel),
-        borderRadius: t.sidebarRadius,
+        borderRadius: drawerCornerRadius ?? t.sidebarRadius,
         color: t.bgSurface,
-        child: SafeArea(left: true, top: true, bottom: true, right: false, child: inner),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: inner,
+        ),
       );
     }
 
@@ -431,7 +436,10 @@ class SidebarPanel extends StatelessWidget {
         color: t.bgSurface,
         border: Border(right: BorderSide(color: t.borderSubtle)),
       ),
-      child: inner,
+      child: Padding(
+        padding: EdgeInsets.only(left: MediaQuery.paddingOf(context).left),
+        child: inner,
+      ),
     );
   }
 
