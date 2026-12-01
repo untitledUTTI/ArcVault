@@ -400,6 +400,1537 @@ class CitationSidecarEntry {
       );
 }
 
+class DocxSectionBreakEntry {
+  const DocxSectionBreakEntry({
+    required this.id,
+    this.breakType = 'nextPage',
+    required this.sectPrXml,
+  });
+
+  final String id;
+  final String breakType; // 'nextPage' | 'continuous' | 'evenPage' | 'oddPage'
+  final String sectPrXml;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'breakType': breakType,
+        'sectPrXml': sectPrXml,
+      };
+
+  factory DocxSectionBreakEntry.fromJson(Map<String, dynamic> json) => DocxSectionBreakEntry(
+        id: json['id']?.toString() ?? '',
+        breakType: normalizeBreakType(json['breakType']?.toString()),
+        sectPrXml: json['sectPrXml']?.toString() ?? '',
+      );
+
+  static String normalizeBreakType(String? raw) {
+    switch (raw) {
+      case 'continuous':
+      case 'evenPage':
+      case 'oddPage':
+      case 'nextPage':
+        return raw!;
+      default:
+        return 'nextPage';
+    }
+  }
+}
+
+class HeaderFooterSlotConfig {
+  const HeaderFooterSlotConfig({
+    this.left = '',
+    this.center = '',
+    this.right = '',
+    this.showRule,
+  });
+
+  final String left;
+  final String center;
+  final String right;
+  final bool? showRule;
+
+  HeaderFooterSlotConfig copyWith({
+    String? left,
+    String? center,
+    String? right,
+    bool? showRule,
+  }) =>
+      HeaderFooterSlotConfig(
+        left: left ?? this.left,
+        center: center ?? this.center,
+        right: right ?? this.right,
+        showRule: showRule ?? this.showRule,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'left': left,
+        'center': center,
+        'right': right,
+        if (showRule != null) 'showRule': showRule,
+      };
+
+  factory HeaderFooterSlotConfig.fromJson(
+    Map<String, dynamic>? json, {
+    bool? defaultShowRule,
+  }) {
+    if (json == null) {
+      return HeaderFooterSlotConfig(showRule: defaultShowRule);
+    }
+    return HeaderFooterSlotConfig(
+      left: json['left']?.toString() ?? '',
+      center: json['center']?.toString() ?? '',
+      right: json['right']?.toString() ?? '',
+      showRule: json['showRule'] is bool ? json['showRule'] as bool : defaultShowRule,
+    );
+  }
+}
+
+class PageMarginsMm {
+  const PageMarginsMm({
+    this.top = 25.4,
+    this.bottom = 25.4,
+    this.left = 31.7,
+    this.right = 31.7,
+    this.header = 15.0,
+    this.footer = 17.5,
+  });
+
+  final double top;
+  final double bottom;
+  final double left;
+  final double right;
+  final double header;
+  final double footer;
+
+  PageMarginsMm copyWith({
+    double? top,
+    double? bottom,
+    double? left,
+    double? right,
+    double? header,
+    double? footer,
+  }) =>
+      PageMarginsMm(
+        top: top ?? this.top,
+        bottom: bottom ?? this.bottom,
+        left: left ?? this.left,
+        right: right ?? this.right,
+        header: header ?? this.header,
+        footer: footer ?? this.footer,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'top': top,
+        'bottom': bottom,
+        'left': left,
+        'right': right,
+        'header': header,
+        'footer': footer,
+      };
+
+  factory PageMarginsMm.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PageMarginsMm();
+    return PageMarginsMm(
+      top: (json['top'] as num?)?.toDouble() ?? 25.4,
+      bottom: (json['bottom'] as num?)?.toDouble() ?? 25.4,
+      left: (json['left'] as num?)?.toDouble() ?? 31.7,
+      right: (json['right'] as num?)?.toDouble() ?? 31.7,
+      header: (json['header'] as num?)?.toDouble() ?? 15.0,
+      footer: (json['footer'] as num?)?.toDouble() ?? 17.5,
+    );
+  }
+}
+
+class PageNumberConfig {
+  const PageNumberConfig({
+    this.enabled = true,
+    this.format = 'decimal',
+    this.restartNumbering = false,
+    this.startAt = 1,
+    this.position = 'footer-center',
+    this.template = '{PAGE}',
+  });
+
+  final bool enabled;
+  final String format; // 'decimal' | 'lowerRoman' | 'upperRoman' | 'lowerLetter' | 'upperLetter' | 'none'
+  final bool restartNumbering;
+  final int startAt;
+  final String position; // 'footer-center' | 'footer-right' | 'footer-left' | 'header-right' | 'header-center' | 'custom'
+  final String? template;
+
+  PageNumberConfig copyWith({
+    bool? enabled,
+    String? format,
+    bool? restartNumbering,
+    int? startAt,
+    String? position,
+    String? template,
+  }) =>
+      PageNumberConfig(
+        enabled: enabled ?? this.enabled,
+        format: format ?? this.format,
+        restartNumbering: restartNumbering ?? this.restartNumbering,
+        startAt: startAt ?? this.startAt,
+        position: position ?? this.position,
+        template: template ?? this.template,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'format': format,
+        'restartNumbering': restartNumbering,
+        'startAt': startAt,
+        'position': position,
+        if (template != null) 'template': template,
+      };
+
+  factory PageNumberConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const PageNumberConfig();
+    return PageNumberConfig(
+      enabled: json['enabled'] != false,
+      format: json['format']?.toString() ?? 'decimal',
+      restartNumbering: json['restartNumbering'] == true,
+      startAt: (json['startAt'] as num?)?.toInt() ?? 1,
+      position: json['position']?.toString() ?? 'footer-center',
+      template: json['template'] as String? ?? '{PAGE}',
+    );
+  }
+}
+
+class DocumentSectionConfig {
+  const DocumentSectionConfig({
+    required this.id,
+    this.label,
+    this.breakType = 'nextPage',
+    this.orientation = 'portrait',
+    this.paperSize = 'A4',
+    this.customWidthMm,
+    this.customHeightMm,
+    this.marginsMm = const PageMarginsMm(),
+    this.linkToPrevious = false,
+    this.differentFirstPage = false,
+    this.differentOddEven = false,
+    this.headerDefault = const HeaderFooterSlotConfig(showRule: true),
+    this.footerDefault = const HeaderFooterSlotConfig(showRule: false),
+    this.headerFirst,
+    this.footerFirst,
+    this.headerEven,
+    this.footerEven,
+    this.pageNumber = const PageNumberConfig(),
+    this.customized = false,
+  });
+
+  final String id;
+  final String? label;
+  final String breakType;
+  final String orientation; // 'portrait' | 'landscape'
+  final String paperSize; // 'A4' | 'Letter' | 'B5' | 'custom'
+  final double? customWidthMm;
+  final double? customHeightMm;
+  final PageMarginsMm marginsMm;
+  final bool linkToPrevious;
+  final bool differentFirstPage;
+  final bool differentOddEven;
+  final HeaderFooterSlotConfig headerDefault;
+  final HeaderFooterSlotConfig footerDefault;
+  final HeaderFooterSlotConfig? headerFirst;
+  final HeaderFooterSlotConfig? footerFirst;
+  final HeaderFooterSlotConfig? headerEven;
+  final HeaderFooterSlotConfig? footerEven;
+  final PageNumberConfig pageNumber;
+  final bool customized;
+
+  DocumentSectionConfig copyWith({
+    String? id,
+    String? label,
+    String? breakType,
+    String? orientation,
+    String? paperSize,
+    double? customWidthMm,
+    double? customHeightMm,
+    PageMarginsMm? marginsMm,
+    bool? linkToPrevious,
+    bool? differentFirstPage,
+    bool? differentOddEven,
+    HeaderFooterSlotConfig? headerDefault,
+    HeaderFooterSlotConfig? footerDefault,
+    HeaderFooterSlotConfig? headerFirst,
+    HeaderFooterSlotConfig? footerFirst,
+    HeaderFooterSlotConfig? headerEven,
+    HeaderFooterSlotConfig? footerEven,
+    PageNumberConfig? pageNumber,
+    bool? customized,
+  }) =>
+      DocumentSectionConfig(
+        id: id ?? this.id,
+        label: label ?? this.label,
+        breakType: breakType ?? this.breakType,
+        orientation: orientation ?? this.orientation,
+        paperSize: paperSize ?? this.paperSize,
+        customWidthMm: customWidthMm ?? this.customWidthMm,
+        customHeightMm: customHeightMm ?? this.customHeightMm,
+        marginsMm: marginsMm ?? this.marginsMm,
+        linkToPrevious: linkToPrevious ?? this.linkToPrevious,
+        differentFirstPage: differentFirstPage ?? this.differentFirstPage,
+        differentOddEven: differentOddEven ?? this.differentOddEven,
+        headerDefault: headerDefault ?? this.headerDefault,
+        footerDefault: footerDefault ?? this.footerDefault,
+        headerFirst: headerFirst ?? this.headerFirst,
+        footerFirst: footerFirst ?? this.footerFirst,
+        headerEven: headerEven ?? this.headerEven,
+        footerEven: footerEven ?? this.footerEven,
+        pageNumber: pageNumber ?? this.pageNumber,
+        customized: customized ?? this.customized,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        if (label != null) 'label': label,
+        'breakType': breakType,
+        'orientation': orientation,
+        'paperSize': paperSize,
+        if (customWidthMm != null) 'customWidthMm': customWidthMm,
+        if (customHeightMm != null) 'customHeightMm': customHeightMm,
+        'marginsMm': marginsMm.toJson(),
+        'linkToPrevious': linkToPrevious,
+        'differentFirstPage': differentFirstPage,
+        'differentOddEven': differentOddEven,
+        'headerDefault': headerDefault.toJson(),
+        'footerDefault': footerDefault.toJson(),
+        if (headerFirst != null) 'headerFirst': headerFirst!.toJson(),
+        if (footerFirst != null) 'footerFirst': footerFirst!.toJson(),
+        if (headerEven != null) 'headerEven': headerEven!.toJson(),
+        if (footerEven != null) 'footerEven': footerEven!.toJson(),
+        'pageNumber': pageNumber.toJson(),
+        if (customized) 'customized': customized,
+      };
+
+  factory DocumentSectionConfig.fromJson(Map<String, dynamic> json) =>
+      DocumentSectionConfig(
+        id: json['id']?.toString() ?? 'sec-default',
+        label: json['label'] as String?,
+        breakType: DocxSectionBreakEntry.normalizeBreakType(json['breakType'] as String?),
+        orientation: json['orientation']?.toString() == 'landscape' ? 'landscape' : 'portrait',
+        paperSize: json['paperSize']?.toString() ?? 'A4',
+        customWidthMm: (json['customWidthMm'] as num?)?.toDouble(),
+        customHeightMm: (json['customHeightMm'] as num?)?.toDouble(),
+        marginsMm: PageMarginsMm.fromJson(
+          json['marginsMm'] is Map ? Map<String, dynamic>.from(json['marginsMm'] as Map) : null,
+        ),
+        linkToPrevious: json['linkToPrevious'] == true,
+        differentFirstPage: json['differentFirstPage'] == true,
+        differentOddEven: json['differentOddEven'] == true,
+        headerDefault: HeaderFooterSlotConfig.fromJson(
+          json['headerDefault'] is Map
+              ? Map<String, dynamic>.from(json['headerDefault'] as Map)
+              : null,
+          defaultShowRule: true,
+        ),
+        footerDefault: HeaderFooterSlotConfig.fromJson(
+          json['footerDefault'] is Map
+              ? Map<String, dynamic>.from(json['footerDefault'] as Map)
+              : null,
+          defaultShowRule: false,
+        ),
+        headerFirst: json['headerFirst'] is Map
+            ? HeaderFooterSlotConfig.fromJson(
+                Map<String, dynamic>.from(json['headerFirst'] as Map),
+                defaultShowRule: true,
+              )
+            : null,
+        footerFirst: json['footerFirst'] is Map
+            ? HeaderFooterSlotConfig.fromJson(
+                Map<String, dynamic>.from(json['footerFirst'] as Map),
+                defaultShowRule: false,
+              )
+            : null,
+        headerEven: json['headerEven'] is Map
+            ? HeaderFooterSlotConfig.fromJson(
+                Map<String, dynamic>.from(json['headerEven'] as Map),
+                defaultShowRule: true,
+              )
+            : null,
+        footerEven: json['footerEven'] is Map
+            ? HeaderFooterSlotConfig.fromJson(
+                Map<String, dynamic>.from(json['footerEven'] as Map),
+                defaultShowRule: false,
+              )
+            : null,
+        pageNumber: PageNumberConfig.fromJson(
+          json['pageNumber'] is Map
+              ? Map<String, dynamic>.from(json['pageNumber'] as Map)
+              : null,
+        ),
+        customized: json['customized'] == true,
+      );
+}
+
+class DocumentTocConfig {
+  const DocumentTocConfig({
+    required this.id,
+    this.title = '目录',
+    this.minLevel = 1,
+    this.maxLevel = 3,
+    this.showPageNumbers = true,
+    this.hyperlinks = true,
+    this.tabLeader = 'dot',
+  });
+
+  final String id;
+  final String title;
+  final int minLevel;
+  final int maxLevel;
+  final bool showPageNumbers;
+  final bool hyperlinks;
+  final String? tabLeader; // 'dot' | 'hyphen' | 'underscore' | 'none'
+
+  DocumentTocConfig copyWith({
+    String? id,
+    String? title,
+    int? minLevel,
+    int? maxLevel,
+    bool? showPageNumbers,
+    bool? hyperlinks,
+    String? tabLeader,
+  }) =>
+      DocumentTocConfig(
+        id: id ?? this.id,
+        title: title ?? this.title,
+        minLevel: minLevel ?? this.minLevel,
+        maxLevel: maxLevel ?? this.maxLevel,
+        showPageNumbers: showPageNumbers ?? this.showPageNumbers,
+        hyperlinks: hyperlinks ?? this.hyperlinks,
+        tabLeader: tabLeader ?? this.tabLeader,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'minLevel': minLevel,
+        'maxLevel': maxLevel,
+        'showPageNumbers': showPageNumbers,
+        'hyperlinks': hyperlinks,
+        if (tabLeader != null) 'tabLeader': tabLeader,
+      };
+
+  factory DocumentTocConfig.fromJson(Map<String, dynamic> json) =>
+      DocumentTocConfig(
+        id: json['id']?.toString() ?? 'toc-1',
+        title: json['title']?.toString() ?? '目录',
+        minLevel: (json['minLevel'] as num?)?.toInt().clamp(1, 6) ?? 1,
+        maxLevel: (json['maxLevel'] as num?)?.toInt().clamp(1, 6) ?? 3,
+        showPageNumbers: json['showPageNumbers'] != false,
+        hyperlinks: json['hyperlinks'] != false,
+        tabLeader: json['tabLeader'] as String? ?? 'dot',
+      );
+}
+
+class DocumentLayoutSidecar {
+  const DocumentLayoutSidecar({
+    this.sections = const [],
+    this.tocBlocks = const [],
+  });
+
+  final List<DocumentSectionConfig> sections;
+  final List<DocumentTocConfig> tocBlocks;
+
+  DocumentLayoutSidecar copyWith({
+    List<DocumentSectionConfig>? sections,
+    List<DocumentTocConfig>? tocBlocks,
+  }) =>
+      DocumentLayoutSidecar(
+        sections: sections ?? this.sections,
+        tocBlocks: tocBlocks ?? this.tocBlocks,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'sections': sections.map((s) => s.toJson()).toList(),
+        'tocBlocks': tocBlocks.map((t) => t.toJson()).toList(),
+      };
+
+  factory DocumentLayoutSidecar.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const DocumentLayoutSidecar();
+    return DocumentLayoutSidecar(
+      sections: (json['sections'] as List<dynamic>?)
+              ?.map((e) => DocumentSectionConfig.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList() ??
+          const [],
+      tocBlocks: (json['tocBlocks'] as List<dynamic>?)
+              ?.map((e) => DocumentTocConfig.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList() ??
+          const [],
+    );
+  }
+}
+
+class DocxStyleDef {
+  const DocxStyleDef({
+    required this.styleId,
+    required this.name,
+    this.type = 'paragraph',
+    this.basedOn,
+    this.next,
+    this.outlineLvl,
+    this.isDefault = false,
+    this.pPrXml,
+    this.rPrXml,
+  });
+
+  final String styleId;
+  final String name;
+  final String type;
+  final String? basedOn;
+  final String? next;
+  final int? outlineLvl;
+  final bool isDefault;
+  final String? pPrXml;
+  final String? rPrXml;
+
+  Map<String, dynamic> toJson() => {
+        'styleId': styleId,
+        'name': name,
+        'type': type,
+        if (basedOn != null) 'basedOn': basedOn,
+        if (next != null) 'next': next,
+        if (outlineLvl != null) 'outlineLvl': outlineLvl,
+        if (isDefault) 'isDefault': isDefault,
+        if (pPrXml != null) 'pPrXml': pPrXml,
+        if (rPrXml != null) 'rPrXml': rPrXml,
+      };
+
+  factory DocxStyleDef.fromJson(Map<String, dynamic> json) => DocxStyleDef(
+        styleId: json['styleId']?.toString() ?? '',
+        name: json['name']?.toString() ?? '',
+        type: json['type']?.toString() ?? 'paragraph',
+        basedOn: json['basedOn'] as String?,
+        next: json['next'] as String?,
+        outlineLvl: (json['outlineLvl'] as num?)?.toInt(),
+        isDefault: json['isDefault'] == true,
+        pPrXml: json['pPrXml'] as String?,
+        rPrXml: json['rPrXml'] as String?,
+      );
+}
+
+class DocxCoreProperties {
+  const DocxCoreProperties({
+    this.title,
+    this.subject,
+    this.creator,
+    this.keywords,
+    this.description,
+    this.lastModifiedBy,
+    this.revision,
+    this.category,
+    this.created,
+    this.modified,
+  });
+
+  final String? title;
+  final String? subject;
+  final String? creator;
+  final String? keywords;
+  final String? description;
+  final String? lastModifiedBy;
+  final String? revision;
+  final String? category;
+  final String? created;
+  final String? modified;
+
+  DocxCoreProperties copyWith({
+    String? title,
+    String? subject,
+    String? creator,
+    String? keywords,
+    String? description,
+    String? lastModifiedBy,
+    String? revision,
+    String? category,
+    String? created,
+    String? modified,
+  }) =>
+      DocxCoreProperties(
+        title: title ?? this.title,
+        subject: subject ?? this.subject,
+        creator: creator ?? this.creator,
+        keywords: keywords ?? this.keywords,
+        description: description ?? this.description,
+        lastModifiedBy: lastModifiedBy ?? this.lastModifiedBy,
+        revision: revision ?? this.revision,
+        category: category ?? this.category,
+        created: created ?? this.created,
+        modified: modified ?? this.modified,
+      );
+
+  DocxCoreProperties merge(DocxCoreProperties? override) {
+    if (override == null) return this;
+    String? pick(String? a, String? b) =>
+        (b != null && b.trim().isNotEmpty) ? b.trim() : a;
+    return DocxCoreProperties(
+      title: pick(title, override.title),
+      subject: pick(subject, override.subject),
+      creator: pick(creator, override.creator),
+      keywords: pick(keywords, override.keywords),
+      description: pick(description, override.description),
+      lastModifiedBy: pick(lastModifiedBy, override.lastModifiedBy),
+      revision: pick(revision, override.revision),
+      category: pick(category, override.category),
+      created: pick(created, override.created),
+      modified: pick(modified, override.modified),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (title != null && title!.isNotEmpty) 'title': title,
+        if (subject != null && subject!.isNotEmpty) 'subject': subject,
+        if (creator != null && creator!.isNotEmpty) 'creator': creator,
+        if (keywords != null && keywords!.isNotEmpty) 'keywords': keywords,
+        if (description != null && description!.isNotEmpty) 'description': description,
+        if (lastModifiedBy != null && lastModifiedBy!.isNotEmpty)
+          'lastModifiedBy': lastModifiedBy,
+        if (revision != null && revision!.isNotEmpty) 'revision': revision,
+        if (category != null && category!.isNotEmpty) 'category': category,
+        if (created != null && created!.isNotEmpty) 'created': created,
+        if (modified != null && modified!.isNotEmpty) 'modified': modified,
+      };
+
+  factory DocxCoreProperties.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const DocxCoreProperties();
+    return DocxCoreProperties(
+      title: json['title'] as String?,
+      subject: json['subject'] as String?,
+      creator: json['creator'] as String?,
+      keywords: json['keywords'] as String?,
+      description: json['description'] as String?,
+      lastModifiedBy: json['lastModifiedBy'] as String?,
+      revision: json['revision'] as String?,
+      category: json['category'] as String?,
+      created: json['created'] as String?,
+      modified: json['modified'] as String?,
+    );
+  }
+}
+
+class WordParagraphStyleSpec {
+  const WordParagraphStyleSpec({
+    this.styleId,
+    this.styleName,
+    this.basedOn,
+    this.nextStyleId,
+    this.outlineLvl,
+    this.alignment,
+    this.fontAscii,
+    this.fontEastAsia,
+    this.fontHAnsi,
+    this.fontCs,
+    this.fontSizeHalfPt,
+    this.bold,
+    this.italic,
+    this.colorHex,
+    this.firstLineIndentTwips,
+    this.firstLineChars,
+    this.leftIndentTwips,
+    this.rightIndentTwips,
+    this.hangingIndentTwips,
+    this.spaceBeforeTwips,
+    this.spaceAfterTwips,
+    this.lineSpacing,
+    this.lineRule,
+    this.rawPPrXml,
+    this.rawRPrXml,
+  });
+
+  final String? styleId;
+  final String? styleName;
+  final String? basedOn;
+  final String? nextStyleId;
+  final int? outlineLvl;
+  final String? alignment; // 'left' | 'center' | 'right' | 'both' | 'distribute'
+  final String? fontAscii;
+  final String? fontEastAsia;
+  final String? fontHAnsi;
+  final String? fontCs;
+  final int? fontSizeHalfPt;
+  final bool? bold;
+  final bool? italic;
+  final String? colorHex;
+  final int? firstLineIndentTwips;
+  final int? firstLineChars;
+  final int? leftIndentTwips;
+  final int? rightIndentTwips;
+  final int? hangingIndentTwips;
+  final int? spaceBeforeTwips;
+  final int? spaceAfterTwips;
+  final int? lineSpacing;
+  final String? lineRule; // 'auto' | 'exact' | 'atLeast'
+  final String? rawPPrXml;
+  final String? rawRPrXml;
+
+  WordParagraphStyleSpec copyWith({
+    String? styleId,
+    String? styleName,
+    String? basedOn,
+    String? nextStyleId,
+    int? outlineLvl,
+    String? alignment,
+    String? fontAscii,
+    String? fontEastAsia,
+    String? fontHAnsi,
+    String? fontCs,
+    int? fontSizeHalfPt,
+    bool? bold,
+    bool? italic,
+    String? colorHex,
+    int? firstLineIndentTwips,
+    int? firstLineChars,
+    int? leftIndentTwips,
+    int? rightIndentTwips,
+    int? hangingIndentTwips,
+    int? spaceBeforeTwips,
+    int? spaceAfterTwips,
+    int? lineSpacing,
+    String? lineRule,
+    String? rawPPrXml,
+    String? rawRPrXml,
+  }) {
+    return WordParagraphStyleSpec(
+      styleId: styleId ?? this.styleId,
+      styleName: styleName ?? this.styleName,
+      basedOn: basedOn ?? this.basedOn,
+      nextStyleId: nextStyleId ?? this.nextStyleId,
+      outlineLvl: outlineLvl ?? this.outlineLvl,
+      alignment: alignment ?? this.alignment,
+      fontAscii: fontAscii ?? this.fontAscii,
+      fontEastAsia: fontEastAsia ?? this.fontEastAsia,
+      fontHAnsi: fontHAnsi ?? this.fontHAnsi,
+      fontCs: fontCs ?? this.fontCs,
+      fontSizeHalfPt: fontSizeHalfPt ?? this.fontSizeHalfPt,
+      bold: bold ?? this.bold,
+      italic: italic ?? this.italic,
+      colorHex: colorHex ?? this.colorHex,
+      firstLineIndentTwips: firstLineIndentTwips ?? this.firstLineIndentTwips,
+      firstLineChars: firstLineChars ?? this.firstLineChars,
+      leftIndentTwips: leftIndentTwips ?? this.leftIndentTwips,
+      rightIndentTwips: rightIndentTwips ?? this.rightIndentTwips,
+      hangingIndentTwips: hangingIndentTwips ?? this.hangingIndentTwips,
+      spaceBeforeTwips: spaceBeforeTwips ?? this.spaceBeforeTwips,
+      spaceAfterTwips: spaceAfterTwips ?? this.spaceAfterTwips,
+      lineSpacing: lineSpacing ?? this.lineSpacing,
+      lineRule: lineRule ?? this.lineRule,
+      rawPPrXml: rawPPrXml ?? this.rawPPrXml,
+      rawRPrXml: rawRPrXml ?? this.rawRPrXml,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        if (styleId != null) 'styleId': styleId,
+        if (styleName != null) 'styleName': styleName,
+        if (basedOn != null) 'basedOn': basedOn,
+        if (nextStyleId != null) 'nextStyleId': nextStyleId,
+        if (outlineLvl != null) 'outlineLvl': outlineLvl,
+        if (alignment != null) 'alignment': alignment,
+        if (fontAscii != null) 'fontAscii': fontAscii,
+        if (fontEastAsia != null) 'fontEastAsia': fontEastAsia,
+        if (fontHAnsi != null) 'fontHAnsi': fontHAnsi,
+        if (fontCs != null) 'fontCs': fontCs,
+        if (fontSizeHalfPt != null) 'fontSizeHalfPt': fontSizeHalfPt,
+        if (bold != null) 'bold': bold,
+        if (italic != null) 'italic': italic,
+        if (colorHex != null) 'colorHex': colorHex,
+        if (firstLineIndentTwips != null) 'firstLineIndentTwips': firstLineIndentTwips,
+        if (firstLineChars != null) 'firstLineChars': firstLineChars,
+        if (leftIndentTwips != null) 'leftIndentTwips': leftIndentTwips,
+        if (rightIndentTwips != null) 'rightIndentTwips': rightIndentTwips,
+        if (hangingIndentTwips != null) 'hangingIndentTwips': hangingIndentTwips,
+        if (spaceBeforeTwips != null) 'spaceBeforeTwips': spaceBeforeTwips,
+        if (spaceAfterTwips != null) 'spaceAfterTwips': spaceAfterTwips,
+        if (lineSpacing != null) 'lineSpacing': lineSpacing,
+        if (lineRule != null) 'lineRule': lineRule,
+        if (rawPPrXml != null) 'rawPPrXml': rawPPrXml,
+        if (rawRPrXml != null) 'rawRPrXml': rawRPrXml,
+      };
+
+  factory WordParagraphStyleSpec.fromJson(Map<String, dynamic> json) =>
+      WordParagraphStyleSpec(
+        styleId: json['styleId'] as String?,
+        styleName: json['styleName'] as String?,
+        basedOn: json['basedOn'] as String?,
+        nextStyleId: json['nextStyleId'] as String?,
+        outlineLvl: (json['outlineLvl'] as num?)?.toInt(),
+        alignment: json['alignment'] as String?,
+        fontAscii: json['fontAscii'] as String?,
+        fontEastAsia: json['fontEastAsia'] as String?,
+        fontHAnsi: json['fontHAnsi'] as String?,
+        fontCs: json['fontCs'] as String?,
+        fontSizeHalfPt: (json['fontSizeHalfPt'] as num?)?.toInt(),
+        bold: json['bold'] as bool?,
+        italic: json['italic'] as bool?,
+        colorHex: json['colorHex'] as String?,
+        firstLineIndentTwips: (json['firstLineIndentTwips'] as num?)?.toInt(),
+        firstLineChars: (json['firstLineChars'] as num?)?.toInt(),
+        leftIndentTwips: (json['leftIndentTwips'] as num?)?.toInt(),
+        rightIndentTwips: (json['rightIndentTwips'] as num?)?.toInt(),
+        hangingIndentTwips: (json['hangingIndentTwips'] as num?)?.toInt(),
+        spaceBeforeTwips: (json['spaceBeforeTwips'] as num?)?.toInt(),
+        spaceAfterTwips: (json['spaceAfterTwips'] as num?)?.toInt(),
+        lineSpacing: (json['lineSpacing'] as num?)?.toInt(),
+        lineRule: json['lineRule'] as String?,
+        rawPPrXml: json['rawPPrXml'] as String?,
+        rawRPrXml: json['rawRPrXml'] as String?,
+      );
+}
+
+class WordTemplateConfig {
+  const WordTemplateConfig({
+    this.baseDocxCasHash,
+    this.sourceFileName,
+    this.coverXmlNodes = const [],
+    this.coverEndBlockIndex = 0,
+    this.roleStyles = const {},
+    this.tableSampleXml,
+    this.tableStyleId,
+    this.defaultTablePresetId,
+    this.coreProperties = const DocxCoreProperties(),
+  });
+
+  final String? baseDocxCasHash;
+  final String? sourceFileName;
+  final List<String> coverXmlNodes;
+  final int coverEndBlockIndex;
+  final Map<String, WordParagraphStyleSpec> roleStyles;
+  final String? tableSampleXml;
+  final String? tableStyleId;
+  final String? defaultTablePresetId;
+  final DocxCoreProperties coreProperties;
+
+  Map<String, dynamic> toJson() => {
+        if (baseDocxCasHash != null) 'baseDocxCasHash': baseDocxCasHash,
+        if (sourceFileName != null) 'sourceFileName': sourceFileName,
+        'coverXmlNodes': coverXmlNodes,
+        'coverEndBlockIndex': coverEndBlockIndex,
+        'roleStyles': roleStyles.map((k, v) => MapEntry(k, v.toJson())),
+        if (tableSampleXml != null) 'tableSampleXml': tableSampleXml,
+        if (tableStyleId != null) 'tableStyleId': tableStyleId,
+        if (defaultTablePresetId != null) 'defaultTablePresetId': defaultTablePresetId,
+        'coreProperties': coreProperties.toJson(),
+      };
+
+  factory WordTemplateConfig.fromJson(Map<String, dynamic> json) {
+    final rawRoles = json['roleStyles'];
+    final roles = <String, WordParagraphStyleSpec>{};
+    if (rawRoles is Map) {
+      rawRoles.forEach((k, v) {
+        if (v is Map) {
+          roles[k.toString()] =
+              WordParagraphStyleSpec.fromJson(Map<String, dynamic>.from(v));
+        }
+      });
+    }
+    return WordTemplateConfig(
+      baseDocxCasHash: json['baseDocxCasHash'] as String?,
+      sourceFileName: json['sourceFileName'] as String?,
+      coverXmlNodes: (json['coverXmlNodes'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      coverEndBlockIndex: (json['coverEndBlockIndex'] as num?)?.toInt() ?? 0,
+      roleStyles: roles,
+      tableSampleXml: json['tableSampleXml'] as String?,
+      tableStyleId: json['tableStyleId'] as String?,
+      defaultTablePresetId: json['defaultTablePresetId'] as String?,
+      coreProperties: DocxCoreProperties.fromJson(
+        json['coreProperties'] is Map
+            ? Map<String, dynamic>.from(json['coreProperties'] as Map)
+            : null,
+      ),
+    );
+  }
+}
+
+class LatexTemplateConfig {
+  const LatexTemplateConfig({
+    required this.mode,
+    this.sourceFileName,
+    required this.preambleTex,
+    this.placeholderToken = '{{BODY}}',
+    this.entryTexPath,
+    this.bundleZipCasHash,
+    this.clsFiles = const [],
+  });
+
+  final String mode; // 'single-tex' | 'zip-bundle'
+  final String? sourceFileName;
+  final String preambleTex;
+  final String placeholderToken;
+  final String? entryTexPath;
+  final String? bundleZipCasHash;
+  final List<String> clsFiles;
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode,
+        if (sourceFileName != null) 'sourceFileName': sourceFileName,
+        'preambleTex': preambleTex,
+        'placeholderToken': placeholderToken,
+        if (entryTexPath != null) 'entryTexPath': entryTexPath,
+        if (bundleZipCasHash != null) 'bundleZipCasHash': bundleZipCasHash,
+        if (clsFiles.isNotEmpty) 'clsFiles': clsFiles,
+      };
+
+  factory LatexTemplateConfig.fromJson(Map<String, dynamic> json) =>
+      LatexTemplateConfig(
+        mode: json['mode']?.toString() == 'zip-bundle' ? 'zip-bundle' : 'single-tex',
+        sourceFileName: json['sourceFileName'] as String?,
+        preambleTex: json['preambleTex']?.toString() ?? '',
+        placeholderToken: json['placeholderToken']?.toString() ?? '{{BODY}}',
+        entryTexPath: json['entryTexPath'] as String?,
+        bundleZipCasHash: json['bundleZipCasHash'] as String?,
+        clsFiles: (json['clsFiles'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [],
+      );
+}
+
+enum ExportCoverPolicy {
+  sourceCover('source-cover'),
+  templateCover('template-cover'),
+  none('none');
+
+  const ExportCoverPolicy(this.wire);
+  final String wire;
+
+  static ExportCoverPolicy fromWire(String? raw) =>
+      ExportCoverPolicy.values.firstWhere(
+        (e) => e.wire == raw,
+        orElse: () => ExportCoverPolicy.sourceCover,
+      );
+}
+
+class ExportTemplate {
+  const ExportTemplate({
+    required this.id,
+    required this.name,
+    required this.kind, // 'word' | 'latex'
+    this.description,
+    this.isBuiltin = false,
+    required this.createdAt,
+    required this.updatedAt,
+    this.word,
+    this.latex,
+  });
+
+  final String id;
+  final String name;
+  final String kind;
+  final String? description;
+  final bool isBuiltin;
+  final String createdAt;
+  final String updatedAt;
+  final WordTemplateConfig? word;
+  final LatexTemplateConfig? latex;
+
+  ExportTemplate copyWith({
+    String? id,
+    String? name,
+    String? kind,
+    String? description,
+    bool? isBuiltin,
+    String? createdAt,
+    String? updatedAt,
+    WordTemplateConfig? word,
+    LatexTemplateConfig? latex,
+  }) =>
+      ExportTemplate(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        kind: kind ?? this.kind,
+        description: description ?? this.description,
+        isBuiltin: isBuiltin ?? this.isBuiltin,
+        createdAt: createdAt ?? this.createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        word: word ?? this.word,
+        latex: latex ?? this.latex,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'kind': kind,
+        if (description != null) 'description': description,
+        if (isBuiltin) 'isBuiltin': isBuiltin,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+        if (word != null) 'word': word!.toJson(),
+        if (latex != null) 'latex': latex!.toJson(),
+      };
+
+  factory ExportTemplate.fromJson(Map<String, dynamic> json) => ExportTemplate(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? 'Template',
+        kind: json['kind']?.toString() == 'latex' ? 'latex' : 'word',
+        description: json['description'] as String?,
+        isBuiltin: json['isBuiltin'] == true,
+        createdAt: json['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+        updatedAt: json['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
+        word: json['word'] is Map
+            ? WordTemplateConfig.fromJson(Map<String, dynamic>.from(json['word'] as Map))
+            : null,
+        latex: json['latex'] is Map
+            ? LatexTemplateConfig.fromJson(Map<String, dynamic>.from(json['latex'] as Map))
+            : null,
+      );
+}
+
+class TableBorderSpec {
+  const TableBorderSpec({
+    this.style = 'single', // 'none' | 'single' | 'double' | 'dashed' | 'dotted' | 'thick'
+    this.sizeEighthPt = 4,
+    this.color = '333333',
+  });
+
+  final String style;
+  final int sizeEighthPt;
+  final String color;
+
+  TableBorderSpec copyWith({
+    String? style,
+    int? sizeEighthPt,
+    String? color,
+  }) =>
+      TableBorderSpec(
+        style: style ?? this.style,
+        sizeEighthPt: sizeEighthPt ?? this.sizeEighthPt,
+        color: color ?? this.color,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'style': style,
+        'sizeEighthPt': sizeEighthPt,
+        'color': color,
+      };
+
+  factory TableBorderSpec.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const TableBorderSpec();
+    return TableBorderSpec(
+      style: json['style']?.toString() ?? 'single',
+      sizeEighthPt: (json['sizeEighthPt'] as num?)?.toInt() ?? 4,
+      color: json['color']?.toString() ?? '333333',
+    );
+  }
+}
+
+class TableStylePreset {
+  const TableStylePreset({
+    required this.id,
+    required this.name,
+    this.description,
+    this.isBuiltin = false,
+    this.source = 'custom',
+    this.sourceFileName,
+    required this.createdAt,
+    required this.updatedAt,
+    this.alignment = 'center',
+    this.widthType = 'pct',
+    this.widthValue = 5000,
+    this.cellMarginTopTwips = 80,
+    this.cellMarginBottomTwips = 80,
+    this.cellMarginLeftTwips = 120,
+    this.cellMarginRightTwips = 120,
+    this.cellVAlign = 'center',
+    this.repeatHeaderRow = true,
+    this.cantSplitRows = true,
+    this.borderTop = const TableBorderSpec(),
+    this.borderBottom = const TableBorderSpec(),
+    this.borderLeft = const TableBorderSpec(style: 'none', sizeEighthPt: 0, color: 'auto'),
+    this.borderRight = const TableBorderSpec(style: 'none', sizeEighthPt: 0, color: 'auto'),
+    this.borderInsideH = const TableBorderSpec(style: 'none', sizeEighthPt: 0, color: 'auto'),
+    this.borderInsideV = const TableBorderSpec(style: 'none', sizeEighthPt: 0, color: 'auto'),
+    this.headerBottomBorder,
+    this.headerFillHex,
+    this.bandedRows = false,
+    this.bandedRowFillHex,
+    this.headerFontEastAsia,
+    this.headerFontAscii,
+    this.headerFontSizeHalfPt,
+    this.headerBold = true,
+    this.headerColorHex,
+    this.headerAlignment = 'center',
+    this.bodyFontEastAsia,
+    this.bodyFontAscii,
+    this.bodyFontSizeHalfPt,
+    this.bodyColorHex,
+    this.bodyAlignment = 'center',
+    this.lineSpacing,
+    this.extractedStyleId,
+    this.rawTableStyleXml,
+    this.rawTblPrXml,
+  });
+
+  final String id;
+  final String name;
+  final String? description;
+  final bool isBuiltin;
+  final String source;
+  final String? sourceFileName;
+  final String createdAt;
+  final String updatedAt;
+  final String alignment;
+  final String widthType;
+  final int widthValue;
+  final int cellMarginTopTwips;
+  final int cellMarginBottomTwips;
+  final int cellMarginLeftTwips;
+  final int cellMarginRightTwips;
+  final String cellVAlign;
+  final bool repeatHeaderRow;
+  final bool cantSplitRows;
+  final TableBorderSpec borderTop;
+  final TableBorderSpec borderBottom;
+  final TableBorderSpec borderLeft;
+  final TableBorderSpec borderRight;
+  final TableBorderSpec borderInsideH;
+  final TableBorderSpec borderInsideV;
+  final TableBorderSpec? headerBottomBorder;
+  final String? headerFillHex;
+  final bool bandedRows;
+  final String? bandedRowFillHex;
+  final String? headerFontEastAsia;
+  final String? headerFontAscii;
+  final int? headerFontSizeHalfPt;
+  final bool headerBold;
+  final String? headerColorHex;
+  final String? headerAlignment;
+  final String? bodyFontEastAsia;
+  final String? bodyFontAscii;
+  final int? bodyFontSizeHalfPt;
+  final String? bodyColorHex;
+  final String? bodyAlignment;
+  final int? lineSpacing;
+  final String? extractedStyleId;
+  final String? rawTableStyleXml;
+  final String? rawTblPrXml;
+
+  TableStylePreset copyWith({
+    String? id,
+    String? name,
+    String? description,
+    bool clearDescription = false,
+    bool? isBuiltin,
+    String? source,
+    String? sourceFileName,
+    String? createdAt,
+    String? updatedAt,
+    String? alignment,
+    String? widthType,
+    int? widthValue,
+    int? cellMarginTopTwips,
+    int? cellMarginBottomTwips,
+    int? cellMarginLeftTwips,
+    int? cellMarginRightTwips,
+    String? cellVAlign,
+    bool? repeatHeaderRow,
+    bool? cantSplitRows,
+    TableBorderSpec? borderTop,
+    TableBorderSpec? borderBottom,
+    TableBorderSpec? borderLeft,
+    TableBorderSpec? borderRight,
+    TableBorderSpec? borderInsideH,
+    TableBorderSpec? borderInsideV,
+    TableBorderSpec? headerBottomBorder,
+    bool clearHeaderBottomBorder = false,
+    String? headerFillHex,
+    bool clearHeaderFillHex = false,
+    bool? bandedRows,
+    String? bandedRowFillHex,
+    bool clearBandedRowFillHex = false,
+    String? headerFontEastAsia,
+    String? headerFontAscii,
+    int? headerFontSizeHalfPt,
+    bool? headerBold,
+    String? headerColorHex,
+    String? headerAlignment,
+    String? bodyFontEastAsia,
+    String? bodyFontAscii,
+    int? bodyFontSizeHalfPt,
+    String? bodyColorHex,
+    String? bodyAlignment,
+    int? lineSpacing,
+    String? extractedStyleId,
+    String? rawTableStyleXml,
+    String? rawTblPrXml,
+  }) =>
+      TableStylePreset(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        description: clearDescription ? null : (description ?? this.description),
+        isBuiltin: isBuiltin ?? this.isBuiltin,
+        source: source ?? this.source,
+        sourceFileName: sourceFileName ?? this.sourceFileName,
+        createdAt: createdAt ?? this.createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+        alignment: alignment ?? this.alignment,
+        widthType: widthType ?? this.widthType,
+        widthValue: widthValue ?? this.widthValue,
+        cellMarginTopTwips: cellMarginTopTwips ?? this.cellMarginTopTwips,
+        cellMarginBottomTwips: cellMarginBottomTwips ?? this.cellMarginBottomTwips,
+        cellMarginLeftTwips: cellMarginLeftTwips ?? this.cellMarginLeftTwips,
+        cellMarginRightTwips: cellMarginRightTwips ?? this.cellMarginRightTwips,
+        cellVAlign: cellVAlign ?? this.cellVAlign,
+        repeatHeaderRow: repeatHeaderRow ?? this.repeatHeaderRow,
+        cantSplitRows: cantSplitRows ?? this.cantSplitRows,
+        borderTop: borderTop ?? this.borderTop,
+        borderBottom: borderBottom ?? this.borderBottom,
+        borderLeft: borderLeft ?? this.borderLeft,
+        borderRight: borderRight ?? this.borderRight,
+        borderInsideH: borderInsideH ?? this.borderInsideH,
+        borderInsideV: borderInsideV ?? this.borderInsideV,
+        headerBottomBorder: clearHeaderBottomBorder
+            ? null
+            : (headerBottomBorder ?? this.headerBottomBorder),
+        headerFillHex: clearHeaderFillHex ? null : (headerFillHex ?? this.headerFillHex),
+        bandedRows: bandedRows ?? this.bandedRows,
+        bandedRowFillHex:
+            clearBandedRowFillHex ? null : (bandedRowFillHex ?? this.bandedRowFillHex),
+        headerFontEastAsia: headerFontEastAsia ?? this.headerFontEastAsia,
+        headerFontAscii: headerFontAscii ?? this.headerFontAscii,
+        headerFontSizeHalfPt: headerFontSizeHalfPt ?? this.headerFontSizeHalfPt,
+        headerBold: headerBold ?? this.headerBold,
+        headerColorHex: headerColorHex ?? this.headerColorHex,
+        headerAlignment: headerAlignment ?? this.headerAlignment,
+        bodyFontEastAsia: bodyFontEastAsia ?? this.bodyFontEastAsia,
+        bodyFontAscii: bodyFontAscii ?? this.bodyFontAscii,
+        bodyFontSizeHalfPt: bodyFontSizeHalfPt ?? this.bodyFontSizeHalfPt,
+        bodyColorHex: bodyColorHex ?? this.bodyColorHex,
+        bodyAlignment: bodyAlignment ?? this.bodyAlignment,
+        lineSpacing: lineSpacing ?? this.lineSpacing,
+        extractedStyleId: extractedStyleId ?? this.extractedStyleId,
+        rawTableStyleXml: rawTableStyleXml ?? this.rawTableStyleXml,
+        rawTblPrXml: rawTblPrXml ?? this.rawTblPrXml,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        if (description != null) 'description': description,
+        if (isBuiltin) 'isBuiltin': isBuiltin,
+        'source': source,
+        if (sourceFileName != null) 'sourceFileName': sourceFileName,
+        'createdAt': createdAt,
+        'updatedAt': updatedAt,
+        'alignment': alignment,
+        'widthType': widthType,
+        'widthValue': widthValue,
+        'cellMarginTopTwips': cellMarginTopTwips,
+        'cellMarginBottomTwips': cellMarginBottomTwips,
+        'cellMarginLeftTwips': cellMarginLeftTwips,
+        'cellMarginRightTwips': cellMarginRightTwips,
+        'cellVAlign': cellVAlign,
+        'repeatHeaderRow': repeatHeaderRow,
+        'cantSplitRows': cantSplitRows,
+        'borderTop': borderTop.toJson(),
+        'borderBottom': borderBottom.toJson(),
+        'borderLeft': borderLeft.toJson(),
+        'borderRight': borderRight.toJson(),
+        'borderInsideH': borderInsideH.toJson(),
+        'borderInsideV': borderInsideV.toJson(),
+        if (headerBottomBorder != null) 'headerBottomBorder': headerBottomBorder!.toJson(),
+        if (headerFillHex != null) 'headerFillHex': headerFillHex,
+        'bandedRows': bandedRows,
+        if (bandedRowFillHex != null) 'bandedRowFillHex': bandedRowFillHex,
+        if (headerFontEastAsia != null) 'headerFontEastAsia': headerFontEastAsia,
+        if (headerFontAscii != null) 'headerFontAscii': headerFontAscii,
+        if (headerFontSizeHalfPt != null) 'headerFontSizeHalfPt': headerFontSizeHalfPt,
+        'headerBold': headerBold,
+        if (headerColorHex != null) 'headerColorHex': headerColorHex,
+        if (headerAlignment != null) 'headerAlignment': headerAlignment,
+        if (bodyFontEastAsia != null) 'bodyFontEastAsia': bodyFontEastAsia,
+        if (bodyFontAscii != null) 'bodyFontAscii': bodyFontAscii,
+        if (bodyFontSizeHalfPt != null) 'bodyFontSizeHalfPt': bodyFontSizeHalfPt,
+        if (bodyColorHex != null) 'bodyColorHex': bodyColorHex,
+        if (bodyAlignment != null) 'bodyAlignment': bodyAlignment,
+        if (lineSpacing != null) 'lineSpacing': lineSpacing,
+        if (extractedStyleId != null) 'extractedStyleId': extractedStyleId,
+        if (rawTableStyleXml != null) 'rawTableStyleXml': rawTableStyleXml,
+        if (rawTblPrXml != null) 'rawTblPrXml': rawTblPrXml,
+      };
+
+  factory TableStylePreset.fromJson(Map<String, dynamic> json) => TableStylePreset(
+        id: json['id']?.toString() ?? '',
+        name: json['name']?.toString() ?? 'Table Preset',
+        description: json['description'] as String?,
+        isBuiltin: json['isBuiltin'] == true,
+        source: json['source']?.toString() ?? 'custom',
+        sourceFileName: json['sourceFileName'] as String?,
+        createdAt: json['createdAt']?.toString() ?? DateTime.now().toIso8601String(),
+        updatedAt: json['updatedAt']?.toString() ?? DateTime.now().toIso8601String(),
+        alignment: json['alignment']?.toString() ?? 'center',
+        widthType: json['widthType']?.toString() ?? 'pct',
+        widthValue: (json['widthValue'] as num?)?.toInt() ?? 5000,
+        cellMarginTopTwips: (json['cellMarginTopTwips'] as num?)?.toInt() ?? 80,
+        cellMarginBottomTwips: (json['cellMarginBottomTwips'] as num?)?.toInt() ?? 80,
+        cellMarginLeftTwips: (json['cellMarginLeftTwips'] as num?)?.toInt() ?? 120,
+        cellMarginRightTwips: (json['cellMarginRightTwips'] as num?)?.toInt() ?? 120,
+        cellVAlign: json['cellVAlign']?.toString() ?? 'center',
+        repeatHeaderRow: json['repeatHeaderRow'] != false,
+        cantSplitRows: json['cantSplitRows'] != false,
+        borderTop: TableBorderSpec.fromJson(
+          json['borderTop'] is Map ? Map<String, dynamic>.from(json['borderTop'] as Map) : null,
+        ),
+        borderBottom: TableBorderSpec.fromJson(
+          json['borderBottom'] is Map
+              ? Map<String, dynamic>.from(json['borderBottom'] as Map)
+              : null,
+        ),
+        borderLeft: TableBorderSpec.fromJson(
+          json['borderLeft'] is Map ? Map<String, dynamic>.from(json['borderLeft'] as Map) : null,
+        ),
+        borderRight: TableBorderSpec.fromJson(
+          json['borderRight'] is Map
+              ? Map<String, dynamic>.from(json['borderRight'] as Map)
+              : null,
+        ),
+        borderInsideH: TableBorderSpec.fromJson(
+          json['borderInsideH'] is Map
+              ? Map<String, dynamic>.from(json['borderInsideH'] as Map)
+              : null,
+        ),
+        borderInsideV: TableBorderSpec.fromJson(
+          json['borderInsideV'] is Map
+              ? Map<String, dynamic>.from(json['borderInsideV'] as Map)
+              : null,
+        ),
+        headerBottomBorder: json['headerBottomBorder'] is Map
+            ? TableBorderSpec.fromJson(
+                Map<String, dynamic>.from(json['headerBottomBorder'] as Map),
+              )
+            : null,
+        headerFillHex: json['headerFillHex'] as String?,
+        bandedRows: json['bandedRows'] == true,
+        bandedRowFillHex: json['bandedRowFillHex'] as String?,
+        headerFontEastAsia: json['headerFontEastAsia'] as String?,
+        headerFontAscii: json['headerFontAscii'] as String?,
+        headerFontSizeHalfPt: (json['headerFontSizeHalfPt'] as num?)?.toInt(),
+        headerBold: json['headerBold'] != false,
+        headerColorHex: json['headerColorHex'] as String?,
+        headerAlignment: json['headerAlignment'] as String?,
+        bodyFontEastAsia: json['bodyFontEastAsia'] as String?,
+        bodyFontAscii: json['bodyFontAscii'] as String?,
+        bodyFontSizeHalfPt: (json['bodyFontSizeHalfPt'] as num?)?.toInt(),
+        bodyColorHex: json['bodyColorHex'] as String?,
+        bodyAlignment: json['bodyAlignment'] as String?,
+        lineSpacing: (json['lineSpacing'] as num?)?.toInt(),
+        extractedStyleId: json['extractedStyleId'] as String?,
+        rawTableStyleXml: json['rawTableStyleXml'] as String?,
+        rawTblPrXml: json['rawTblPrXml'] as String?,
+      );
+}
+
+class LongQuoteStyleSpec {
+  const LongQuoteStyleSpec({
+    this.fontEastAsia = '楷体',
+    this.fontAscii = 'Times New Roman',
+    this.fontSizeHalfPt = 21,
+    this.italic = false,
+    this.bold = false,
+    this.colorHex = '374151',
+    this.alignment = 'both',
+    this.leftIndentTwips = 720,
+    this.rightIndentTwips = 360,
+    this.firstLineIndentTwips = 0,
+    this.spaceBeforeTwips = 120,
+    this.spaceAfterTwips = 120,
+    this.lineSpacing = 276,
+    this.lineRule = 'auto',
+    this.leftBorderColorHex = 'CBD5E1',
+    this.leftBorderSizeEighthPt = 12,
+    this.shadingFillHex,
+  });
+
+  final String? fontEastAsia;
+  final String? fontAscii;
+  final int? fontSizeHalfPt;
+  final bool italic;
+  final bool bold;
+  final String? colorHex;
+  final String? alignment;
+  final int? leftIndentTwips;
+  final int? rightIndentTwips;
+  final int? firstLineIndentTwips;
+  final int? spaceBeforeTwips;
+  final int? spaceAfterTwips;
+  final int? lineSpacing;
+  final String? lineRule;
+  final String? leftBorderColorHex;
+  final int? leftBorderSizeEighthPt;
+  final String? shadingFillHex;
+
+  LongQuoteStyleSpec copyWith({
+    String? fontEastAsia,
+    String? fontAscii,
+    int? fontSizeHalfPt,
+    bool? italic,
+    bool? bold,
+    String? colorHex,
+    String? alignment,
+    int? leftIndentTwips,
+    int? rightIndentTwips,
+    int? firstLineIndentTwips,
+    int? spaceBeforeTwips,
+    int? spaceAfterTwips,
+    int? lineSpacing,
+    String? lineRule,
+    String? leftBorderColorHex,
+    bool clearLeftBorderColorHex = false,
+    int? leftBorderSizeEighthPt,
+    String? shadingFillHex,
+    bool clearShadingFillHex = false,
+  }) =>
+      LongQuoteStyleSpec(
+        fontEastAsia: fontEastAsia ?? this.fontEastAsia,
+        fontAscii: fontAscii ?? this.fontAscii,
+        fontSizeHalfPt: fontSizeHalfPt ?? this.fontSizeHalfPt,
+        italic: italic ?? this.italic,
+        bold: bold ?? this.bold,
+        colorHex: colorHex ?? this.colorHex,
+        alignment: alignment ?? this.alignment,
+        leftIndentTwips: leftIndentTwips ?? this.leftIndentTwips,
+        rightIndentTwips: rightIndentTwips ?? this.rightIndentTwips,
+        firstLineIndentTwips: firstLineIndentTwips ?? this.firstLineIndentTwips,
+        spaceBeforeTwips: spaceBeforeTwips ?? this.spaceBeforeTwips,
+        spaceAfterTwips: spaceAfterTwips ?? this.spaceAfterTwips,
+        lineSpacing: lineSpacing ?? this.lineSpacing,
+        lineRule: lineRule ?? this.lineRule,
+        leftBorderColorHex:
+            clearLeftBorderColorHex ? null : (leftBorderColorHex ?? this.leftBorderColorHex),
+        leftBorderSizeEighthPt: leftBorderSizeEighthPt ?? this.leftBorderSizeEighthPt,
+        shadingFillHex: clearShadingFillHex ? null : (shadingFillHex ?? this.shadingFillHex),
+      );
+
+  Map<String, dynamic> toJson() => {
+        if (fontEastAsia != null) 'fontEastAsia': fontEastAsia,
+        if (fontAscii != null) 'fontAscii': fontAscii,
+        if (fontSizeHalfPt != null) 'fontSizeHalfPt': fontSizeHalfPt,
+        'italic': italic,
+        'bold': bold,
+        if (colorHex != null) 'colorHex': colorHex,
+        if (alignment != null) 'alignment': alignment,
+        if (leftIndentTwips != null) 'leftIndentTwips': leftIndentTwips,
+        if (rightIndentTwips != null) 'rightIndentTwips': rightIndentTwips,
+        if (firstLineIndentTwips != null) 'firstLineIndentTwips': firstLineIndentTwips,
+        if (spaceBeforeTwips != null) 'spaceBeforeTwips': spaceBeforeTwips,
+        if (spaceAfterTwips != null) 'spaceAfterTwips': spaceAfterTwips,
+        if (lineSpacing != null) 'lineSpacing': lineSpacing,
+        if (lineRule != null) 'lineRule': lineRule,
+        if (leftBorderColorHex != null) 'leftBorderColorHex': leftBorderColorHex,
+        if (leftBorderSizeEighthPt != null) 'leftBorderSizeEighthPt': leftBorderSizeEighthPt,
+        if (shadingFillHex != null) 'shadingFillHex': shadingFillHex,
+      };
+
+  factory LongQuoteStyleSpec.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const LongQuoteStyleSpec();
+    return LongQuoteStyleSpec(
+      fontEastAsia: json['fontEastAsia'] as String?,
+      fontAscii: json['fontAscii'] as String?,
+      fontSizeHalfPt: (json['fontSizeHalfPt'] as num?)?.toInt(),
+      italic: json['italic'] == true,
+      bold: json['bold'] == true,
+      colorHex: json['colorHex'] as String?,
+      alignment: json['alignment'] as String?,
+      leftIndentTwips: (json['leftIndentTwips'] as num?)?.toInt(),
+      rightIndentTwips: (json['rightIndentTwips'] as num?)?.toInt(),
+      firstLineIndentTwips: (json['firstLineIndentTwips'] as num?)?.toInt(),
+      spaceBeforeTwips: (json['spaceBeforeTwips'] as num?)?.toInt(),
+      spaceAfterTwips: (json['spaceAfterTwips'] as num?)?.toInt(),
+      lineSpacing: (json['lineSpacing'] as num?)?.toInt(),
+      lineRule: json['lineRule'] as String?,
+      leftBorderColorHex: json['leftBorderColorHex'] as String?,
+      leftBorderSizeEighthPt: (json['leftBorderSizeEighthPt'] as num?)?.toInt(),
+      shadingFillHex: json['shadingFillHex'] as String?,
+    );
+  }
+}
+
+class LongQuoteConfig {
+  const LongQuoteConfig({
+    this.enabled = true,
+    this.preferTemplateStyle = true,
+    this.detectExplicitSyntax = true,
+    this.detectDocxQuoteStyle = true,
+    this.detectHeuristic = true,
+    this.heuristicRequireQuotes = true,
+    this.heuristicMinChars = 40,
+    this.heuristicMinLines = 3,
+    this.estimatedCharsPerLine = 35,
+    this.style = const LongQuoteStyleSpec(),
+  });
+
+  final bool enabled;
+  final bool preferTemplateStyle;
+  final bool detectExplicitSyntax;
+  final bool detectDocxQuoteStyle;
+  final bool detectHeuristic;
+  final bool heuristicRequireQuotes;
+  final int heuristicMinChars;
+  final int heuristicMinLines;
+  final int estimatedCharsPerLine;
+  final LongQuoteStyleSpec style;
+
+  LongQuoteConfig copyWith({
+    bool? enabled,
+    bool? preferTemplateStyle,
+    bool? detectExplicitSyntax,
+    bool? detectDocxQuoteStyle,
+    bool? detectHeuristic,
+    bool? heuristicRequireQuotes,
+    int? heuristicMinChars,
+    int? heuristicMinLines,
+    int? estimatedCharsPerLine,
+    LongQuoteStyleSpec? style,
+  }) =>
+      LongQuoteConfig(
+        enabled: enabled ?? this.enabled,
+        preferTemplateStyle: preferTemplateStyle ?? this.preferTemplateStyle,
+        detectExplicitSyntax: detectExplicitSyntax ?? this.detectExplicitSyntax,
+        detectDocxQuoteStyle: detectDocxQuoteStyle ?? this.detectDocxQuoteStyle,
+        detectHeuristic: detectHeuristic ?? this.detectHeuristic,
+        heuristicRequireQuotes: heuristicRequireQuotes ?? this.heuristicRequireQuotes,
+        heuristicMinChars: heuristicMinChars ?? this.heuristicMinChars,
+        heuristicMinLines: heuristicMinLines ?? this.heuristicMinLines,
+        estimatedCharsPerLine: estimatedCharsPerLine ?? this.estimatedCharsPerLine,
+        style: style ?? this.style,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'enabled': enabled,
+        'preferTemplateStyle': preferTemplateStyle,
+        'detectExplicitSyntax': detectExplicitSyntax,
+        'detectDocxQuoteStyle': detectDocxQuoteStyle,
+        'detectHeuristic': detectHeuristic,
+        'heuristicRequireQuotes': heuristicRequireQuotes,
+        'heuristicMinChars': heuristicMinChars,
+        'heuristicMinLines': heuristicMinLines,
+        'estimatedCharsPerLine': estimatedCharsPerLine,
+        'style': style.toJson(),
+      };
+
+  factory LongQuoteConfig.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const LongQuoteConfig();
+    return LongQuoteConfig(
+      enabled: json['enabled'] != false,
+      preferTemplateStyle: json['preferTemplateStyle'] != false,
+      detectExplicitSyntax: json['detectExplicitSyntax'] != false,
+      detectDocxQuoteStyle: json['detectDocxQuoteStyle'] != false,
+      detectHeuristic: json['detectHeuristic'] != false,
+      heuristicRequireQuotes: json['heuristicRequireQuotes'] != false,
+      heuristicMinChars: (json['heuristicMinChars'] as num?)?.toInt() ?? 40,
+      heuristicMinLines: (json['heuristicMinLines'] as num?)?.toInt() ?? 3,
+      estimatedCharsPerLine: (json['estimatedCharsPerLine'] as num?)?.toInt() ?? 35,
+      style: LongQuoteStyleSpec.fromJson(
+        json['style'] is Map ? Map<String, dynamic>.from(json['style'] as Map) : null,
+      ),
+    );
+  }
+}
+
 class MediaAsset {
   const MediaAsset({
     required this.id,
@@ -560,7 +2091,13 @@ class ArchiveDocument {
     this.coverXmlNodes = const [],
     required this.coverRule,
     this.citationsSidecar = const [],
+    this.sectionBreaksSidecar = const [],
+    this.layoutSidecar,
     this.mediaAssets = const {},
+    this.docCoreProperties,
+    this.defaultExportTemplateId,
+    this.tablePresetOverrides = const {},
+    this.longQuoteOverrides = const {},
     this.isSealed = false,
     this.sealedHash,
     this.sealedAt,
@@ -590,7 +2127,13 @@ class ArchiveDocument {
   final List<String> coverXmlNodes;
   final CoverRule coverRule;
   final List<CitationSidecarEntry> citationsSidecar;
+  final List<DocxSectionBreakEntry> sectionBreaksSidecar;
+  final DocumentLayoutSidecar? layoutSidecar;
   final Map<String, MediaAsset> mediaAssets;
+  final DocxCoreProperties? docCoreProperties;
+  final String? defaultExportTemplateId;
+  final Map<String, String> tablePresetOverrides;
+  final Map<String, String> longQuoteOverrides;
   final bool isSealed;
   final String? sealedHash;
   final String? sealedAt;
@@ -624,7 +2167,13 @@ class ArchiveDocument {
     List<String>? coverXmlNodes,
     CoverRule? coverRule,
     List<CitationSidecarEntry>? citationsSidecar,
+    List<DocxSectionBreakEntry>? sectionBreaksSidecar,
+    DocumentLayoutSidecar? layoutSidecar,
     Map<String, MediaAsset>? mediaAssets,
+    DocxCoreProperties? docCoreProperties,
+    String? defaultExportTemplateId,
+    Map<String, String>? tablePresetOverrides,
+    Map<String, String>? longQuoteOverrides,
     bool? isSealed,
     String? sealedHash,
     bool clearSealedHash = false,
@@ -660,7 +2209,13 @@ class ArchiveDocument {
       coverXmlNodes: coverXmlNodes ?? this.coverXmlNodes,
       coverRule: coverRule ?? this.coverRule,
       citationsSidecar: citationsSidecar ?? this.citationsSidecar,
+      sectionBreaksSidecar: sectionBreaksSidecar ?? this.sectionBreaksSidecar,
+      layoutSidecar: layoutSidecar ?? this.layoutSidecar,
       mediaAssets: mediaAssets ?? this.mediaAssets,
+      docCoreProperties: docCoreProperties ?? this.docCoreProperties,
+      defaultExportTemplateId: defaultExportTemplateId ?? this.defaultExportTemplateId,
+      tablePresetOverrides: tablePresetOverrides ?? this.tablePresetOverrides,
+      longQuoteOverrides: longQuoteOverrides ?? this.longQuoteOverrides,
       isSealed: isSealed ?? this.isSealed,
       sealedHash: clearSealedHash ? null : (sealedHash ?? this.sealedHash),
       sealedAt: clearSealedAt ? null : (sealedAt ?? this.sealedAt),
@@ -693,7 +2248,15 @@ class ArchiveDocument {
         'coverXmlNodes': coverXmlNodes,
         'coverRule': coverRule.toJson(),
         'citationsSidecar': citationsSidecar.map((c) => c.toJson()).toList(),
+        if (sectionBreaksSidecar.isNotEmpty)
+          'sectionBreaksSidecar': sectionBreaksSidecar.map((s) => s.toJson()).toList(),
+        if (layoutSidecar != null) 'layoutSidecar': layoutSidecar!.toJson(),
         'mediaAssets': mediaAssets.map((k, v) => MapEntry(k, v.toJson())),
+        if (docCoreProperties != null) 'docCoreProperties': docCoreProperties!.toJson(),
+        if (defaultExportTemplateId != null)
+          'defaultExportTemplateId': defaultExportTemplateId,
+        if (tablePresetOverrides.isNotEmpty) 'tablePresetOverrides': tablePresetOverrides,
+        if (longQuoteOverrides.isNotEmpty) 'longQuoteOverrides': longQuoteOverrides,
         'isSealed': isSealed,
         if (sealedHash != null) 'sealedHash': sealedHash,
         if (sealedAt != null) 'sealedAt': sealedAt,
@@ -745,7 +2308,34 @@ class ArchiveDocument {
               ?.map((e) => CitationSidecarEntry.fromJson(Map<String, dynamic>.from(e as Map)))
               .toList() ??
           const [],
+      sectionBreaksSidecar: (json['sectionBreaksSidecar'] as List<dynamic>?)
+              ?.map((e) => DocxSectionBreakEntry.fromJson(Map<String, dynamic>.from(e as Map)))
+              .toList() ??
+          const [],
+      layoutSidecar: json['layoutSidecar'] is Map
+          ? DocumentLayoutSidecar.fromJson(
+              Map<String, dynamic>.from(json['layoutSidecar'] as Map),
+            )
+          : null,
       mediaAssets: media,
+      docCoreProperties: json['docCoreProperties'] is Map
+          ? DocxCoreProperties.fromJson(
+              Map<String, dynamic>.from(json['docCoreProperties'] as Map),
+            )
+          : null,
+      defaultExportTemplateId: json['defaultExportTemplateId'] as String?,
+      tablePresetOverrides: json['tablePresetOverrides'] is Map
+          ? Map<String, String>.from(
+              (json['tablePresetOverrides'] as Map)
+                  .map((k, v) => MapEntry(k.toString(), v.toString())),
+            )
+          : const {},
+      longQuoteOverrides: json['longQuoteOverrides'] is Map
+          ? Map<String, String>.from(
+              (json['longQuoteOverrides'] as Map)
+                  .map((k, v) => MapEntry(k.toString(), v.toString())),
+            )
+          : const {},
       isSealed: json['isSealed'] == true,
       sealedHash: json['sealedHash'] as String?,
       sealedAt: json['sealedAt'] as String?,
@@ -1838,6 +3428,7 @@ class AppSettingsModel {
     this.biometricEnabled = false,
     this.customVaultDir = '',
     this.customBackupDir = '',
+    this.lastExportDir,
   });
 
   final MobileThemeId theme;
@@ -1868,6 +3459,7 @@ class AppSettingsModel {
   final bool biometricEnabled;
   final String customVaultDir;
   final String customBackupDir;
+  final String? lastExportDir;
 
   AppSettingsModel copyWith({
     MobileThemeId? theme,
@@ -1898,6 +3490,8 @@ class AppSettingsModel {
     bool? biometricEnabled,
     String? customVaultDir,
     String? customBackupDir,
+    String? lastExportDir,
+    bool clearLastExportDir = false,
   }) {
     return AppSettingsModel(
       theme: theme ?? this.theme,
@@ -1928,6 +3522,7 @@ class AppSettingsModel {
       biometricEnabled: biometricEnabled ?? this.biometricEnabled,
       customVaultDir: customVaultDir ?? this.customVaultDir,
       customBackupDir: customBackupDir ?? this.customBackupDir,
+      lastExportDir: clearLastExportDir ? null : (lastExportDir ?? this.lastExportDir),
     );
   }
 
@@ -1960,6 +3555,7 @@ class AppSettingsModel {
         'biometricEnabled': biometricEnabled,
         'customVaultDir': customVaultDir,
         'customBackupDir': customBackupDir,
+        if (lastExportDir != null && lastExportDir!.isNotEmpty) 'lastExportDir': lastExportDir,
       };
 
   factory AppSettingsModel.fromJson(Map<String, dynamic>? json) {
@@ -2015,6 +3611,7 @@ class AppSettingsModel {
       biometricEnabled: json['biometricEnabled'] == true,
       customVaultDir: json['customVaultDir']?.toString() ?? '',
       customBackupDir: json['customBackupDir']?.toString() ?? '',
+      lastExportDir: json['lastExportDir'] as String?,
     );
   }
 
@@ -2032,7 +3629,7 @@ class AppSettingsModel {
 
 class PersistedWorkspaceState {
   const PersistedWorkspaceState({
-    this.version = 1,
+    this.version = 2,
     required this.savedAt,
     required this.activeSpaceId,
     this.activeDocId,
@@ -2044,6 +3641,9 @@ class PersistedWorkspaceState {
     required this.linkedAssets,
     required this.writingActivity,
     required this.casObjects,
+    this.exportTemplates = const [],
+    this.tableStylePresets = const [],
+    this.longQuoteConfig,
   });
 
   final int version;
@@ -2058,6 +3658,9 @@ class PersistedWorkspaceState {
   final List<LinkedAsset> linkedAssets;
   final List<WritingActivityDay> writingActivity;
   final Map<String, String> casObjects;
+  final List<ExportTemplate> exportTemplates;
+  final List<TableStylePreset> tableStylePresets;
+  final LongQuoteConfig? longQuoteConfig;
 
   String toRawJson() => jsonEncode({
         'version': version,
@@ -2072,6 +3675,9 @@ class PersistedWorkspaceState {
         'linkedAssets': linkedAssets.map((a) => a.toJson()).toList(),
         'writingActivity': writingActivity.map((w) => w.toJson()).toList(),
         'casObjects': casObjects,
+        'exportTemplates': exportTemplates.map((t) => t.toJson()).toList(),
+        'tableStylePresets': tableStylePresets.map((p) => p.toJson()).toList(),
+        if (longQuoteConfig != null) 'longQuoteConfig': longQuoteConfig!.toJson(),
       });
 
   static PersistedWorkspaceState? tryParse(String? raw) {
@@ -2086,7 +3692,7 @@ class PersistedWorkspaceState {
         casRaw.forEach((k, v) => cas[k.toString()] = v.toString());
       }
       return PersistedWorkspaceState(
-        version: (map['version'] as num?)?.toInt() ?? 1,
+        version: (map['version'] as num?)?.toInt() ?? 2,
         savedAt: map['savedAt']?.toString() ?? DateTime.now().toIso8601String(),
         activeSpaceId: map['activeSpaceId']?.toString() ?? 'sp_paper',
         activeDocId: map['activeDocId'] as String?,
@@ -2118,6 +3724,19 @@ class PersistedWorkspaceState {
                 .toList() ??
             const [],
         casObjects: cas,
+        exportTemplates: (map['exportTemplates'] as List<dynamic>?)
+                ?.whereType<Map>()
+                .map((e) => ExportTemplate.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
+        tableStylePresets: (map['tableStylePresets'] as List<dynamic>?)
+                ?.whereType<Map>()
+                .map((e) => TableStylePreset.fromJson(Map<String, dynamic>.from(e)))
+                .toList() ??
+            const [],
+        longQuoteConfig: map['longQuoteConfig'] is Map
+            ? LongQuoteConfig.fromJson(Map<String, dynamic>.from(map['longQuoteConfig'] as Map))
+            : null,
       );
     } catch (_) {
       return null;

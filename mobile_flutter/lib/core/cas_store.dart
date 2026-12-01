@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:uuid/uuid.dart';
 import '../models/archive_models.dart';
 import 'vault_crypto.dart';
@@ -45,6 +46,20 @@ class CasObjectStore {
       _objects[hash] = content;
     }
     return CasPutResult(hash: hash, deduplicated: existed);
+  }
+
+  CasPutResult putBytes(Uint8List bytes) {
+    return put(base64Encode(bytes));
+  }
+
+  Uint8List? getBytes(String hash) {
+    final b64 = _objects[hash];
+    if (b64 == null) return null;
+    try {
+      return Uint8List.fromList(base64Decode(b64));
+    } catch (_) {
+      return null;
+    }
   }
 
   String? get(String hash) => _objects[hash];

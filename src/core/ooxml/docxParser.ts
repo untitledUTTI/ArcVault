@@ -9,13 +9,24 @@ import { ommlNodeToLatex } from './ommlToLatex';
 import type {
   AnnotationItem,
   CitationSidecarEntry,
+  DocumentLayoutSidecar,
+  DocumentSectionConfig,
+  DocumentTocConfig,
   DocxBlockStyleEntry,
+  DocxCoreProperties,
+  DocxSectionBreakEntry,
+  DocxSectionBreakType,
   DocxStyleDef,
   DocxStyleSidecar,
   DocxStyledRun,
   EditorFormat,
   MediaAsset,
 } from '../../types/archive';
+import {
+  createDefaultTocConfig,
+  DEFAULT_SECTION_ID,
+  parseSectPrToSectionConfig,
+} from './documentLayoutEngine';
 
 export interface ParsedSegment {
   text: string;
@@ -26,7 +37,7 @@ export interface ParsedSegment {
 
 export interface ParsedBlock {
   index: number;
-  kind: 'heading' | 'paragraph' | 'table' | 'math-block' | 'page-break' | 'sdt-cover';
+  kind: 'heading' | 'paragraph' | 'table' | 'math-block' | 'page-break' | 'section-break' | 'toc' | 'sdt-cover' | 'raw-xml';
   headingLevel?: number;
   pStyleId?: string;
   pPrXml?: string;
@@ -34,10 +45,25 @@ export interface ParsedBlock {
   hasReviewMarkup?: boolean;
   previewText: string;
   rawXml: string;
+  bodyRawXml?: string;
   hasExplicitBreakAfter: boolean;
+  hasPageBreakBefore?: boolean;
+  hasPageBreakAfter?: boolean;
+  sectionBreakXml?: string;
+  sectionBreakType?: DocxSectionBreakType;
+  tocMinLevel?: number;
+  tocMaxLevel?: number;
+  tocShowPageNumbers?: boolean;
+  tocHyperlinks?: boolean;
   isCoverSdt: boolean;
   segments: ParsedSegment[];
   tableRows?: string[][];
+}
+
+export interface BodyRawNode {
+  localName: string;
+  rawXml: string;
+  blockIndex?: number;
 }
 
 export interface CommentMeta {
@@ -59,14 +85,23 @@ export interface RevisionMeta {
 export interface ParsedDocxBundle {
   rawBytes: Uint8Array;
   blocks: ParsedBlock[];
+  bodyRawNodes?: BodyRawNode[];
   detectedCoverEndIndex: number;
   commentsMap: Record<string, CommentMeta>;
   revisionsMap: Record<string, RevisionMeta>;
   footnotesMap: Record<string, string>;
   citationsSidecar: CitationSidecarEntry[];
+  sectionBreaksSidecar?: DocxSectionBreakEntry[];
   mediaAssets: Record<string, MediaAsset>;
   stylesMap?: Record<string, DocxStyleDef>;
   styleRPrMap?: Record<string, string>;
+  docDefaultsPPrXml?: string;
+  docDefaultsRPrXml?: string;
+  coreProperties?: DocxCoreProperties;
+  headerTextByRId?: Record<string, string>;
+  footerTextByRId?: Record<string, string>;
+  evenAndOddHeaders?: boolean;
+  bodySectPrXml?: string;
 }
 
 export interface ExtractedDocContent {
@@ -76,8 +111,11 @@ export interface ExtractedDocContent {
   coverXmlNodes: string[];
   coverBlockCount: number;
   citationsSidecar: CitationSidecarEntry[];
+  sectionBreaksSidecar: DocxSectionBreakEntry[];
+  layoutSidecar?: DocumentLayoutSidecar;
   styleSidecar?: DocxStyleSidecar;
   mediaAssets: Record<string, MediaAsset>;
+  coreProperties?: DocxCoreProperties;
 }
 
 export const INSERTION_ANCHOR_TOKEN = '⟨待插入⟩';
@@ -114,7 +152,7 @@ function findDescendant(node: XmlNode, targetLocal: string): XmlElement | undefi
   return undefined;
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
+export function uint8ToBase64(bytes: Uint8Array): string {
   let bin = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -197,6 +235,35 @@ function detectHeadingLevel(
   return undefined;
 }
 
+export function parseCorePropertiesXml(coreXmlStr: string | undefined): DocxCoreProperties {
+  if (!coreXmlStr || !coreXmlStr.trim()) return {};
+  try {
+    const parser = new DOMParser();
+    const dom = parser.parseFromString(coreXmlStr, 'application/xml');
+    const out: DocxCoreProperties = {};
+    const all = dom.getElementsByTagName('*');
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i];
+      const ln = localName(el);
+      const val = (el.textContent ?? '').trim();
+      if (!val) continue;
+      if (ln === 'title') out.title = val;
+      else if (ln === 'subject') out.subject = val;
+      else if (ln === 'creator') out.creator = val;
+      else if (ln === 'keywords') out.keywords = val;
+      else if (ln === 'description') out.description = val;
+      else if (ln === 'lastModifiedBy') out.lastModifiedBy = val;
+      else if (ln === 'revision') out.revision = val;
+      else if (ln === 'category') out.category = val;
+      else if (ln === 'created') out.created = val;
+      else if (ln === 'modified') out.modified = val;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 function parseStylesXml(
   stylesXmlStr: string | undefined,
   parser: DOMParser,
@@ -204,16 +271,34 @@ function parseStylesXml(
 ): {
   stylesMap: Record<string, DocxStyleDef>;
   styleRPrMap: Record<string, string>;
+  docDefaultsPPrXml?: string;
+  docDefaultsRPrXml?: string;
 } {
   const stylesMap: Record<string, DocxStyleDef> = {};
   const styleRPrMap: Record<string, string> = {};
+  let docDefaultsPPrXml: string | undefined;
+  let docDefaultsRPrXml: string | undefined;
   if (!stylesXmlStr) return { stylesMap, styleRPrMap };
 
   const sDom = parser.parseFromString(stylesXmlStr, 'application/xml');
   const nodes = sDom.getElementsByTagName('*');
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
-    if (localName(el) !== 'style') continue;
+    const ln = localName(el);
+    if (ln === 'docDefaults') {
+      const pPrDefault = childElements(el).find((c) => localName(c) === 'pPrDefault');
+      const rPrDefault = childElements(el).find((c) => localName(c) === 'rPrDefault');
+      const defPPr = pPrDefault
+        ? childElements(pPrDefault).find((c) => localName(c) === 'pPr')
+        : undefined;
+      const defRPr = rPrDefault
+        ? childElements(rPrDefault).find((c) => localName(c) === 'rPr')
+        : undefined;
+      if (defPPr) docDefaultsPPrXml = serializer.serializeToString(defPPr);
+      if (defRPr) docDefaultsRPrXml = serializer.serializeToString(defRPr);
+      continue;
+    }
+    if (ln !== 'style') continue;
     const styleId = getAttr(el, 'styleId');
     if (!styleId) continue;
 
@@ -227,31 +312,37 @@ function parseStylesXml(
     const children = childElements(el);
     const nameEl = children.find((c) => localName(c) === 'name');
     const basedOnEl = children.find((c) => localName(c) === 'basedOn');
+    const nextEl = children.find((c) => localName(c) === 'next');
     const pPrEl = children.find((c) => localName(c) === 'pPr');
     const rPrEl = children.find((c) => localName(c) === 'rPr');
     const outlineEl = pPrEl
       ? childElements(pPrEl).find((c) => localName(c) === 'outlineLvl')
       : undefined;
     const outlineNum = outlineEl ? Number(getAttr(outlineEl, 'val')) : NaN;
+    const pPrXml = pPrEl ? serializer.serializeToString(pPrEl) : undefined;
+    const rPrXml = rPrEl ? serializer.serializeToString(rPrEl) : undefined;
 
     stylesMap[styleId] = {
       styleId,
       name: getAttr(nameEl, 'val') || styleId,
       type,
       basedOn: getAttr(basedOnEl, 'val') || undefined,
+      next: getAttr(nextEl, 'val') || undefined,
       outlineLvl:
         Number.isInteger(outlineNum) && outlineNum >= 0 && outlineNum <= 9
           ? outlineNum
           : undefined,
       isDefault,
+      pPrXml,
+      rPrXml,
     };
 
-    if (rPrEl) {
-      styleRPrMap[styleId] = serializer.serializeToString(rPrEl);
+    if (rPrXml) {
+      styleRPrMap[styleId] = rPrXml;
     }
   }
 
-  return { stylesMap, styleRPrMap };
+  return { stylesMap, styleRPrMap, docDefaultsPPrXml, docDefaultsRPrXml };
 }
 
 function isBodyStartText(text: string): boolean {
@@ -266,6 +357,204 @@ function isFrontMatterDeclarationText(text: string): boolean {
   return /^(原创性声明|独创性声明|学位论文原创性声明|版权使用授权书|学位论文版权使用授权书|关于论文使用授权|授权声明|版权声明|Statement of Originality|Thesis Declaration)/i.test(
     t,
   );
+}
+
+function isCoverLikeText(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  return /(学位论文|毕业论文|毕业设计|硕士|博士|本科|题目|题\s*目|姓名|姓\s*名|学号|学\s*号|学院|院\s*系|专业|专\s*业|指导教师|导\s*师|日期|日\s*期|密级|分类号|学校代码|UDC|University|Thesis|Dissertation)/i.test(
+    t,
+  );
+}
+
+function skipXmlQuotedTagEnd(xml: string, start: number): { end: number; selfClosing: boolean } {
+  let quote: string | null = null;
+  const len = xml.length;
+  for (let i = start; i < len; i++) {
+    const ch = xml[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '>') {
+      let j = i - 1;
+      while (j >= start && /\s/.test(xml[j])) j--;
+      return { end: i, selfClosing: j >= start && xml[j] === '/' };
+    }
+  }
+  return { end: len - 1, selfClosing: false };
+}
+
+function readTagNameAt(xml: string, pos: number): string {
+  const len = xml.length;
+  let end = pos;
+  while (end < len && !/[\s/>]/.test(xml[end])) {
+    end++;
+  }
+  return xml.slice(pos, end);
+}
+
+/**
+ * Slices direct child XML elements of <w:body> verbatim from raw word/document.xml
+ * without going through XMLSerializer (preserving DrawingML/VML/mc namespaces & attributes).
+ */
+export function sliceBodyChildXmls(
+  docXmlStr: string,
+): Array<{ tagName: string; localName: string; rawXml: string }> {
+  const out: Array<{ tagName: string; localName: string; rawXml: string }> = [];
+  const bodyMatch = docXmlStr.match(/<((?:w:)?body)(?=[\s>])/);
+  if (!bodyMatch || bodyMatch.index === undefined) return out;
+  const bodyTagName = bodyMatch[1];
+  const openTag = skipXmlQuotedTagEnd(docXmlStr, bodyMatch.index + 1 + bodyTagName.length);
+  if (openTag.selfClosing) return out;
+
+  const len = docXmlStr.length;
+  let i = openTag.end + 1;
+  while (i < len) {
+    if (/\s/.test(docXmlStr[i])) {
+      i++;
+      continue;
+    }
+    if (docXmlStr[i] !== '<') {
+      const nextLt = docXmlStr.indexOf('<', i);
+      if (nextLt < 0) break;
+      i = nextLt;
+      continue;
+    }
+    if (docXmlStr.startsWith('<!--', i)) {
+      const endComment = docXmlStr.indexOf('-->', i + 4);
+      i = endComment < 0 ? len : endComment + 3;
+      continue;
+    }
+    if (docXmlStr.startsWith('<![CDATA[', i)) {
+      const endCdata = docXmlStr.indexOf(']]>', i + 9);
+      i = endCdata < 0 ? len : endCdata + 3;
+      continue;
+    }
+    if (docXmlStr.startsWith('<?', i)) {
+      const endPi = docXmlStr.indexOf('?>', i + 2);
+      i = endPi < 0 ? len : endPi + 2;
+      continue;
+    }
+    if (docXmlStr.startsWith('</', i)) {
+      const closeName = readTagNameAt(docXmlStr, i + 2);
+      const closeTag = skipXmlQuotedTagEnd(docXmlStr, i + 2 + closeName.length);
+      if (closeName === bodyTagName || closeName.replace(/^.*:/, '') === 'body') {
+        break;
+      }
+      i = closeTag.end + 1;
+      continue;
+    }
+
+    const elemStart = i;
+    const tagName = readTagNameAt(docXmlStr, i + 1);
+    const openInfo = skipXmlQuotedTagEnd(docXmlStr, i + 1 + tagName.length);
+    if (openInfo.selfClosing) {
+      out.push({
+        tagName,
+        localName: tagName.replace(/^.*:/, ''),
+        rawXml: docXmlStr.slice(elemStart, openInfo.end + 1),
+      });
+      i = openInfo.end + 1;
+      continue;
+    }
+
+    let depth = 1;
+    let cursor = openInfo.end + 1;
+    while (cursor < len && depth > 0) {
+      const nextLt = docXmlStr.indexOf('<', cursor);
+      if (nextLt < 0) {
+        cursor = len;
+        break;
+      }
+      if (docXmlStr.startsWith('<!--', nextLt)) {
+        const endC = docXmlStr.indexOf('-->', nextLt + 4);
+        cursor = endC < 0 ? len : endC + 3;
+        continue;
+      }
+      if (docXmlStr.startsWith('<![CDATA[', nextLt)) {
+        const endCd = docXmlStr.indexOf(']]>', nextLt + 9);
+        cursor = endCd < 0 ? len : endCd + 3;
+        continue;
+      }
+      if (docXmlStr.startsWith('<?', nextLt)) {
+        const endPi = docXmlStr.indexOf('?>', nextLt + 2);
+        cursor = endPi < 0 ? len : endPi + 2;
+        continue;
+      }
+      if (docXmlStr.startsWith('</', nextLt)) {
+        const cName = readTagNameAt(docXmlStr, nextLt + 2);
+        const cInfo = skipXmlQuotedTagEnd(docXmlStr, nextLt + 2 + cName.length);
+        depth--;
+        cursor = cInfo.end + 1;
+      } else {
+        const oName = readTagNameAt(docXmlStr, nextLt + 1);
+        const oInfo = skipXmlQuotedTagEnd(docXmlStr, nextLt + 1 + oName.length);
+        if (!oInfo.selfClosing) depth++;
+        cursor = oInfo.end + 1;
+      }
+    }
+
+    out.push({
+      tagName,
+      localName: tagName.replace(/^.*:/, ''),
+      rawXml: docXmlStr.slice(elemStart, cursor),
+    });
+    i = cursor;
+  }
+
+  return out;
+}
+
+export function extractSectPrBreakType(sectPrXml: string): DocxSectionBreakType {
+  const m = sectPrXml.match(/<(?:w:)?type\b[^>]*\b(?:w:)?val="([^"]+)"/);
+  const val = m?.[1];
+  if (val === 'continuous' || val === 'evenPage' || val === 'oddPage' || val === 'nextPage') {
+    return val;
+  }
+  return 'nextPage';
+}
+
+export function stripSectPrFromXml(xml: string): string {
+  return xml
+    .replace(/<(?:w:)?sectPr\b[^>]*\/>/g, '')
+    .replace(/<(?:w:)?sectPr\b[^>]*>[\s\S]*?<\/(?:w:)?sectPr>/g, '');
+}
+
+function extractSectPrFromXml(xml: string): string | undefined {
+  const selfM = xml.match(/<(?:w:)?sectPr\b[^>]*\/>/);
+  if (selfM) return selfM[0];
+  const fullM = xml.match(/<(?:w:)?sectPr\b[^>]*>[\s\S]*?<\/(?:w:)?sectPr>/);
+  return fullM ? fullM[0] : undefined;
+}
+
+function stripPageBreakBeforeFromXml(xml: string): string {
+  return xml
+    .replace(/<(?:w:)?pageBreakBefore\b[^>]*\/>/g, '')
+    .replace(/<(?:w:)?pageBreakBefore\b[^>]*>[\s\S]*?<\/(?:w:)?pageBreakBefore>/g, '');
+}
+
+function stripPageBreakRunFromXml(xml: string): string {
+  return xml
+    .replace(/<(?:w:)?br\b[^>]*\b(?:w:)?type="page"[^>]*\/>/g, '')
+    .replace(/<(?:w:)?br\b[^>]*\b(?:w:)?type="page"[^>]*>[\s\S]*?<\/(?:w:)?br>/g, '');
+}
+
+function formatSectionBreakTypeLabel(breakType: DocxSectionBreakType): string {
+  switch (breakType) {
+    case 'continuous':
+      return '连续 / Continuous';
+    case 'evenPage':
+      return '偶数页 / Even Page';
+    case 'oddPage':
+      return '奇数页 / Odd Page';
+    default:
+      return '下一页 / Next Page';
+  }
 }
 
 /**
@@ -284,9 +573,15 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
   }
   const docDom = parser.parseFromString(docXmlStr, 'application/xml');
 
-  // 0. Parse word/styles.xml for custom & modified style definitions
+  // 0. Parse word/styles.xml & docProps/core.xml
   const stylesXmlStr = await zip.file('word/styles.xml')?.async('string');
-  const { stylesMap, styleRPrMap } = parseStylesXml(stylesXmlStr, parser, serializer);
+  const { stylesMap, styleRPrMap, docDefaultsPPrXml, docDefaultsRPrXml } = parseStylesXml(
+    stylesXmlStr,
+    parser,
+    serializer,
+  );
+  const coreXmlStr = await zip.file('docProps/core.xml')?.async('string');
+  const coreProperties = parseCorePropertiesXml(coreXmlStr);
 
   // 1. Parse comments.xml
   const commentsMap: Record<string, CommentMeta> = {};
@@ -343,6 +638,45 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
   }
 
   const mediaAssets: Record<string, MediaAsset> = {};
+  const headerTextByRId: Record<string, string> = {};
+  const footerTextByRId: Record<string, string> = {};
+  const extractHeaderFooterText = (xmlStr: string): string => {
+    try {
+      const hDom = parser.parseFromString(xmlStr, 'application/xml');
+      const all = hDom.getElementsByTagName('*');
+      let txt = '';
+      let inFld = false;
+      let inRes = false;
+      let instr = '';
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        const ln = localName(el);
+        if (ln === 'fldChar') {
+          const ft = getAttr(el, 'fldCharType');
+          if (ft === 'begin') {
+            inFld = true;
+            inRes = false;
+            instr = '';
+          } else if (ft === 'separate') {
+            inRes = true;
+          } else if (ft === 'end') {
+            if (/\bPAGE\b/.test(instr.toUpperCase())) txt += '{PAGE}';
+            else if (/\bNUMPAGES\b/.test(instr.toUpperCase())) txt += '{NUMPAGES}';
+            inFld = false;
+            inRes = false;
+            instr = '';
+          }
+        } else if (ln === 'instrText' && inFld && !inRes) {
+          instr += el.textContent ?? '';
+        } else if (ln === 't' && (!inFld || !inRes)) {
+          txt += el.textContent ?? '';
+        }
+      }
+      return txt.trim();
+    } catch {
+      return '';
+    }
+  };
   for (const [rId, target] of Object.entries(relTargetMap)) {
     const zipPath = target.startsWith('word/') ? target : `word/${target.replace(/^\//, '')}`;
     const fileEntry = zip.file(zipPath);
@@ -356,8 +690,14 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         mimeType,
         dataUrl: `data:${mimeType};base64,${uint8ToBase64(bytes)}`,
       };
+    } else if (fileEntry && /header.*\.xml$/i.test(zipPath)) {
+      headerTextByRId[rId] = extractHeaderFooterText(await fileEntry.async('string'));
+    } else if (fileEntry && /footer.*\.xml$/i.test(zipPath)) {
+      footerTextByRId[rId] = extractHeaderFooterText(await fileEntry.async('string'));
     }
   }
+  const settingsXmlStr = await zip.file('word/settings.xml')?.async('string');
+  const evenAndOddHeaders = Boolean(settingsXmlStr && /<(?:w:)?evenAndOddHeaders\b/.test(settingsXmlStr));
 
   // 4. Walk word/document.xml body
   const bodyEl = docDom.getElementsByTagName('*');
@@ -380,22 +720,51 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
   let blockIndex = 0;
 
   const blocks: ParsedBlock[] = [];
+  const bodyRawNodes: BodyRawNode[] = [];
+  const rawBodyChildren = sliceBodyChildXmls(docXmlStr);
+  let rawChildCursor = 0;
 
-  const processParagraph = (pEl: XmlElement): ParsedBlock => {
-    const rawXml = serializer.serializeToString(pEl);
+  const takeVerbatimBodyChildXml = (el: XmlElement): string => {
+    const ln = localName(el);
+    for (let k = rawChildCursor; k < rawBodyChildren.length; k++) {
+      if (rawBodyChildren[k].localName === ln) {
+        rawChildCursor = k + 1;
+        return rawBodyChildren[k].rawXml;
+      }
+    }
+    return serializer.serializeToString(el);
+  };
+
+  const processParagraph = (pEl: XmlElement, verbatimRawXml?: string): ParsedBlock => {
+    const rawXml = verbatimRawXml ?? serializer.serializeToString(pEl);
     const headingLevel = detectHeadingLevel(pEl, stylesMap);
     const segments: ParsedSegment[] = [];
-    let hasExplicitBreakAfter = false;
+    let hasPageBreakBefore = false;
+    let hasPageBreakAfter = false;
     let hasReviewMarkup = false;
 
     const pPr = childElements(pEl).find((c) => localName(c) === 'pPr');
-    const pPrXml = pPr ? serializer.serializeToString(pPr) : undefined;
+    let pPrXml = pPr ? serializer.serializeToString(pPr) : undefined;
     const pStyleEl = pPr ? childElements(pPr).find((c) => localName(c) === 'pStyle') : undefined;
     const pStyleId = pStyleEl ? getAttr(pStyleEl, 'val') || undefined : undefined;
     const pPrRPrEl = pPr ? childElements(pPr).find((c) => localName(c) === 'rPr') : undefined;
     const pPrRPrXml = pPrRPrEl ? serializer.serializeToString(pPrRPrEl) : undefined;
-    if (pPr && findDescendant(pPr, 'sectPr')) {
-      hasExplicitBreakAfter = true;
+
+    let sectionBreakXml: string | undefined;
+    let sectionBreakType: DocxSectionBreakType | undefined;
+    if (pPr) {
+      const pbbEl = childElements(pPr).find((c) => localName(c) === 'pageBreakBefore');
+      if (pbbEl) {
+        const val = getAttr(pbbEl, 'val').toLowerCase();
+        if (val !== '0' && val !== 'false') {
+          hasPageBreakBefore = true;
+        }
+      }
+      const sectEl = childElements(pPr).find((c) => localName(c) === 'sectPr');
+      if (sectEl) {
+        sectionBreakXml = extractSectPrFromXml(rawXml) ?? serializer.serializeToString(sectEl);
+        sectionBreakType = extractSectPrBreakType(sectionBreakXml);
+      }
     }
 
     const extractRPrXml = (rEl: XmlElement): string | undefined => {
@@ -427,7 +796,7 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         }
         if (ln === 'br') {
           const brType = getAttr(n as XmlElement, 'type');
-          if (brType === 'page') hasExplicitBreakAfter = true;
+          if (brType === 'page') hasPageBreakAfter = true;
           else txt += '\n';
           return;
         }
@@ -446,12 +815,15 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     };
 
     const pChildren = childElements(pEl);
-    // Track field code state (Zotero / EndNote / Cross-reference)
+    // Track field code state (Zotero / EndNote / Cross-reference / TOC)
     let inField = false;
     let inFieldResult = false;
     let fieldInstr = '';
     let fieldResultText = '';
     let fieldNodesXml: string[] = [];
+    let detectedTocField:
+      | { minLevel: number; maxLevel: number; showPageNumbers: boolean; hyperlinks: boolean }
+      | undefined;
 
     for (let i = 0; i < pChildren.length; i++) {
       const child = pChildren[i];
@@ -504,6 +876,13 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
                 displayText: fieldResultText.trim() || placeholder,
               });
               pushSeg(placeholder, undefined, rPrXml);
+            } else if (/^\s*TOC\b/i.test(upperInstr)) {
+              const lvlM = fieldInstr.match(/\\o\s+"(\d)-(\d)"/i);
+              const minLevel = lvlM ? Math.min(6, Math.max(1, Number(lvlM[1]))) : 1;
+              const maxLevel = lvlM ? Math.min(6, Math.max(minLevel, Number(lvlM[2]))) : 3;
+              const showPageNumbers = !/\\n\b/i.test(fieldInstr);
+              const hyperlinks = /\\h\b/i.test(fieldInstr);
+              detectedTocField = { minLevel, maxLevel, showPageNumbers, hyperlinks };
             } else {
               pushSeg(fieldResultText || '', undefined, rPrXml);
             }
@@ -662,19 +1041,66 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     }
 
     const previewText = segments.map((s) => s.text).join('').trim();
-    const isPageBreakOnly = hasExplicitBreakAfter && previewText.length === 0;
+    const isEmpty = previewText.length === 0;
+    const isSectionBreakOnly = Boolean(sectionBreakXml) && isEmpty;
+    const isPageBreakOnly = !isSectionBreakOnly && (hasPageBreakAfter || hasPageBreakBefore) && isEmpty;
+    const hasExplicitBreakAfter = hasPageBreakAfter || Boolean(sectionBreakXml);
+
+    let bodyRawXml = rawXml;
+    if (!isEmpty) {
+      if (sectionBreakXml) {
+        bodyRawXml = stripSectPrFromXml(bodyRawXml);
+        if (pPrXml) pPrXml = stripSectPrFromXml(pPrXml);
+      }
+      if (hasPageBreakBefore) {
+        bodyRawXml = stripPageBreakBeforeFromXml(bodyRawXml);
+        if (pPrXml) pPrXml = stripPageBreakBeforeFromXml(pPrXml);
+      }
+      if (hasPageBreakAfter) {
+        bodyRawXml = stripPageBreakRunFromXml(bodyRawXml);
+      }
+    }
+
+    const kind: ParsedBlock['kind'] = detectedTocField
+      ? 'toc'
+      : isSectionBreakOnly
+        ? 'section-break'
+        : isPageBreakOnly
+          ? 'page-break'
+          : headingLevel
+            ? 'heading'
+            : 'paragraph';
 
     return {
       index: blockIndex++,
-      kind: isPageBreakOnly ? 'page-break' : headingLevel ? 'heading' : 'paragraph',
+      kind,
       headingLevel,
       pStyleId,
       pPrXml,
       dominantRPrXml,
       hasReviewMarkup,
-      previewText: isPageBreakOnly ? '[分页符 / Page Break]' : previewText,
+      previewText: detectedTocField
+        ? '[目录 / Table of Contents]'
+        : isSectionBreakOnly
+          ? `[分节符 (${formatSectionBreakTypeLabel(sectionBreakType ?? 'nextPage')}) / Section Break]`
+          : isPageBreakOnly
+            ? '[分页符 / Page Break]'
+            : previewText,
       rawXml,
+      bodyRawXml,
       hasExplicitBreakAfter,
+      hasPageBreakBefore,
+      hasPageBreakAfter,
+      sectionBreakXml,
+      sectionBreakType,
+      ...(detectedTocField
+        ? {
+            tocMinLevel: detectedTocField.minLevel,
+            tocMaxLevel: detectedTocField.maxLevel,
+            tocShowPageNumbers: detectedTocField.showPageNumbers,
+            tocHyperlinks: detectedTocField.hyperlinks,
+          }
+        : {}),
       isCoverSdt: false,
       segments,
     };
@@ -683,31 +1109,36 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
   for (const child of childElements(bodyNode)) {
     const ln = localName(child);
     if (ln === 'sectPr') continue;
+    const rawChildXml = takeVerbatimBodyChildXml(child);
 
     if (ln === 'sdt') {
       const docPartGallery = findDescendant(child, 'docPartGallery');
-      const isCoverSdt = /cover/i.test(getAttr(docPartGallery, 'val'));
-      const rawXml = serializer.serializeToString(child);
+      const galleryVal = getAttr(docPartGallery, 'val');
+      const isCoverSdt = /cover/i.test(galleryVal);
+      const isTocSdt = /table of contents/i.test(galleryVal);
       const text = (child.textContent ?? '').trim();
+      const idx = blockIndex;
       blocks.push({
         index: blockIndex++,
-        kind: isCoverSdt ? 'sdt-cover' : 'paragraph',
-        previewText: text || '[文档内容控件]',
-        rawXml,
+        kind: isCoverSdt ? 'sdt-cover' : isTocSdt ? 'toc' : 'paragraph',
+        previewText: isTocSdt ? '[目录 / Table of Contents]' : (text || '[文档内容控件]'),
+        rawXml: rawChildXml,
         hasExplicitBreakAfter: isCoverSdt,
         isCoverSdt,
-        segments: text ? [{ text, commentIds: [] }] : [],
+        segments: !isTocSdt && text ? [{ text, commentIds: [] }] : [],
       });
+      bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: idx });
       continue;
     }
 
     if (ln === 'p') {
-      blocks.push(processParagraph(child));
+      const pBlock = processParagraph(child, rawChildXml);
+      blocks.push(pBlock);
+      bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: pBlock.index });
       continue;
     }
 
     if (ln === 'tbl') {
-      const rawXml = serializer.serializeToString(child);
       const rows: string[][] = [];
       for (const tr of childElements(child).filter((c) => localName(c) === 'tr')) {
         const rowCells: string[] = [];
@@ -726,33 +1157,49 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         }
         if (rowCells.length > 0) rows.push(rowCells);
       }
+      const idx = blockIndex;
       blocks.push({
         index: blockIndex++,
         kind: 'table',
         previewText: `[表格 ${rows.length}×${rows[0]?.length ?? 0}] ${rows[0]?.join(' | ') ?? ''}`,
-        rawXml,
+        rawXml: rawChildXml,
         hasExplicitBreakAfter: false,
         isCoverSdt: false,
         segments: [],
         tableRows: rows,
       });
+      bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: idx });
+      continue;
     }
+
+    // Preserve auxiliary direct children (bookmarkStart/End, customXml, altChunk) verbatim
+    bodyRawNodes.push({ localName: ln, rawXml: rawChildXml });
   }
 
   // 5. Smart Cover Detection (scans up to 120 blocks & multi-page front matter)
   let detectedCoverEndIndex = 0;
   const scanLimit = Math.min(blocks.length, 120);
+  let resolvedInPass1 = false;
   for (let i = 0; i < scanLimit; i++) {
     const b = blocks[i];
     if (b.isCoverSdt) {
       detectedCoverEndIndex = i + 1;
       continue;
     }
-    if (b.hasExplicitBreakAfter || b.kind === 'page-break') {
+    if (i > 0 && b.hasPageBreakBefore && b.kind !== 'page-break' && b.kind !== 'section-break') {
+      if (isFrontMatterDeclarationText(b.previewText)) {
+        detectedCoverEndIndex = i;
+        continue;
+      }
+      detectedCoverEndIndex = i;
+      resolvedInPass1 = true;
+      break;
+    }
+    if (b.hasExplicitBreakAfter || b.kind === 'page-break' || b.kind === 'section-break') {
       let nextNonEmpty: ParsedBlock | undefined;
       for (let j = i + 1; j < scanLimit; j++) {
         const nb = blocks[j];
-        if (nb.kind !== 'page-break' && nb.previewText.trim().length > 0) {
+        if (nb.kind !== 'page-break' && nb.kind !== 'section-break' && nb.previewText.trim().length > 0) {
           nextNonEmpty = nb;
           break;
         }
@@ -762,19 +1209,42 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         continue;
       }
       detectedCoverEndIndex = i + 1;
+      resolvedInPass1 = true;
       break;
     }
-    if (i > 0 && (b.kind === 'heading' || isBodyStartText(b.previewText))) {
-      if (!isFrontMatterDeclarationText(b.previewText)) {
+    if (
+      i > 0 &&
+      isBodyStartText(b.previewText) &&
+      !isFrontMatterDeclarationText(b.previewText) &&
+      !isCoverLikeText(b.previewText)
+    ) {
+      detectedCoverEndIndex = i;
+      resolvedInPass1 = true;
+      break;
+    }
+  }
+  if (!resolvedInPass1 && detectedCoverEndIndex === 0) {
+    for (let i = 1; i < scanLimit; i++) {
+      const b = blocks[i];
+      if (
+        b.kind === 'heading' &&
+        !/^Title$/i.test(b.pStyleId ?? '') &&
+        !isCoverLikeText(b.previewText) &&
+        !isFrontMatterDeclarationText(b.previewText)
+      ) {
         detectedCoverEndIndex = i;
         break;
       }
     }
   }
 
+  const bodySectPrXml =
+    rawBodyChildren.slice().reverse().find((n) => n.localName === 'sectPr')?.rawXml ?? '<w:sectPr/>';
+
   return {
     rawBytes,
     blocks,
+    bodyRawNodes,
     detectedCoverEndIndex,
     commentsMap,
     revisionsMap,
@@ -783,6 +1253,13 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     mediaAssets,
     stylesMap,
     styleRPrMap,
+    docDefaultsPPrXml,
+    docDefaultsRPrXml,
+    coreProperties,
+    headerTextByRId,
+    footerTextByRId,
+    evenAndOddHeaders,
+    bodySectPrXml,
   };
 }
 
@@ -799,9 +1276,27 @@ export function extractBodyWithCoverIndex(
   const coverBlocks = bundle.blocks.slice(0, safeCutoff);
   const bodyBlocks = bundle.blocks.slice(safeCutoff);
 
-  const coverXmlNodes = coverBlocks.map((b) => b.rawXml);
+  let coverXmlNodes: string[];
+  if (safeCutoff === 0) {
+    coverXmlNodes = [];
+  } else if (bundle.bodyRawNodes && bundle.bodyRawNodes.length > 0) {
+    const collected: string[] = [];
+    for (const node of bundle.bodyRawNodes) {
+      if (node.blockIndex !== undefined && node.blockIndex >= safeCutoff) {
+        break;
+      }
+      collected.push(node.rawXml);
+    }
+    coverXmlNodes = collected;
+  } else {
+    coverXmlNodes = coverBlocks.map((b) => b.rawXml);
+  }
   const annotationsMap = new Map<string, AnnotationItem>();
   const styleBlocks: DocxBlockStyleEntry[] = [];
+  const sectionBreaksSidecar: DocxSectionBreakEntry[] = [];
+  const tocBlocks: DocumentTocConfig[] = [];
+  let sectionSeq = 1;
+  let tocSeq = 1;
   const headingTemplates: Record<number, { styleId: string; pPrXml: string; rPrXml?: string }> = {};
   const bodyCandidateCounts = new Map<
     string,
@@ -863,8 +1358,96 @@ export function extractBodyWithCoverIndex(
     }
   };
 
+  const appendPageBreakBlock = (rawXml: string, appendTrailingGap: boolean) => {
+    const token = format === 'markdown' ? '<!-- arc:page-break -->' : '\\newpage';
+    out += token;
+    styleBlocks.push({
+      originalBlockText: token,
+      plainText: token,
+      kind: 'page-break',
+      runs: [],
+      rawXml,
+    });
+    if (appendTrailingGap) out += '\n\n';
+  };
+
+  const appendSectionBreakBlock = (
+    sectPrXml: string,
+    breakType: DocxSectionBreakType,
+    rawXml: string,
+    appendTrailingGap: boolean,
+  ) => {
+    const secId = `sec-${sectionSeq++}`;
+    sectionBreaksSidecar.push({
+      id: secId,
+      breakType,
+      sectPrXml,
+    });
+    const token =
+      format === 'markdown'
+        ? `<!-- arc:section-break id="${secId}" type="${breakType}" -->`
+        : `% arc:section-break id="${secId}" type="${breakType}"`;
+    out += token;
+    styleBlocks.push({
+      originalBlockText: token,
+      plainText: token,
+      kind: 'section-break',
+      runs: [],
+      rawXml,
+      sectionId: secId,
+      sectionBreakType: breakType,
+    });
+    if (appendTrailingGap) out += '\n\n';
+  };
+
+  const appendTocBlock = (block: ParsedBlock, appendTrailingGap: boolean) => {
+    const tocId = `toc-${tocSeq++}`;
+    const def = createDefaultTocConfig(tocId, true);
+    tocBlocks.push({
+      ...def,
+      ...(block.tocMinLevel !== undefined ? { minLevel: block.tocMinLevel } : {}),
+      ...(block.tocMaxLevel !== undefined ? { maxLevel: block.tocMaxLevel } : {}),
+      ...(block.tocShowPageNumbers !== undefined
+        ? { showPageNumbers: block.tocShowPageNumbers }
+        : {}),
+      ...(block.tocHyperlinks !== undefined ? { hyperlinks: block.tocHyperlinks } : {}),
+    });
+    const token =
+      format === 'markdown' ? `<!-- arc:toc id="${tocId}" -->` : `% arc:toc id="${tocId}"`;
+    out += token;
+    styleBlocks.push({
+      originalBlockText: token,
+      plainText: token,
+      kind: 'toc',
+      runs: [],
+      rawXml: block.rawXml,
+    });
+    if (appendTrailingGap) out += '\n\n';
+  };
+
   bodyBlocks.forEach((block, idx) => {
-    if (block.kind === 'page-break') return;
+    const hasNext = idx < bodyBlocks.length - 1;
+    if (block.kind === 'toc') {
+      appendTocBlock(block, hasNext);
+      return;
+    }
+    if (block.kind === 'page-break') {
+      appendPageBreakBlock(block.rawXml, hasNext);
+      return;
+    }
+    if (block.kind === 'section-break') {
+      appendSectionBreakBlock(
+        block.sectionBreakXml ?? '<w:sectPr/>',
+        block.sectionBreakType ?? 'nextPage',
+        block.rawXml,
+        hasNext,
+      );
+      return;
+    }
+
+    if (block.hasPageBreakBefore) {
+      appendPageBreakBlock('<w:p><w:r><w:br w:type="page"/></w:r></w:p>', true);
+    }
 
     if (block.kind === 'table' && block.tableRows && block.tableRows.length > 0) {
       let tableBlockText = '';
@@ -892,11 +1475,23 @@ export function extractBodyWithCoverIndex(
         runs: [],
         rawXml: block.rawXml,
       });
-      if (idx < bodyBlocks.length - 1) out += '\n';
+      if (hasNext) out += '\n';
       return;
     }
 
-    if (block.segments.length === 0) return;
+    if (block.segments.length === 0) {
+      if (block.hasPageBreakAfter) {
+        appendPageBreakBlock('<w:p><w:r><w:br w:type="page"/></w:r></w:p>', hasNext);
+      } else if (block.sectionBreakXml) {
+        appendSectionBreakBlock(
+          block.sectionBreakXml,
+          block.sectionBreakType ?? 'nextPage',
+          `<w:p><w:pPr>${block.sectionBreakXml}</w:pPr></w:p>`,
+          hasNext,
+        );
+      }
+      return;
+    }
 
     const blockStartOffset = out.length;
     if (block.kind === 'heading' && block.headingLevel) {
@@ -948,7 +1543,7 @@ export function extractBodyWithCoverIndex(
       pPrXml: block.pPrXml,
       dominantRPrXml: block.dominantRPrXml,
       runs,
-      rawXml: block.rawXml,
+      rawXml: block.bodyRawXml ?? block.rawXml,
       hasReviewMarkup: block.hasReviewMarkup,
     });
 
@@ -972,8 +1567,19 @@ export function extractBodyWithCoverIndex(
       }
     }
 
-    if (idx < bodyBlocks.length - 1) {
+    if (block.hasPageBreakAfter || block.sectionBreakXml || hasNext) {
       out += '\n\n';
+    }
+    if (block.hasPageBreakAfter) {
+      appendPageBreakBlock('<w:p><w:r><w:br w:type="page"/></w:r></w:p>', Boolean(block.sectionBreakXml) || hasNext);
+    }
+    if (block.sectionBreakXml) {
+      appendSectionBreakBlock(
+        block.sectionBreakXml,
+        block.sectionBreakType ?? 'nextPage',
+        `<w:p><w:pPr>${block.sectionBreakXml}</w:pPr></w:p>`,
+        hasNext,
+      );
     }
   });
 
@@ -1038,6 +1644,38 @@ export function extractBodyWithCoverIndex(
     }
   }
 
+  const layoutSections: DocumentSectionConfig[] = [];
+  const parseOpts = {
+    headerTextByRId: bundle.headerTextByRId,
+    footerTextByRId: bundle.footerTextByRId,
+    evenAndOddHeaders: bundle.evenAndOddHeaders,
+  };
+  const firstSectXml =
+    sectionBreaksSidecar.length > 0
+      ? sectionBreaksSidecar[0].sectPrXml
+      : (bundle.bodySectPrXml ?? '<w:sectPr/>');
+  layoutSections.push(
+    parseSectPrToSectionConfig(firstSectXml, DEFAULT_SECTION_ID, {
+      ...parseOpts,
+      isFirstSection: true,
+    }),
+  );
+  for (let i = 0; i < sectionBreaksSidecar.length; i++) {
+    const sb = sectionBreaksSidecar[i];
+    const targetSectXml =
+      i + 1 < sectionBreaksSidecar.length
+        ? sectionBreaksSidecar[i + 1].sectPrXml
+        : (bundle.bodySectPrXml ?? '<w:sectPr/>');
+    const parsed = parseSectPrToSectionConfig(targetSectXml, sb.id, {
+      ...parseOpts,
+      isFirstSection: false,
+    });
+    layoutSections.push({
+      ...parsed,
+      breakType: sb.breakType,
+    });
+  }
+
   return {
     format,
     text: out.trimEnd(),
@@ -1045,6 +1683,11 @@ export function extractBodyWithCoverIndex(
     coverXmlNodes,
     coverBlockCount: safeCutoff,
     citationsSidecar: bundle.citationsSidecar,
+    sectionBreaksSidecar,
+    layoutSidecar: {
+      sections: layoutSections,
+      tocBlocks,
+    },
     styleSidecar: {
       stylesMap,
       headingTemplates,
@@ -1052,5 +1695,6 @@ export function extractBodyWithCoverIndex(
       blocks: styleBlocks,
     },
     mediaAssets: bundle.mediaAssets,
+    coreProperties: bundle.coreProperties,
   };
 }

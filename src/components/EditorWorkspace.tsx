@@ -1,7 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import katex from 'katex';
-import { Check, GraduationCap, Pencil, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { Check, GraduationCap, Layers, Pencil, Plus, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
+import {
+  createDefaultSectionConfig,
+  createDefaultTocConfig,
+  extractDocumentHeadingsForToc,
+  formatPageNumberSample,
+  parseStructureAnchorLine,
+} from '../core/ooxml/documentLayoutEngine';
 import {
   DocumentEditor,
   type AnchorGeometry,
@@ -121,6 +128,13 @@ interface EditorWorkspaceProps {
   onBatchRejectRevisions?: (targetIds?: string[]) => void;
   onBatchResolveComments?: (targetIds?: string[]) => void;
   onOpenSkillsManager?: () => void;
+  onOpenDocumentLayout?: (opts?: { tab?: 'structure' | 'sections' | 'toc'; sectionId?: string; tocId?: string }) => void;
+  onInsertPageBreak?: () => void;
+  onInsertSectionBreak?: () => void;
+  onInsertToc?: () => void;
+  onDeleteStructureAnchor?: (from: number, to: number) => void;
+  insertAtCursorRef?: React.MutableRefObject<((snippet: string) => void) | null>;
+  jumpToOffsetRef?: React.MutableRefObject<((offset: number) => void) | null>;
 }
 
 function formatFootnoteLabel(id: string): string {
@@ -161,9 +175,104 @@ function renderInlinePreviewHtml(text: string): string {
   return formatted.replace(/\u0000MATH(\d+)\u0000/g, (_, idx) => mathTokens[Number(idx)] ?? '');
 }
 
-function renderPreviewBlock(blk: string, i: number): React.ReactNode {
+function renderPreviewBlock(
+  blk: string,
+  i: number,
+  ctx?: {
+    doc: ArchiveDocument;
+    activeFormat: EditorFormat;
+    isZh: boolean;
+    onOpenDocumentLayout?: (opts?: { tab?: 'structure' | 'sections' | 'toc'; sectionId?: string; tocId?: string }) => void;
+  },
+): React.ReactNode {
   const t = blk.trim();
   if (!t) return null;
+  const anchor = parseStructureAnchorLine(t);
+  if (anchor && ctx) {
+    if (anchor.kind === 'page-break') {
+      return (
+        <div key={i} className="arc-preview-struct-divider">
+          <span className="cm-arc-struct-line" />
+          <span className="cm-arc-struct-pill">
+            {ctx.isZh ? '分页符 · Page Break' : 'Page Break'}
+          </span>
+          <span className="cm-arc-struct-line" />
+        </div>
+      );
+    }
+    if (anchor.kind === 'section-break') {
+      const secId = anchor.id || 'sec-2';
+      const sec =
+        ctx.doc.layoutSidecar?.sections.find((s) => s.id === secId) ??
+        createDefaultSectionConfig(secId, { breakType: anchor.breakType ?? 'nextPage' });
+      const pnSample = sec.pageNumber.enabled && sec.pageNumber.format !== 'none'
+        ? formatPageNumberSample(sec.pageNumber.format, sec.pageNumber.startAt)
+        : ctx.isZh ? '无页码' : 'No#';
+      return (
+        <div
+          key={i}
+          className="arc-preview-struct-divider is-clickable"
+          onClick={() => ctx.onOpenDocumentLayout?.({ tab: 'sections', sectionId: secId })}
+        >
+          <span className="cm-arc-struct-line is-double" />
+          <span className="cm-arc-struct-pill is-interactive">
+            {ctx.isZh ? '分节符' : 'Section'} ({sec.breakType}) ·{' '}
+            {sec.orientation === 'landscape' ? (ctx.isZh ? '横向' : 'Landscape') : (ctx.isZh ? '纵向' : 'Portrait')} ·{' '}
+            {pnSample}
+          </span>
+          <span className="cm-arc-struct-line is-double" />
+        </div>
+      );
+    }
+    if (anchor.kind === 'toc') {
+      const tocId = anchor.id || 'toc-1';
+      const toc =
+        ctx.doc.layoutSidecar?.tocBlocks.find((tb) => tb.id === tocId) ??
+        createDefaultTocConfig(tocId, ctx.isZh);
+      const lo = anchor.minLevel ?? toc.minLevel;
+      const hi = anchor.maxLevel ?? toc.maxLevel;
+      const bodyStr = ctx.activeFormat === 'markdown' ? ctx.doc.markdownText : ctx.doc.latexText;
+      const headings = extractDocumentHeadingsForToc(bodyStr, ctx.activeFormat, lo, hi);
+      return (
+        <div
+          key={i}
+          className="arc-preview-struct-toc"
+          onClick={() => ctx.onOpenDocumentLayout?.({ tab: 'toc', tocId })}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+            <strong style={{ fontSize: 13 }}>{toc.title || (ctx.isZh ? '目录' : 'Table of Contents')}</strong>
+            <span className="cm-arc-struct-toc-badge">H{lo}–H{hi}</span>
+          </div>
+          {headings.length === 0 ? (
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              {ctx.isZh ? '暂无匹配标题' : 'No matching headings'}
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              {headings.map((h, hiIdx) => (
+                <div
+                  key={`${h.offset}-${hiIdx}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    gap: 6,
+                    paddingLeft: Math.max(0, h.level - lo) * 14,
+                    fontSize: 12,
+                  }}
+                >
+                  <span>{h.text}</span>
+                  <span className="cm-arc-struct-toc-dots" />
+                  {toc.showPageNumbers && (
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{hiIdx + 1}</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      );
+    }
+  }
   if (t.startsWith('$$') && t.endsWith('$$')) {
     const math = t.slice(2, -2).trim();
     return (
@@ -282,6 +391,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   onBatchRejectRevisions,
   onBatchResolveComments,
   onOpenSkillsManager,
+  onOpenDocumentLayout,
+  onInsertPageBreak,
+  onInsertSectionBreak,
+  onInsertToc,
+  onDeleteStructureAnchor,
+  insertAtCursorRef,
+  jumpToOffsetRef,
 }) => {
   const enabledSkills = useMemo(() => getEnabledSkills(settings.skills), [settings.skills]);
   const pbSettings = useMemo(
@@ -297,6 +413,28 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const previewScrollRef = useRef<HTMLDivElement>(null);
   const annotationScrollRef = useRef<HTMLDivElement>(null);
   const documentEditorRef = useRef<DocumentEditorHandle>(null);
+
+  useEffect(() => {
+    if (insertAtCursorRef) {
+      insertAtCursorRef.current = (snippet: string) => {
+        if (documentEditorRef.current) {
+          documentEditorRef.current.insertAtCursor(snippet);
+          return;
+        }
+        const sep = currentText && !currentText.endsWith('\n') ? '\n\n' : '';
+        onTextChange(`${currentText}${sep}${snippet}`);
+      };
+    }
+    if (jumpToOffsetRef) {
+      jumpToOffsetRef.current = (offset: number) => {
+        documentEditorRef.current?.selectAndScrollTo(offset, offset, true);
+      };
+    }
+    return () => {
+      if (insertAtCursorRef) insertAtCursorRef.current = null;
+      if (jumpToOffsetRef) jumpToOffsetRef.current = null;
+    };
+  });
 
   const initialScrollRef = useRef(initialScroll);
   initialScrollRef.current = initialScroll;
@@ -2166,6 +2304,54 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   {dict.editor.citationsProtectedPrefix} {doc.citationsSidecar.length} {dict.editor.citationsProtectedSuffix}
                 </span>
               )}
+              {!doc.officePreview && onInsertPageBreak && !doc.isSealed && (
+                <button
+                  type="button"
+                  className="arc-btn"
+                  style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                  onClick={onInsertPageBreak}
+                  title={settings.locale === 'zh-CN' ? '插入分页符' : 'Insert Page Break'}
+                >
+                  <Plus size={11} />
+                  <span>{settings.locale === 'zh-CN' ? '分页' : 'Page'}</span>
+                </button>
+              )}
+              {!doc.officePreview && onInsertSectionBreak && !doc.isSealed && (
+                <button
+                  type="button"
+                  className="arc-btn"
+                  style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                  onClick={onInsertSectionBreak}
+                  title={settings.locale === 'zh-CN' ? '插入分节符' : 'Insert Section Break'}
+                >
+                  <Plus size={11} />
+                  <span>{settings.locale === 'zh-CN' ? '分节' : 'Sec'}</span>
+                </button>
+              )}
+              {!doc.officePreview && onInsertToc && !doc.isSealed && (
+                <button
+                  type="button"
+                  className="arc-btn"
+                  style={{ height: 24, fontSize: 11, padding: '0 7px' }}
+                  onClick={onInsertToc}
+                  title={settings.locale === 'zh-CN' ? '插入自动目录' : 'Insert TOC'}
+                >
+                  <Plus size={11} />
+                  <span>{settings.locale === 'zh-CN' ? '目录' : 'TOC'}</span>
+                </button>
+              )}
+              {!doc.officePreview && onOpenDocumentLayout && (
+                <button
+                  type="button"
+                  className="arc-btn"
+                  style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                  onClick={() => onOpenDocumentLayout({ tab: 'sections' })}
+                  title={settings.locale === 'zh-CN' ? '配置分节、页眉页脚、页码与目录' : 'Document Layout, Headers & TOC'}
+                >
+                  <Layers size={11} />
+                  <span>{settings.locale === 'zh-CN' ? '版式' : 'Layout'}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -2196,13 +2382,23 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             value={currentText}
             format={activeFormat}
             readOnly={doc.isSealed}
+            isZh={settings.locale === 'zh-CN'}
             typographyKey={typoKey}
             annotations={doc.annotations}
+            layoutSidecar={doc.layoutSidecar}
             hoveredAnnotationId={hoveredId}
             selectedAnnotationId={selectedId}
             onChange={onTextChange}
             onSelectionChange={setSelectionInfo}
             onHoverAnnotation={setHoveredId}
+            onEditStructureAnchor={(target) => {
+              if (target.kind === 'section-break') {
+                onOpenDocumentLayout?.({ tab: 'sections', sectionId: target.id });
+              } else {
+                onOpenDocumentLayout?.({ tab: 'toc', tocId: target.id });
+              }
+            }}
+            onDeleteStructureAnchor={(from, to) => onDeleteStructureAnchor?.(from, to)}
             onClickAnnotation={(id) => {
               if (!filteredAnnotations.some((a) => a.id === id)) {
                 setAnnFilter(DEFAULT_ANNOTATION_FILTER);
@@ -2337,7 +2533,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           {doc.officePreview ? (
             <OfficePreviewPane isZh={settings.locale === 'zh-CN'} title={doc.title} preview={doc.officePreview} />
           ) : (
-            previewBlocks.map((blk, i) => renderPreviewBlock(blk, i))
+            previewBlocks.map((blk, i) =>
+              renderPreviewBlock(blk, i, {
+                doc,
+                activeFormat,
+                isZh: settings.locale === 'zh-CN',
+                onOpenDocumentLayout,
+              }),
+            )
           )}
         </div>
       )}
@@ -2369,7 +2572,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 12 }}>
                 {dict.editor.previewSubtitle}
               </div>
-              {previewBlocks.map((blk, i) => renderPreviewBlock(blk, i))}
+              {previewBlocks.map((blk, i) =>
+                renderPreviewBlock(blk, i, {
+                  doc,
+                  activeFormat,
+                  isZh: settings.locale === 'zh-CN',
+                  onOpenDocumentLayout,
+                }),
+              )}
             </>
           )}
         </div>
@@ -2948,6 +3158,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             onSetCapsuleDismissed(false);
             setMobilePbSheetOpen((v) => !v);
           }}
+          onOpenDocumentLayout={
+            onOpenDocumentLayout ? () => onOpenDocumentLayout({ tab: 'structure' }) : undefined
+          }
           onOpenCameraScan={() => onOpenCameraScan?.()}
           onSaveMilestone={() => onSaveMilestone?.()}
           onHaptic={(p) => onHaptic?.(p)}

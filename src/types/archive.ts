@@ -159,19 +159,297 @@ export interface DocxStyleDef {
   name: string;
   type: 'paragraph' | 'character' | 'table' | 'numbering';
   basedOn?: string;
+  next?: string;
   outlineLvl?: number;
   isDefault?: boolean;
+  pPrXml?: string;
+  rPrXml?: string;
 }
+
+export interface DocxCoreProperties {
+  title?: string;
+  subject?: string;
+  creator?: string;
+  keywords?: string;
+  description?: string;
+  lastModifiedBy?: string;
+  revision?: string;
+  category?: string;
+  created?: string;
+  modified?: string;
+}
+
+export interface WordParagraphStyleSpec {
+  styleId?: string;
+  styleName?: string;
+  basedOn?: string;
+  nextStyleId?: string;
+  outlineLvl?: number;
+  alignment?: 'left' | 'center' | 'right' | 'both' | 'distribute';
+  fontAscii?: string;
+  fontEastAsia?: string;
+  fontHAnsi?: string;
+  fontCs?: string;
+  fontSizeHalfPt?: number;
+  bold?: boolean;
+  italic?: boolean;
+  colorHex?: string;
+  firstLineIndentTwips?: number;
+  firstLineChars?: number;
+  leftIndentTwips?: number;
+  rightIndentTwips?: number;
+  hangingIndentTwips?: number;
+  spaceBeforeTwips?: number;
+  spaceAfterTwips?: number;
+  lineSpacing?: number;
+  lineRule?: 'auto' | 'exact' | 'atLeast';
+  rawPPrXml?: string;
+  rawRPrXml?: string;
+}
+
+export type WordParagraphRoleKey =
+  | 'h1'
+  | 'h2'
+  | 'h3'
+  | 'h4'
+  | 'h5'
+  | 'h6'
+  | 'body'
+  | 'bodyIndent'
+  | 'longQuote';
+
+export type TemplateRoleKey = WordParagraphRoleKey | 'table';
+
+export interface WordTemplateConfig {
+  baseDocxCasHash?: string;
+  sourceFileName?: string;
+  coverXmlNodes: string[];
+  coverEndBlockIndex: number;
+  roleStyles: Partial<Record<WordParagraphRoleKey, WordParagraphStyleSpec>>;
+  tableSampleXml?: string;
+  tableStyleId?: string;
+  defaultTablePresetId?: string;
+  coreProperties: DocxCoreProperties;
+}
+
+export type LatexTemplateMode = 'single-tex' | 'zip-bundle';
+
+export interface LatexTemplateConfig {
+  mode: LatexTemplateMode;
+  sourceFileName?: string;
+  preambleTex: string;
+  placeholderToken?: string;
+  entryTexPath?: string;
+  bundleZipCasHash?: string;
+  clsFiles?: string[];
+}
+
+export interface ExportTemplate {
+  id: string;
+  name: string;
+  kind: 'word' | 'latex';
+  description?: string;
+  isBuiltin?: boolean;
+  createdAt: string;
+  updatedAt: string;
+  word?: WordTemplateConfig;
+  latex?: LatexTemplateConfig;
+}
+
+export type WordBorderStyle = 'none' | 'single' | 'double' | 'dashed' | 'dotted' | 'thick';
+
+export interface TableBorderSpec {
+  style: WordBorderStyle;
+  /** Border thickness in eighths of a point (e.g., 4 = 0.5pt, 12 = 1.5pt) */
+  sizeEighthPt: number;
+  color: string;
+}
+
+export type TableWidthType = 'pct' | 'dxa' | 'auto';
+export type TableAlignment = 'left' | 'center' | 'right';
+export type TableCellVAlign = 'top' | 'center' | 'bottom';
+
+export interface TableStylePreset {
+  id: string;
+  name: string;
+  description?: string;
+  isBuiltin?: boolean;
+  source?: 'builtin' | 'custom' | 'docx-extracted';
+  sourceFileName?: string;
+  createdAt: string;
+  updatedAt: string;
+  alignment: TableAlignment;
+  widthType: TableWidthType;
+  /** Percentage in fiftieths of a percent (5000 = 100%) or twips when widthType === 'dxa' */
+  widthValue: number;
+  cellMarginTopTwips: number;
+  cellMarginBottomTwips: number;
+  cellMarginLeftTwips: number;
+  cellMarginRightTwips: number;
+  cellVAlign: TableCellVAlign;
+  repeatHeaderRow: boolean;
+  cantSplitRows: boolean;
+  borderTop: TableBorderSpec;
+  borderBottom: TableBorderSpec;
+  borderLeft: TableBorderSpec;
+  borderRight: TableBorderSpec;
+  borderInsideH: TableBorderSpec;
+  borderInsideV: TableBorderSpec;
+  headerBottomBorder?: TableBorderSpec;
+  headerFillHex?: string;
+  bandedRows: boolean;
+  bandedRowFillHex?: string;
+  headerFontEastAsia?: string;
+  headerFontAscii?: string;
+  headerFontSizeHalfPt?: number;
+  headerBold: boolean;
+  headerColorHex?: string;
+  headerAlignment?: 'left' | 'center' | 'right' | 'both';
+  bodyFontEastAsia?: string;
+  bodyFontAscii?: string;
+  bodyFontSizeHalfPt?: number;
+  bodyColorHex?: string;
+  bodyAlignment?: 'left' | 'center' | 'right' | 'both';
+  lineSpacing?: number;
+  extractedStyleId?: string;
+  rawTableStyleXml?: string;
+  rawTblPrXml?: string;
+}
+
+export interface LongQuoteStyleSpec {
+  fontEastAsia?: string;
+  fontAscii?: string;
+  fontSizeHalfPt?: number;
+  italic?: boolean;
+  bold?: boolean;
+  colorHex?: string;
+  alignment?: 'left' | 'center' | 'right' | 'both';
+  leftIndentTwips?: number;
+  rightIndentTwips?: number;
+  firstLineIndentTwips?: number;
+  spaceBeforeTwips?: number;
+  spaceAfterTwips?: number;
+  lineSpacing?: number;
+  lineRule?: 'auto' | 'exact' | 'atLeast';
+  leftBorderColorHex?: string;
+  leftBorderSizeEighthPt?: number;
+  shadingFillHex?: string;
+}
+
+export interface LongQuoteConfig {
+  enabled: boolean;
+  preferTemplateStyle: boolean;
+  detectExplicitSyntax: boolean;
+  detectDocxQuoteStyle: boolean;
+  detectHeuristic: boolean;
+  heuristicRequireQuotes: boolean;
+  heuristicMinChars: number;
+  heuristicMinLines: number;
+  estimatedCharsPerLine: number;
+  style: LongQuoteStyleSpec;
+}
+
+export type LongQuoteOverrideDecision = 'include' | 'exclude';
+
+export type ExportCoverPolicy = 'source-cover' | 'template-cover' | 'none';
 
 export interface DocxStyledRun {
   text: string;
   rPrXml?: string;
 }
 
+export type DocxSectionBreakType = 'nextPage' | 'continuous' | 'evenPage' | 'oddPage';
+
+export interface DocxSectionBreakEntry {
+  id: string;
+  breakType: DocxSectionBreakType;
+  sectPrXml: string;
+}
+
+export type PageOrientation = 'portrait' | 'landscape';
+export type PagePaperSize = 'A4' | 'Letter' | 'B5' | 'custom';
+export type PageNumberFormat =
+  | 'decimal'
+  | 'lowerRoman'
+  | 'upperRoman'
+  | 'lowerLetter'
+  | 'upperLetter'
+  | 'none';
+export type PageNumberPosition =
+  | 'footer-center'
+  | 'footer-right'
+  | 'footer-left'
+  | 'header-right'
+  | 'header-center'
+  | 'custom';
+export type TocTabLeader = 'dot' | 'hyphen' | 'underscore' | 'none';
+
+export interface HeaderFooterSlotConfig {
+  left: string;
+  center: string;
+  right: string;
+  showRule?: boolean;
+}
+
+export interface PageMarginsMm {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+  header: number;
+  footer: number;
+}
+
+export interface PageNumberConfig {
+  enabled: boolean;
+  format: PageNumberFormat;
+  restartNumbering: boolean;
+  startAt: number;
+  position: PageNumberPosition;
+  template?: string;
+}
+
+export interface DocumentSectionConfig {
+  id: string;
+  label?: string;
+  breakType: DocxSectionBreakType;
+  orientation: PageOrientation;
+  paperSize: PagePaperSize;
+  customWidthMm?: number;
+  customHeightMm?: number;
+  marginsMm: PageMarginsMm;
+  linkToPrevious: boolean;
+  differentFirstPage: boolean;
+  differentOddEven: boolean;
+  headerDefault: HeaderFooterSlotConfig;
+  footerDefault: HeaderFooterSlotConfig;
+  headerFirst?: HeaderFooterSlotConfig;
+  footerFirst?: HeaderFooterSlotConfig;
+  headerEven?: HeaderFooterSlotConfig;
+  footerEven?: HeaderFooterSlotConfig;
+  pageNumber: PageNumberConfig;
+  customized?: boolean;
+}
+
+export interface DocumentTocConfig {
+  id: string;
+  title: string;
+  minLevel: number;
+  maxLevel: number;
+  showPageNumbers: boolean;
+  hyperlinks: boolean;
+  tabLeader?: TocTabLeader;
+}
+
+export interface DocumentLayoutSidecar {
+  sections: DocumentSectionConfig[];
+  tocBlocks: DocumentTocConfig[];
+}
+
 export interface DocxBlockStyleEntry {
   originalBlockText: string;
   plainText: string;
-  kind: 'heading' | 'paragraph' | 'table' | 'math-block';
+  kind: 'heading' | 'paragraph' | 'table' | 'math-block' | 'page-break' | 'section-break' | 'toc';
   headingLevel?: number;
   pStyleId?: string;
   pPrXml?: string;
@@ -179,6 +457,8 @@ export interface DocxBlockStyleEntry {
   runs: DocxStyledRun[];
   rawXml: string;
   hasReviewMarkup?: boolean;
+  sectionId?: string;
+  sectionBreakType?: DocxSectionBreakType;
 }
 
 export interface DocxStyleSidecar {
@@ -295,8 +575,16 @@ export interface ArchiveDocument {
   /** Plain preview labels of cover blocks for CoverSplitModal */
   coverRule: CoverRule;
   citationsSidecar: CitationSidecarEntry[];
+  sectionBreaksSidecar?: DocxSectionBreakEntry[];
+  layoutSidecar?: DocumentLayoutSidecar;
   styleSidecar?: DocxStyleSidecar;
   mediaAssets: Record<string, MediaAsset>;
+  docCoreProperties?: DocxCoreProperties;
+  defaultExportTemplateId?: string;
+  /** Per-table preset overrides keyed by 'tbl-0', 'tbl-1', ... ('__source__' preserves original table) */
+  tablePresetOverrides?: Record<string, string>;
+  /** Per-paragraph long-quote confirmation overrides keyed by deterministic FNV-1a paragraph key */
+  longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
   /** Integrity & seal state */
   isSealed: boolean;
   sealedHash?: string;
@@ -568,6 +856,7 @@ export interface AppSettings {
   displayCornerMode?: DisplayCornerMode;
   sync?: SyncSettings;
   biometricEnabled?: boolean;
+  lastExportDir?: string;
 }
 
 export interface DocEditableState {

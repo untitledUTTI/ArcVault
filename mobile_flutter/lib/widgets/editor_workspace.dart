@@ -11,6 +11,7 @@ import '../core/academic_engines.dart';
 import '../core/arc_typography.dart';
 import '../core/command_history.dart';
 import '../core/device_layout.dart';
+import '../core/document_layout_engine.dart';
 import '../core/free_cursor.dart';
 import '../core/review_stickers.dart';
 import '../core/tutorial_flow.dart';
@@ -73,33 +74,32 @@ class AnnotationHighlightTextController extends TextEditingController {
     required bool withComposing,
   }) {
     final full = text;
-    if (full.isEmpty || _annotations.isEmpty) {
+    if (full.isEmpty) {
       return super.buildTextSpan(
           context: context, style: style, withComposing: withComposing);
     }
 
-    final openAnns = _getSortedOpenAnnotations();
-    if (openAnns.isEmpty) {
+    final openAnns =
+        _annotations.isEmpty ? const <AnnotationItem>[] : _getSortedOpenAnnotations();
+    final structAnchors = DocumentLayoutEngine.scanDocumentStructureAnchors(full);
+    if (openAnns.isEmpty && structAnchors.isEmpty) {
       return TextSpan(style: style, text: full);
     }
 
-    final spans = <InlineSpan>[];
-    var cursor = 0;
+    final highlights = <({int start, int end, TextStyle style})>[];
     for (final ann in openAnns) {
       final rawStart = ann.anchorStart - anchorOffset;
       final rawEnd = ann.anchorEnd - anchorOffset;
       if (rawEnd <= 0 || rawStart >= full.length) continue;
       final start = rawStart.clamp(0, full.length);
       final end = rawEnd.clamp(start, full.length);
-      if (start < cursor) continue;
-      if (start > cursor) {
-        spans.add(TextSpan(text: full.substring(cursor, start)));
-      }
+      if (end <= start) continue;
       final isSelected = ann.id == selectedAnnotationId;
       final baseColor =
           ann.type == AnnotationType.comment ? commentColor : revisionColor;
-      spans.add(TextSpan(
-        text: full.substring(start, end),
+      highlights.add((
+        start: start,
+        end: end,
         style: TextStyle(
           backgroundColor: baseColor.withValues(alpha: isSelected ? 0.34 : 0.17),
           decoration: TextDecoration.underline,
@@ -107,7 +107,46 @@ class AnnotationHighlightTextController extends TextEditingController {
           decorationThickness: isSelected ? 2.2 : 1.3,
         ),
       ));
-      cursor = end;
+    }
+
+    for (final a in structAnchors) {
+      final start = a.fromOffset.clamp(0, full.length);
+      final end = a.toOffset.clamp(start, full.length);
+      if (end <= start) continue;
+      final Color chipColor = a.kind == 'section-break'
+          ? const Color(0xFF7C3AED)
+          : a.kind == 'toc'
+              ? const Color(0xFF0D9488)
+              : commentColor;
+      highlights.add((
+        start: start,
+        end: end,
+        style: TextStyle(
+          backgroundColor: chipColor.withValues(alpha: 0.16),
+          color: chipColor,
+          fontWeight: FontWeight.w700,
+          fontFamily: 'monospace',
+        ),
+      ));
+    }
+
+    if (highlights.isEmpty) {
+      return TextSpan(style: style, text: full);
+    }
+    highlights.sort((a, b) => a.start.compareTo(b.start));
+
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final h in highlights) {
+      if (h.start < cursor) continue;
+      if (h.start > cursor) {
+        spans.add(TextSpan(text: full.substring(cursor, h.start)));
+      }
+      spans.add(TextSpan(
+        text: full.substring(h.start, h.end),
+        style: h.style,
+      ));
+      cursor = h.end;
     }
     if (cursor < full.length) {
       spans.add(TextSpan(text: full.substring(cursor)));
@@ -215,6 +254,7 @@ class EditorWorkspace extends StatefulWidget {
     required this.onOpenSkillsSettings,
     required this.onTogglePhrasebank,
     required this.onTapHighlightedAnnotation,
+    this.onOpenDocumentLayout,
   });
 
   final AppController controller;
@@ -232,6 +272,8 @@ class EditorWorkspace extends StatefulWidget {
   final VoidCallback onOpenSkillsSettings;
   final VoidCallback onTogglePhrasebank;
   final void Function(String annId) onTapHighlightedAnnotation;
+  final void Function({String? tab, String? sectionId, String? tocId})?
+      onOpenDocumentLayout;
 
   @override
   State<EditorWorkspace> createState() => _EditorWorkspaceState();
@@ -1093,6 +1135,27 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
                       color: t.revisionColor,
                     ),
                   ],
+                  const SizedBox(width: 8),
+                  Builder(builder: (context) {
+                    final sidecar = DocumentLayoutEngine.ensureDocumentLayoutSidecar(
+                      doc.layoutSidecar,
+                      doc.activeText,
+                      isZh: s.locale.isZh,
+                    );
+                    final secCount = sidecar.sections.length;
+                    final tocCount = sidecar.tocBlocks.length;
+                    final label = s.locale.isZh
+                        ? '布局 $secCount节${tocCount > 0 ? ' · $tocCount目录' : ''}'
+                        : 'Layout ${secCount}s${tocCount > 0 ? ' · $tocCount TOC' : ''}';
+                    return _BannerChip(
+                      icon: LucideIcons.layers,
+                      label: label,
+                      color: t.accent,
+                      onTap: widget.onOpenDocumentLayout == null
+                          ? null
+                          : () => widget.onOpenDocumentLayout!(tab: 'structure'),
+                    );
+                  }),
                 ],
               ),
             ),
@@ -2277,6 +2340,14 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
         itemCount: previewSegments.length,
         itemBuilder: (context, index) {
           final seg = previewSegments[index];
+          if (seg.structureAnchor != null) {
+            return _buildStructurePreviewWidget(
+              doc,
+              seg.structureAnchor!,
+              s.locale.isZh,
+              t,
+            );
+          }
           if (seg.isMath) {
             return Container(
               margin: const EdgeInsets.symmetric(vertical: 10),
@@ -2347,28 +2418,201 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
     );
   }
 
-  List<({bool isMath, String content, String? headingTitle})>
+  Widget _buildStructurePreviewWidget(
+    ArchiveDocument doc,
+    ParsedStructureAnchor anchor,
+    bool isZh,
+    ArcThemeTokens t,
+  ) {
+    if (anchor.kind == 'page-break') {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Row(
+          children: [
+            Expanded(child: Divider(color: t.borderSubtle, thickness: 1)),
+            Container(
+              margin: const EdgeInsets.symmetric(horizontal: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: t.bgSubtle,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: t.borderSubtle),
+              ),
+              child: Text(
+                isZh ? '分页符 · Page Break' : 'Page Break',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: t.textMuted,
+                ),
+              ),
+            ),
+            Expanded(child: Divider(color: t.borderSubtle, thickness: 1)),
+          ],
+        ),
+      );
+    }
+
+    if (anchor.kind == 'section-break') {
+      const violet = Color(0xFF7C3AED);
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => widget.onOpenDocumentLayout?.call(
+            tab: 'sections',
+            sectionId: anchor.id,
+          ),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: violet.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: violet.withValues(alpha: 0.35)),
+            ),
+            child: Row(
+              children: [
+                const Icon(LucideIcons.columns2, size: 15, color: violet),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    isZh
+                        ? '分节符 (${anchor.breakType ?? 'nextPage'})${anchor.id != null ? ' · ${anchor.id}' : ''}'
+                        : 'Section Break (${anchor.breakType ?? 'nextPage'})${anchor.id != null ? ' · ${anchor.id}' : ''}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: violet,
+                    ),
+                  ),
+                ),
+                Text(
+                  isZh ? '配置本节' : 'Configure',
+                  style: const TextStyle(fontSize: 11, color: violet),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    const teal = Color(0xFF0D9488);
+    final sidecar = DocumentLayoutEngine.ensureDocumentLayoutSidecar(
+      doc.layoutSidecar,
+      doc.activeText,
+      isZh: isZh,
+    );
+    final tocCfg = sidecar.tocBlocks.firstWhere(
+      (b) => b.id == (anchor.id ?? 'toc-1'),
+      orElse: () => DocumentLayoutEngine.createDefaultTocConfig(
+        id: anchor.id ?? 'toc-1',
+        isZh: isZh,
+      ),
+    );
+    final headings = DocumentLayoutEngine.extractDocumentHeadingsForToc(
+      doc.activeText,
+      doc.activeFormat,
+      minLevel: anchor.minLevel ?? tocCfg.minLevel,
+      maxLevel: anchor.maxLevel ?? tocCfg.maxLevel,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => widget.onOpenDocumentLayout?.call(
+          tab: 'toc',
+          tocId: tocCfg.id,
+        ),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: teal.withValues(alpha: 0.06),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: teal.withValues(alpha: 0.32)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(LucideIcons.list, size: 15, color: teal),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      tocCfg.title,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: t.textPrimary,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    isZh ? '目录配置' : 'TOC Settings',
+                    style: const TextStyle(fontSize: 11, color: teal),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              if (headings.isEmpty)
+                Text(
+                  isZh ? '（导出 Word 时自动生成动态目录域）' : '(Word TOC field generated on export)',
+                  style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                )
+              else
+                ...headings.take(12).map((h) {
+                  final indent = ((h.level - tocCfg.minLevel).clamp(0, 4)) * 12.0;
+                  return Padding(
+                    padding: EdgeInsets.fromLTRB(indent, 2, 0, 2),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            h.text,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: t.textPrimary),
+                          ),
+                        ),
+                        if (tocCfg.showPageNumbers)
+                          Text(
+                            ' ··· ${h.lineIndex + 1}',
+                            style: TextStyle(fontSize: 11, color: t.textMuted),
+                          ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<({bool isMath, String content, String? headingTitle, ParsedStructureAnchor? structureAnchor})>
       _extractPreviewSegments(String text) {
     final mathBlocks = _extractDisplayMathBlocks(text);
-    final out = <({bool isMath, String content, String? headingTitle})>[];
+    final out = <({bool isMath, String content, String? headingTitle, ParsedStructureAnchor? structureAnchor})>[];
     for (final block in mathBlocks) {
       if (block.isMath) {
-        out.add((isMath: true, content: block.content, headingTitle: null));
+        out.add((isMath: true, content: block.content, headingTitle: null, structureAnchor: null));
       } else {
         out.addAll(_splitMarkdownChunkByHeadings(block.content));
       }
     }
     if (out.isEmpty) {
-      out.add((isMath: false, content: text, headingTitle: null));
+      out.add((isMath: false, content: text, headingTitle: null, structureAnchor: null));
     }
     return out;
   }
 
-  List<({bool isMath, String content, String? headingTitle})>
+  List<({bool isMath, String content, String? headingTitle, ParsedStructureAnchor? structureAnchor})>
       _splitMarkdownChunkByHeadings(String chunk) {
     if (chunk.isEmpty) return const [];
     final lines = chunk.split(RegExp(r'\r?\n'));
-    final out = <({bool isMath, String content, String? headingTitle})>[];
+    final out = <({bool isMath, String content, String? headingTitle, ParsedStructureAnchor? structureAnchor})>[];
     final buffer = <String>[];
     String? activeHeading;
     var inCodeFence = false;
@@ -2377,7 +2621,12 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
       if (buffer.isEmpty) return;
       final joined = buffer.join('\n');
       if (joined.trim().isNotEmpty || activeHeading != null) {
-        out.add((isMath: false, content: joined, headingTitle: activeHeading));
+        out.add((
+          isMath: false,
+          content: joined,
+          headingTitle: activeHeading,
+          structureAnchor: null,
+        ));
       }
       buffer.clear();
     }
@@ -2390,6 +2639,18 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
         continue;
       }
       if (!inCodeFence && trimmed.isNotEmpty) {
+        final anchor = DocumentLayoutEngine.parseStructureAnchorLine(trimmed);
+        if (anchor != null) {
+          flush();
+          activeHeading = null;
+          out.add((
+            isMath: false,
+            content: trimmed,
+            headingTitle: null,
+            structureAnchor: anchor,
+          ));
+          continue;
+        }
         final headings = TouchScrollScrubber.extractHeadings(trimmed);
         if (headings.isNotEmpty) {
           flush();
@@ -2422,15 +2683,20 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
 }
 
 class _BannerChip extends StatelessWidget {
-  const _BannerChip(
-      {required this.icon, required this.label, required this.color});
+  const _BannerChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+    this.onTap,
+  });
   final IconData icon;
   final String label;
   final Color color;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final box = Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
@@ -2449,6 +2715,12 @@ class _BannerChip extends StatelessWidget {
           ),
         ],
       ),
+    );
+    if (onTap == null) return box;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: box,
     );
   }
 }

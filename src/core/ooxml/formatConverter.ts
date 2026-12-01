@@ -8,6 +8,13 @@ export function markdownToLatex(md: string): string {
   const out: string[] = [];
   let inTable = false;
   let tableRows: string[][] = [];
+  let inQuote = false;
+  let quoteLines: string[] = [];
+
+  const convertInline = (raw: string): string =>
+    raw
+      .replace(/\*\*(.+?)\*\*/g, '\\textbf{$1}')
+      .replace(/\*(.+?)\*/g, '\\textit{$1}');
 
   const flushTable = () => {
     if (!inTable || tableRows.length === 0) return;
@@ -27,8 +34,51 @@ export function markdownToLatex(md: string): string {
     tableRows = [];
   };
 
+  const flushQuote = () => {
+    if (!inQuote || quoteLines.length === 0) return;
+    out.push('\\begin{quote}');
+    for (const ql of quoteLines) {
+      out.push(convertInline(ql));
+    }
+    out.push('\\end{quote}');
+    inQuote = false;
+    quoteLines = [];
+  };
+
   for (const line of lines) {
     const trimmed = line.trim();
+
+    if (/^<!--\s*arc:page-break\s*-->$/i.test(trimmed)) {
+      if (inTable) flushTable();
+      if (inQuote) flushQuote();
+      out.push('\\newpage');
+      continue;
+    }
+    const secBreakMatch = trimmed.match(/^<!--\s*arc:section-break(?:\s+([^>]*?))?\s*-->$/i);
+    if (secBreakMatch) {
+      if (inTable) flushTable();
+      if (inQuote) flushQuote();
+      const attrs = secBreakMatch[1]?.trim();
+      out.push(attrs ? `% arc:section-break ${attrs}` : '% arc:section-break');
+      continue;
+    }
+    const tocMatch = trimmed.match(/^<!--\s*arc:toc(?:\s+([^>]*?))?\s*-->$/i);
+    if (tocMatch) {
+      if (inTable) flushTable();
+      if (inQuote) flushQuote();
+      const attrs = tocMatch[1]?.trim();
+      out.push(attrs ? `% arc:toc ${attrs}` : '% arc:toc');
+      continue;
+    }
+
+    if (/^\s*>/.test(line)) {
+      if (inTable) flushTable();
+      inQuote = true;
+      quoteLines.push(line.replace(/^\s*>\s?/, ''));
+      continue;
+    } else if (inQuote) {
+      flushQuote();
+    }
 
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const cells = trimmed
@@ -75,12 +125,10 @@ export function markdownToLatex(md: string): string {
       continue;
     }
 
-    const converted = line
-      .replace(/\*\*(.+?)\*\*/g, '\\textbf{$1}')
-      .replace(/\*(.+?)\*/g, '\\textit{$1}');
-    out.push(converted);
+    out.push(convertInline(line));
   }
 
+  if (inQuote) flushQuote();
   if (inTable) flushTable();
   return out.join('\n');
 }
@@ -88,8 +136,62 @@ export function markdownToLatex(md: string): string {
 export function latexToMarkdown(tex: string): string {
   const lines = tex.split('\n');
   const out: string[] = [];
+  let inQuote = false;
+
+  const convertInline = (raw: string): string =>
+    raw
+      .replace(/\\textbf\{(.+?)\}/g, '**$1**')
+      .replace(/\\textit\{(.+?)\}/g, '*$1*')
+      .replace(/\s*\\\\$/, '');
 
   for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^\\(?:newpage|clearpage)\b/.test(trimmed) || /^%\s*arc:page-break\b/i.test(trimmed)) {
+      out.push('<!-- arc:page-break -->');
+      continue;
+    }
+    const secBreakMatch = trimmed.match(/^%\s*arc:section-break(?:\s+(.*))?$/i);
+    if (secBreakMatch) {
+      const attrs = secBreakMatch[1]?.trim();
+      out.push(attrs ? `<!-- arc:section-break ${attrs} -->` : '<!-- arc:section-break -->');
+      continue;
+    }
+    const tocCommentMatch = trimmed.match(/^%\s*arc:toc(?:\s+(.*))?$/i);
+    if (tocCommentMatch) {
+      const attrs = tocCommentMatch[1]?.trim();
+      out.push(attrs ? `<!-- arc:toc ${attrs} -->` : '<!-- arc:toc -->');
+      continue;
+    }
+    if (/^\\tableofcontents\b/.test(trimmed)) {
+      out.push('<!-- arc:toc id="toc-1" -->');
+      continue;
+    }
+
+    const inlineQuote = trimmed.match(/^\\begin\{quote\}([\s\S]*)\\end\{quote\}$/);
+    if (inlineQuote) {
+      const inner = inlineQuote[1].trim();
+      if (inner) {
+        for (const ql of inner.split('\n')) {
+          out.push(`> ${convertInline(ql.trim())}`);
+        }
+      }
+      continue;
+    }
+    if (/^\\begin\{quote\}\s*$/.test(trimmed)) {
+      inQuote = true;
+      continue;
+    }
+    if (/^\\end\{quote\}\s*$/.test(trimmed)) {
+      inQuote = false;
+      continue;
+    }
+    if (inQuote) {
+      if (trimmed) {
+        out.push(`> ${convertInline(trimmed)}`);
+      }
+      continue;
+    }
+
     const s1 = line.match(/^\\section\{(.+)\}$/);
     if (s1) {
       out.push(`# ${s1[1]}`);
@@ -118,11 +220,7 @@ export function latexToMarkdown(tex: string): string {
       out.push(`[^fn${fnComment[1]}]: ${fnComment[2]}`);
       continue;
     }
-    const converted = line
-      .replace(/\\textbf\{(.+?)\}/g, '**$1**')
-      .replace(/\\textit\{(.+?)\}/g, '*$1*')
-      .replace(/\s*\\\\$/, '');
-    out.push(converted);
+    out.push(convertInline(line));
   }
 
   return out.join('\n');

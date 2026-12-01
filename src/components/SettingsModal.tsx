@@ -28,6 +28,8 @@ import {
   ChevronDown,
   GraduationCap,
   LayoutTemplate,
+  FileSpreadsheet,
+  Quote,
   AlertTriangle,
   Smartphone,
   Tablet,
@@ -147,6 +149,13 @@ interface SettingsModalProps {
   onPickVaultDirectory?: () => Promise<string | null>;
   onSetCustomVaultDir?: (path: string) => Promise<void>;
   onRunManualBackup?: () => void;
+  exportTemplateCount?: number;
+  tablePresetCount?: number;
+  onOpenTemplateManager?: () => void;
+  onOpenTablePresetManager?: () => void;
+  onOpenLongQuoteConfig?: () => void;
+  onExportFullBackup?: () => void;
+  onRestoreFullBackup?: (rawJson: string) => Promise<void>;
   initialTab?: SettingsTab;
   deviceEnv?: DeviceEnvironment;
   onOpenSync?: () => void;
@@ -288,6 +297,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onPickVaultDirectory,
   onSetCustomVaultDir,
   onRunManualBackup,
+  exportTemplateCount = 0,
+  tablePresetCount = 0,
+  onOpenTemplateManager,
+  onOpenTablePresetManager,
+  onOpenLongQuoteConfig,
+  onExportFullBackup,
+  onRestoreFullBackup,
   initialTab = 'appearance',
   deviceEnv,
   onOpenSync,
@@ -313,6 +329,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setActiveTab(initialTab);
   }, [initialTab]);
   const [hapticTestMsg, setHapticTestMsg] = useState<string | null>(null);
+  const fullBackupInputRef = useRef<HTMLInputElement>(null);
   const [gyroStatusMsg, setGyroStatusMsg] = useState<string | null>(null);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -2326,6 +2343,102 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                         )}
                       </div>
+                    </div>
+                  </div>
+
+                  <div className="arc-settings-card">
+                    <div className="arc-settings-card-title">
+                      <span>{isZh ? '导出模板库 & CAS 全量自包含备份恢复' : 'Export Templates & Self-Contained Backup/Restore'}</span>
+                      <span className="arc-badge">{isZh ? `${exportTemplateCount} 个自定义模板` : `${exportTemplateCount} Templates`}</span>
+                    </div>
+                    <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                      {isZh
+                        ? '全量备份文件包含文档快照、自定义 Word/LaTeX 导出模板配置及经 CAS SHA-256 去重的 .docx/.zip 模板基底，换机导入即可零损耗恢复。'
+                        : 'Full backup bundles documents, snapshots, custom Word/LaTeX templates, and CAS-deduplicated .docx/.zip template bases for lossless cross-machine restore.'}
+                    </p>
+                    <input
+                      ref={fullBackupInputRef}
+                      type="file"
+                      accept=".json"
+                      style={{ display: 'none' }}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file || !onRestoreFullBackup) return;
+                        const text = await file.text();
+                        await onRestoreFullBackup(text);
+                      }}
+                    />
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {onOpenTemplateManager && (
+                        <button
+                          type="button"
+                          className="arc-btn"
+                          onClick={() => {
+                            onHaptic?.('light');
+                            onOpenTemplateManager();
+                          }}
+                        >
+                          <LayoutTemplate size={14} />
+                          <span>{isZh ? '管理 Word / LaTeX 模板库' : 'Manage Export Templates'}</span>
+                        </button>
+                      )}
+                      {onOpenTablePresetManager && (
+                        <button
+                          type="button"
+                          className="arc-btn"
+                          onClick={() => {
+                            onHaptic?.('light');
+                            onOpenTablePresetManager();
+                          }}
+                        >
+                          <FileSpreadsheet size={14} />
+                          <span>
+                            {isZh
+                              ? `管理表格预设库 (${tablePresetCount})`
+                              : `Table Presets (${tablePresetCount})`}
+                          </span>
+                        </button>
+                      )}
+                      {onOpenLongQuoteConfig && (
+                        <button
+                          type="button"
+                          className="arc-btn"
+                          onClick={() => {
+                            onHaptic?.('light');
+                            onOpenLongQuoteConfig();
+                          }}
+                        >
+                          <Quote size={14} />
+                          <span>{isZh ? '长引用规则与样式' : 'Long Quote Rules'}</span>
+                        </button>
+                      )}
+                      {onExportFullBackup && (
+                        <button
+                          type="button"
+                          className="arc-btn arc-btn-primary"
+                          onClick={() => {
+                            onHaptic?.('success');
+                            onExportFullBackup();
+                          }}
+                        >
+                          <Download size={14} />
+                          <span>{isZh ? '导出全量自包含备份 (.json)' : 'Export Self-Contained Backup'}</span>
+                        </button>
+                      )}
+                      {onRestoreFullBackup && (
+                        <button
+                          type="button"
+                          className="arc-btn"
+                          onClick={() => {
+                            onHaptic?.('light');
+                            fullBackupInputRef.current?.click();
+                          }}
+                        >
+                          <Upload size={14} />
+                          <span>{isZh ? '从备份文件恢复工作区' : 'Restore from Backup (.json)'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </>

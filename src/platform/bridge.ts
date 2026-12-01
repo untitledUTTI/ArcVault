@@ -326,6 +326,113 @@ export async function nativeLanSyncStatus(): Promise<{
   return invoke('lan_sync_status');
 }
 
+interface BrowserFileWritable {
+  write: (data: Uint8Array | Blob | string) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+interface BrowserDirectoryHandle {
+  name: string;
+  getFileHandle: (
+    name: string,
+    opts?: { create?: boolean },
+  ) => Promise<{ createWritable: () => Promise<BrowserFileWritable> }>;
+}
+
+const webExportDirHandles = new Map<string, BrowserDirectoryHandle>();
+
+export async function nativePickExportDirectory(initialDir?: string): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string | null>('pick_export_directory', {
+        initialDir: initialDir?.trim() || null,
+      });
+    } catch {
+      return null;
+    }
+  }
+  const picker = (
+    window as unknown as {
+      showDirectoryPicker?: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<BrowserDirectoryHandle>;
+    }
+  ).showDirectoryPicker;
+  if (typeof picker === 'function') {
+    try {
+      const handle = await picker({ mode: 'readwrite' });
+      if (handle?.name) {
+        const label = `浏览器授权目录：${handle.name}`;
+        webExportDirHandles.set(label, handle);
+        webExportDirHandles.set(handle.name, handle);
+        return label;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function nativeSaveExportedFile(params: {
+  dir?: string;
+  filename: string;
+  data: Uint8Array | string;
+  mime: string;
+}): Promise<{
+  ok: boolean;
+  savedPath?: string;
+  method: 'tauri-fs' | 'web-fs' | 'browser-download';
+  error?: string;
+}> {
+  const safeName = params.filename.replace(/[\\/:*?"<>|]/g, '_').trim() || 'export';
+  const rawBytes =
+    typeof params.data === 'string'
+      ? new TextEncoder().encode(params.data)
+      : params.data;
+  const trimmedDir = params.dir?.trim();
+
+  if (isTauriRuntime() && trimmedDir) {
+    try {
+      const savedPath = await invoke<string>('write_exported_file_in_dir', {
+        dir: trimmedDir,
+        filename: safeName,
+        bytes: Array.from(rawBytes),
+      });
+      return { ok: true, savedPath, method: 'tauri-fs' };
+    } catch (err) {
+      return {
+        ok: false,
+        method: 'tauri-fs',
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  if (!isTauriRuntime() && trimmedDir) {
+    const handle = webExportDirHandles.get(trimmedDir);
+    if (handle) {
+      try {
+        const fileHandle = await handle.getFileHandle(safeName, { create: true });
+        const writable = await fileHandle.createWritable();
+        const copy = new Uint8Array(rawBytes.byteLength);
+        copy.set(rawBytes);
+        await writable.write(copy);
+        await writable.close();
+        return { ok: true, savedPath: `${handle.name}/${safeName}`, method: 'web-fs' };
+      } catch (err) {
+        return {
+          ok: false,
+          method: 'web-fs',
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+  }
+
+  triggerBrowserDownload(safeName, params.data, params.mime);
+  return { ok: true, savedPath: safeName, method: 'browser-download' };
+}
+
 export function triggerBrowserDownload(
   filename: string,
   data: Uint8Array | string,
@@ -346,6 +453,48 @@ export function triggerBrowserDownload(
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export interface NativeDocConvertResult {
+  ok: boolean;
+  converter?: string;
+  docxBytes?: Uint8Array;
+  message: string;
+}
+
+export async function nativeConvertDocToDocx(
+  bytes: Uint8Array,
+  filename: string,
+): Promise<NativeDocConvertResult> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      message:
+        'Web 浏览器环境无法调用本机 Word/WPS/LibreOffice，建议先将 .doc 另存为 .docx 再导入（当前将使用内置兼容解析）。',
+    };
+  }
+  try {
+    const res = await invoke<{
+      ok: boolean;
+      converter?: string | null;
+      docxBytes?: number[] | null;
+      message: string;
+    }>('convert_doc_to_docx', {
+      bytes: Array.from(bytes),
+      filename,
+    });
+    return {
+      ok: Boolean(res.ok && res.docxBytes && res.docxBytes.length > 0),
+      converter: res.converter ?? undefined,
+      docxBytes: res.docxBytes ? new Uint8Array(res.docxBytes) : undefined,
+      message: res.message,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export async function nativeWindowMinimize(): Promise<void> {

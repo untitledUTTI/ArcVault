@@ -35,6 +35,7 @@ export const CoverSplitModal: React.FC<CoverSplitModalProps> = ({
         idx > 0 &&
         idx < 150 &&
         (b.kind === 'page-break' ||
+          b.kind === 'section-break' ||
           b.hasExplicitBreakAfter ||
           b.kind === 'heading' ||
           /^(摘要|Abstract|摘\s*要|目\s*录|引言|绪论|第[一二三四五六七八九十1-9]+章)/i.test(
@@ -75,13 +76,20 @@ export const CoverSplitModal: React.FC<CoverSplitModalProps> = ({
                 {isZh ? '快速定位分界点：' : 'Quick jump:'}
               </span>
               {boundaryCandidates.map(({ b, idx }) => {
-                const targetCutoff = b.kind === 'page-break' || b.hasExplicitBreakAfter ? idx + 1 : idx;
+                const targetCutoff =
+                  b.kind === 'page-break' || b.kind === 'section-break' || b.hasExplicitBreakAfter
+                    ? idx + 1
+                    : idx;
                 const label =
-                  b.kind === 'page-break'
+                  b.kind === 'section-break'
                     ? isZh
-                      ? `#${idx + 1} 分页符后`
-                      : `#${idx + 1} After Break`
-                    : `#${idx + 1} ${b.previewText.slice(0, 12)}`;
+                      ? `#${idx + 1} 分节符后`
+                      : `#${idx + 1} After Section`
+                    : b.kind === 'page-break'
+                      ? isZh
+                        ? `#${idx + 1} 分页符后`
+                        : `#${idx + 1} After Break`
+                      : `#${idx + 1} ${b.previewText.slice(0, 12)}`;
                 return (
                   <button
                     key={`jump-${idx}`}

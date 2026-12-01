@@ -18,6 +18,9 @@ import '../../theme/arc_theme.dart';
 import '../../theme/monet_engine.dart';
 import '../arc_vault_logo.dart';
 import '../touch_scroll_scrubber.dart';
+import 'template_manager_modal.dart';
+import 'table_preset_manager_modal.dart';
+import 'long_quote_config_modal.dart';
 
 enum SettingsTab { appearance, typography, archive, device, ai, about }
 
@@ -908,6 +911,100 @@ class _SettingsModalState extends State<SettingsModal> {
           ],
         ),
       ),
+      ),
+      const SizedBox(height: 12),
+      ScrubberSectionAnchor(
+        title: isZh ? '导出模板库 & CAS 全量自包含备份恢复' : 'Export Templates & Full Backup/Restore',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      isZh ? '导出模板库 & CAS 全量备份恢复' : 'Export Templates & Self-Contained Backup',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: t.accentSoft,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      isZh ? '${c.exportTemplates.length} 个自定义模板' : '${c.exportTemplates.length} Templates',
+                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.accent),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                isZh
+                    ? '全量备份包含所有文档快照、Word/LaTeX 导出模板与经 CAS 去重的 .docx/.zip 模板基底，换机导入即可零损耗恢复。'
+                    : 'Bundles documents, snapshots, custom Word/LaTeX templates, and CAS-deduplicated .docx/.zip bases.',
+                style: TextStyle(fontSize: 12, color: t.textSecondary),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Colors.transparent,
+                        builder: (_) => TemplateManagerModal(controller: c),
+                      );
+                    },
+                    icon: const Icon(LucideIcons.layers, size: 14),
+                    label: Text(isZh ? '管理 Word / LaTeX 模板库' : 'Manage Templates'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Colors.transparent,
+                        builder: (_) => TablePresetManagerModal(controller: c),
+                      );
+                    },
+                    icon: const Icon(LucideIcons.table, size: 14),
+                    label: Text(isZh ? '表格预设 (${c.tableStylePresets.length})' : 'Table Presets'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      showModalBottomSheet<void>(
+                        context: context,
+                        isScrollControlled: true,
+                        backgroundColor: Colors.transparent,
+                        builder: (_) => LongQuoteConfigModal(controller: c),
+                      );
+                    },
+                    icon: const Icon(LucideIcons.quote, size: 14),
+                    label: Text(isZh ? '长引用规则' : 'Long Quotes'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: c.exportFullWorkspaceBackup,
+                    icon: const Icon(LucideIcons.download, size: 14),
+                    label: Text(isZh ? '导出全量自包含备份 (.json)' : 'Export Full Backup'),
+                    style: FilledButton.styleFrom(backgroundColor: t.accent, foregroundColor: t.accentText),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: c.restoreWorkspaceFromBackupFile,
+                    icon: const Icon(LucideIcons.upload, size: 14),
+                    label: Text(isZh ? '从备份文件恢复' : 'Restore Backup'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     ];
   }

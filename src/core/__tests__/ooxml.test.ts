@@ -7,6 +7,94 @@ import { exportToDocx } from '../ooxml/docxExporter';
 import { markdownToLatex, latexToMarkdown } from '../ooxml/formatConverter';
 
 describe('OOXML Bidirectional Engine (Cover Strip, Comments/Revisions, Equations, Zotero, Export)', () => {
+  const toBase64 = (bytes: Uint8Array) => {
+    let b = '';
+    for (let i = 0; i < bytes.length; i++) b += String.fromCharCode(bytes[i]);
+    return btoa(b);
+  };
+
+  const assertDocxCompliant = async (bytes: Uint8Array, opts?: { checkRedlineIds?: boolean }) => {
+    const zip = await JSZip.loadAsync(bytes);
+    const xmlErrors: string[] = [];
+    const parser = new DOMParser({
+      onError: (level, msg) => {
+        xmlErrors.push(`${level}: ${msg}`);
+      },
+    });
+
+    const ctXml = await zip.file('[Content_Types].xml')!.async('string');
+    expect(ctXml).toContain('xmlns="http://schemas.openxmlformats.org/package/2006/content-types"');
+    expect(ctXml).not.toContain('package/2006/contenttypes"');
+
+    for (const [name, entry] of Object.entries(zip.files)) {
+      if (entry.dir) continue;
+      if (name.endsWith('.xml') || name.endsWith('.rels')) {
+        const content = await entry.async('string');
+        const dom = parser.parseFromString(content, 'application/xml');
+        expect(dom.documentElement).toBeTruthy();
+      }
+    }
+    expect(xmlErrors).toEqual([]);
+
+    const docXml = await zip.file('word/document.xml')!.async('string');
+    const docDom = parser.parseFromString(docXml, 'application/xml');
+
+    // Every <w:tbl> must have <w:tblPr> followed by <w:tblGrid> (with <w:gridCol>) before any <w:tr>
+    const tbls = docDom.getElementsByTagName('w:tbl');
+    for (let i = 0; i < tbls.length; i++) {
+      const children = Array.from(tbls[i].childNodes).filter((n) => n.nodeType === 1);
+      const names = children.map((n) => n.nodeName);
+      const tblPrIdx = names.indexOf('w:tblPr');
+      const tblGridIdx = names.indexOf('w:tblGrid');
+      const firstTrIdx = names.indexOf('w:tr');
+      expect(tblPrIdx).toBeGreaterThanOrEqual(0);
+      expect(tblGridIdx).toBeGreaterThan(tblPrIdx);
+      expect(firstTrIdx).toBeGreaterThan(tblGridIdx);
+      const gridCols = Array.from(children[tblGridIdx].childNodes).filter(
+        (n) => n.nodeType === 1 && n.nodeName === 'w:gridCol',
+      );
+      expect(gridCols.length).toBeGreaterThan(0);
+    }
+
+    // Every <w:tcBorders> / <w:tblBorders> must order top < left < bottom < right
+    for (const tag of ['w:tcBorders', 'w:tblBorders']) {
+      const borders = docDom.getElementsByTagName(tag);
+      for (let i = 0; i < borders.length; i++) {
+        const names = Array.from(borders[i].childNodes)
+          .filter((n) => n.nodeType === 1)
+          .map((n) => n.nodeName);
+        const order = ['w:top', 'w:left', 'w:bottom', 'w:right'];
+        let lastPos = -1;
+        for (const side of order) {
+          const pos = names.indexOf(side);
+          if (pos !== -1) {
+            expect(pos).toBeGreaterThan(lastPos);
+            lastPos = pos;
+          }
+        }
+      }
+    }
+
+    if (opts?.checkRedlineIds) {
+      const seenIds = new Set<string>();
+      const revEls = [
+        ...Array.from(docDom.getElementsByTagName('w:ins')),
+        ...Array.from(docDom.getElementsByTagName('w:del')),
+      ];
+      expect(revEls.length).toBeGreaterThan(1);
+      for (const el of revEls) {
+        const id = el.getAttribute('w:id') || '';
+        const date = el.getAttribute('w:date') || '';
+        expect(id).not.toBe('');
+        expect(seenIds.has(id)).toBe(false);
+        seenIds.add(id);
+        expect(date).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+      }
+    }
+
+    return { zip, docXml };
+  };
+
   it('strips cover page, extracts OMML equations, Zotero fields, and preserves original text for comments & revisions', async () => {
     const sampleBytes = await buildSamplePaperDocx();
     const bundle = await parseDocxBytes(sampleBytes);
@@ -254,93 +342,6 @@ describe('OOXML Bidirectional Engine (Cover Strip, Comments/Revisions, Equations
   });
 
   it('produces ECMA-376 Word-compliant OOXML across sample, clean, redline, minimal, and legacy-corrupted docs', async () => {
-    const toBase64 = (bytes: Uint8Array) => {
-      let b = '';
-      for (let i = 0; i < bytes.length; i++) b += String.fromCharCode(bytes[i]);
-      return btoa(b);
-    };
-    const assertDocxCompliant = async (bytes: Uint8Array, opts?: { checkRedlineIds?: boolean }) => {
-      const zip = await JSZip.loadAsync(bytes);
-      const xmlErrors: string[] = [];
-      const parser = new DOMParser({
-        onError: (level, msg) => {
-          xmlErrors.push(`${level}: ${msg}`);
-        },
-      });
-
-      const ctXml = await zip.file('[Content_Types].xml')!.async('string');
-      expect(ctXml).toContain('xmlns="http://schemas.openxmlformats.org/package/2006/content-types"');
-      expect(ctXml).not.toContain('package/2006/contenttypes"');
-
-      for (const [name, entry] of Object.entries(zip.files)) {
-        if (entry.dir) continue;
-        if (name.endsWith('.xml') || name.endsWith('.rels')) {
-          const content = await entry.async('string');
-          const dom = parser.parseFromString(content, 'application/xml');
-          expect(dom.documentElement).toBeTruthy();
-        }
-      }
-      expect(xmlErrors).toEqual([]);
-
-      const docXml = await zip.file('word/document.xml')!.async('string');
-      const docDom = parser.parseFromString(docXml, 'application/xml');
-
-      // Every <w:tbl> must have <w:tblPr> followed by <w:tblGrid> (with <w:gridCol>) before any <w:tr>
-      const tbls = docDom.getElementsByTagName('w:tbl');
-      for (let i = 0; i < tbls.length; i++) {
-        const children = Array.from(tbls[i].childNodes).filter((n) => n.nodeType === 1);
-        const names = children.map((n) => n.nodeName);
-        const tblPrIdx = names.indexOf('w:tblPr');
-        const tblGridIdx = names.indexOf('w:tblGrid');
-        const firstTrIdx = names.indexOf('w:tr');
-        expect(tblPrIdx).toBeGreaterThanOrEqual(0);
-        expect(tblGridIdx).toBeGreaterThan(tblPrIdx);
-        expect(firstTrIdx).toBeGreaterThan(tblGridIdx);
-        const gridCols = Array.from(children[tblGridIdx].childNodes).filter(
-          (n) => n.nodeType === 1 && n.nodeName === 'w:gridCol',
-        );
-        expect(gridCols.length).toBeGreaterThan(0);
-      }
-
-      // Every <w:tcBorders> / <w:tblBorders> must order top < left < bottom < right
-      for (const tag of ['w:tcBorders', 'w:tblBorders']) {
-        const borders = docDom.getElementsByTagName(tag);
-        for (let i = 0; i < borders.length; i++) {
-          const names = Array.from(borders[i].childNodes)
-            .filter((n) => n.nodeType === 1)
-            .map((n) => n.nodeName);
-          const order = ['w:top', 'w:left', 'w:bottom', 'w:right'];
-          let lastPos = -1;
-          for (const side of order) {
-            const pos = names.indexOf(side);
-            if (pos !== -1) {
-              expect(pos).toBeGreaterThan(lastPos);
-              lastPos = pos;
-            }
-          }
-        }
-      }
-
-      if (opts?.checkRedlineIds) {
-        const seenIds = new Set<string>();
-        const revEls = [
-          ...Array.from(docDom.getElementsByTagName('w:ins')),
-          ...Array.from(docDom.getElementsByTagName('w:del')),
-        ];
-        expect(revEls.length).toBeGreaterThan(1);
-        for (const el of revEls) {
-          const id = el.getAttribute('w:id') || '';
-          const date = el.getAttribute('w:date') || '';
-          expect(id).not.toBe('');
-          expect(seenIds.has(id)).toBe(false);
-          seenIds.add(id);
-          expect(date).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
-        }
-      }
-
-      return { zip, docXml };
-    };
-
     // 1. Sample docx itself must be compliant
     const sampleBytes = await buildSamplePaperDocx();
     await assertDocxCompliant(sampleBytes);
@@ -455,5 +456,174 @@ describe('OOXML Bidirectional Engine (Cover Strip, Comments/Revisions, Equations
     expect(styledRun).not.toBeNull();
     expect(styledRun![1].indexOf('<w:b')).toBeLessThan(styledRun![1].indexOf('<w:color'));
     expect(styledRun![1].indexOf('<w:color')).toBeLessThan(styledRun![1].indexOf('<w:sz'));
+  });
+
+  it('preserves complex verbatim Word cover (DrawingML, VML, Title, cover table, cover sectPr) without cutoff or XML mangling', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`,
+    );
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+    );
+    zip.file(
+      'word/_rels/document.xml.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>
+</Relationships>`,
+    );
+    zip.file('word/media/logo.png', new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
+    zip.file(
+      'word/styles.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+</w:styles>`,
+    );
+
+    const logoPara = `<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdLogo"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    const titlePara = `<w:p><w:pPr><w:pStyle w:val="Title"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:eastAsia="黑体"/><w:sz w:val="44"/></w:rPr><w:t>某大学硕士学位论文</w:t></w:r></w:p>`;
+    const coverInfoTbl = `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>姓 名：</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>张同学</w:t></w:r></w:p></w:tc></w:tr></w:tbl>`;
+    const vmlTextboxPara = `<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/><w:titlePg/></w:sectPr></w:pPr><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor/></w:drawing></mc:Choice><mc:Fallback><w:pict><v:shape id="CoverBox"><v:textbox><w:txbxContent><w:p><w:r><w:t>2026年12月</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>`;
+
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="wps">
+  <w:body>
+    ${logoPara}
+    ${titlePara}
+    ${coverInfoTbl}
+    ${vmlTextboxPara}
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>摘要</w:t></w:r></w:p>
+    <w:p><w:r><w:t>这里是正文第一段。</w:t></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
+  </w:body>
+</w:document>`,
+    );
+
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const bundle = await parseDocxBytes(bytes);
+    // Title heading & cover table must stay inside cover (4 blocks before Heading1 摘要)
+    expect(bundle.detectedCoverEndIndex).toBe(4);
+
+    const extracted = extractBodyWithCoverIndex(bundle, bundle.detectedCoverEndIndex, 'markdown');
+    expect(extracted.coverXmlNodes).toEqual([logoPara, titlePara, coverInfoTbl, vmlTextboxPara]);
+    expect(extracted.text).not.toContain('某大学硕士学位论文');
+    expect(extracted.text).toContain('# 摘要');
+
+    const exportedBytes = await exportToDocx({
+      baseDocxBase64: toBase64(bytes),
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: extracted.text.replace('这里是正文第一段。', '这里是修改后的正文第一段。'),
+      format: 'markdown',
+      citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      styleSidecar: extracted.styleSidecar,
+      mode: 'clean',
+    });
+
+    const { zip: outZip, docXml } = await assertDocxCompliant(exportedBytes);
+    expect(outZip.file('word/media/logo.png')).not.toBeNull();
+    expect(docXml).toContain('xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"');
+    expect(docXml).toContain('xmlns:v="urn:schemas-microsoft-com:vml"');
+    expect(docXml).toContain('mc:Ignorable="wps"');
+    expect(docXml).toContain(logoPara);
+    expect(docXml).toContain(titlePara);
+    expect(docXml).toContain(coverInfoTbl);
+    expect(docXml).toContain(vmlTextboxPara);
+    expect(docXml).toContain('这里是修改后的正文第一段。');
+    expect(docXml).not.toContain('这里是正文第一段。');
+  });
+
+  it('losslessly imports, syncs Markdown<->LaTeX, and exports page breaks & section breaks (including manual directives)', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`,
+    );
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+    );
+    const landscapeSectPr = `<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgNumType w:fmt="upperRoman" w:start="1"/></w:sectPr>`;
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>第一章正文</w:t></w:r></w:p>
+    <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>分页前属性段落</w:t></w:r></w:p>
+    <w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr></w:p>
+    <w:p><w:pPr>${landscapeSectPr}</w:pPr><w:r><w:t>横向分节前段落</w:t></w:r></w:p>
+    <w:p><w:r><w:t>末节正文</w:t></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
+  </w:body>
+</w:document>`,
+    );
+
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const bundle = await parseDocxBytes(bytes);
+    const extracted = extractBodyWithCoverIndex(bundle, 0, 'markdown');
+
+    expect(extracted.text).toContain('<!-- arc:page-break -->');
+    expect(extracted.text).toContain('<!-- arc:section-break id="sec-1" type="continuous" -->');
+    expect(extracted.text).toContain('<!-- arc:section-break id="sec-2" type="nextPage" -->');
+    expect(extracted.sectionBreaksSidecar).toHaveLength(2);
+    expect(extracted.sectionBreaksSidecar[1].sectPrXml).toBe(landscapeSectPr);
+
+    // Markdown <-> LaTeX round-trip preserves breaks
+    const asLatex = markdownToLatex(extracted.text);
+    expect(asLatex).toContain('\\newpage');
+    expect(asLatex).toContain('% arc:section-break id="sec-1" type="continuous"');
+    const backToMd = latexToMarkdown(asLatex);
+    expect(backToMd).toContain('<!-- arc:page-break -->');
+    expect(backToMd).toContain('<!-- arc:section-break id="sec-2" type="nextPage" -->');
+
+    // Append manual page break and oddPage section break before export
+    const edited = `${extracted.text}\n\n<!-- arc:page-break -->\n\n<!-- arc:section-break type="oddPage" -->\n\n手动新增节内容`;
+    const exportedBytes = await exportToDocx({
+      baseDocxBase64: toBase64(bytes),
+      coverXmlNodes: [],
+      bodyText: edited,
+      format: 'markdown',
+      citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      styleSidecar: extracted.styleSidecar,
+      mode: 'clean',
+    });
+
+    const { docXml } = await assertDocxCompliant(exportedBytes);
+    // Original landscape sectPr restored verbatim without duplicating on preceding paragraph
+    const landscapeMatches = docXml.match(/w:orient="landscape"/g) ?? [];
+    expect(landscapeMatches).toHaveLength(1);
+    expect(docXml).toContain('<w:type w:val="continuous"/>');
+    expect(docXml).toContain('<w:type w:val="oddPage"/>');
+    expect((docXml.match(/<w:br w:type="page"\/>/g) ?? []).length).toBeGreaterThanOrEqual(3);
   });
 });

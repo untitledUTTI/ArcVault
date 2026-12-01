@@ -21,6 +21,9 @@ import '../widgets/modals/context_assets_modal.dart';
 import '../widgets/modals/cover_split_modal.dart';
 import '../widgets/modals/diff_viewer_modal.dart';
 import '../widgets/modals/evolution_studio_modal.dart';
+import '../widgets/modals/document_layout_modal.dart';
+import '../widgets/modals/export_modal.dart';
+import '../widgets/modals/template_manager_modal.dart';
 import '../widgets/modals/paper_studio_modal.dart';
 import '../widgets/modals/settings_modal.dart';
 import '../widgets/modals/share_intake_modal.dart';
@@ -512,6 +515,15 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                       onOpenSettings: () => _openSettings(context, c),
                       onOpenCameraScan: () => _showGlassModal(context, CameraScanModal(controller: c)),
                       onOpenShareIntake: () => _showGlassModal(context, ShareIntakeModal(controller: c)),
+                      onOpenExport: (mode) => _showGlassModal(
+                        context,
+                        ExportModal(controller: c, initialMode: mode),
+                      ),
+                      onOpenTemplateManager: () => _showGlassModal(
+                        context,
+                        TemplateManagerModal(controller: c),
+                      ),
+                      onOpenDocumentLayout: () => _openDocumentLayout(context, c),
                     ),
 
                   // Main Content Area
@@ -588,6 +600,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                           _InlineModalType.phrasebank,
                           PhrasebankModalSheet(controller: c),
                         ),
+                        onOpenDocumentLayout: () => _openDocumentLayout(context, c),
                         onOpenCameraScan: () =>
                             _showGlassModal(context, CameraScanModal(controller: c)),
                         onSaveMilestone: () {
@@ -1133,6 +1146,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
         PhrasebankModalSheet(controller: c),
       ),
       onTapHighlightedAnnotation: (_) {},
+      onOpenDocumentLayout: ({tab, sectionId, tocId}) => _openDocumentLayout(
+        context,
+        c,
+        tab: tab ?? 'structure',
+        sectionId: sectionId,
+        tocId: tocId,
+      ),
     );
   }
 
@@ -1160,6 +1180,13 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
           PhrasebankModalSheet(controller: c),
         ),
         onTapHighlightedAnnotation: (_) {},
+        onOpenDocumentLayout: ({tab, sectionId, tocId}) => _openDocumentLayout(
+          context,
+          c,
+          tab: tab ?? 'structure',
+          sectionId: sectionId,
+          tocId: tocId,
+        ),
       );
     }
 
@@ -1225,6 +1252,14 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                         PhrasebankModalSheet(controller: c),
                       ),
                       onTapHighlightedAnnotation: (_) {},
+                      onOpenDocumentLayout: ({tab, sectionId, tocId}) =>
+                          _openDocumentLayout(
+                        context,
+                        c,
+                        tab: tab ?? 'structure',
+                        sectionId: sectionId,
+                        tocId: tocId,
+                      ),
                     ),
                   ),
                   _TouchResizeSash(
@@ -1301,6 +1336,23 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
       ],
     );
   }
+
+  Future<void> _openDocumentLayout(
+    BuildContext context,
+    AppController c, {
+    String tab = 'structure',
+    String? sectionId,
+    String? tocId,
+  }) =>
+      _showGlassModal(
+        context,
+        DocumentLayoutModal(
+          controller: c,
+          initialTab: tab,
+          initialSectionId: sectionId,
+          initialTocId: tocId,
+        ),
+      );
 
   Future<void> _handleImportPicked(BuildContext context, AppController c) async {
     final bundle = await c.importFileFromPicker();

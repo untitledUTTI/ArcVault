@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   GraduationCap,
+  Layers,
   MessageSquare,
   Move,
   Redo2,
@@ -35,6 +36,7 @@ interface MobileQuickFormatBarProps {
   onToggleSplitPreview: () => void;
   onOpenAnnotations: () => void;
   onTogglePhrasebank: () => void;
+  onOpenDocumentLayout?: () => void;
   onOpenCameraScan: () => void;
   onSaveMilestone: () => void;
   onHaptic: (pattern: HapticPattern) => void;
@@ -62,6 +64,7 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
   onToggleSplitPreview,
   onOpenAnnotations,
   onTogglePhrasebank,
+  onOpenDocumentLayout,
   onOpenCameraScan,
   onSaveMilestone,
   onHaptic,
@@ -363,6 +366,20 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
           <GraduationCap size={14} />
           <span>{isZh ? '句库' : 'Phrases'}</span>
         </button>
+
+        {onOpenDocumentLayout && (
+          <button
+            type="button"
+            className="arc-quick-btn arc-quick-pill"
+            onClick={() => {
+              onHaptic('light');
+              onOpenDocumentLayout();
+            }}
+          >
+            <Layers size={14} />
+            <span>{isZh ? '结构' : 'Layout'}</span>
+          </button>
+        )}
 
         <button
           type="button"

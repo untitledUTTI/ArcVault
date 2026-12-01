@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import { EditorState, StateEffect, StateField, RangeSetBuilder } from '@codemirror/state';
-import { EditorView, Decoration, type DecorationSet, keymap } from '@codemirror/view';
+import {
+  EditorView,
+  Decoration,
+  WidgetType,
+  type DecorationSet,
+  keymap,
+} from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
 import { defaultKeymap } from '@codemirror/commands';
 import { estimateOffscreenAnchorTop } from '../core/annotationLayout';
@@ -10,7 +16,19 @@ import {
   clampFreeCursorPoint,
   isCaretVisibleInBounds,
 } from '../core/freeCursor';
-import type { AnnotationItem, EditorFormat } from '../types/archive';
+import {
+  createDefaultSectionConfig,
+  createDefaultTocConfig,
+  extractDocumentHeadingsForToc,
+  formatPageNumberSample,
+  parseStructureAnchorLine,
+} from '../core/ooxml/documentLayoutEngine';
+import type {
+  AnnotationItem,
+  DocumentLayoutSidecar,
+  DocxSectionBreakType,
+  EditorFormat,
+} from '../types/archive';
 
 export interface AnchorGeometry {
   id: string;
@@ -48,13 +66,17 @@ interface DocumentEditorProps {
   value: string;
   format: EditorFormat;
   readOnly: boolean;
+  isZh?: boolean;
   typographyKey?: string;
   annotations: AnnotationItem[];
+  layoutSidecar?: DocumentLayoutSidecar;
   hoveredAnnotationId: string | null;
   selectedAnnotationId?: string | null;
   onChange: (nextText: string) => void;
   onHoverAnnotation: (id: string | null) => void;
   onClickAnnotation: (id: string) => void;
+  onEditStructureAnchor?: (target: { kind: 'section-break' | 'toc'; id: string }) => void;
+  onDeleteStructureAnchor?: (from: number, to: number) => void;
   onLongPressMenu?: (info: { x: number; y: number; annotationId: string | null }) => void;
   onAnchorsMeasured: (geometries: Record<string, AnchorGeometry>) => void;
   onSelectionChange?: (info: EditorSelectionInfo) => void;
@@ -181,6 +203,435 @@ const annotationDecoField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+interface StructureWidgetCallbacks {
+  onEdit?: (target: { kind: 'section-break' | 'toc'; id: string }) => void;
+  onDelete?: (from: number, to: number) => void;
+}
+
+const setStructurePayload = StateEffect.define<{
+  layoutSidecar?: DocumentLayoutSidecar;
+  format: EditorFormat;
+  isZh: boolean;
+  readOnly: boolean;
+  callbacksRef: React.MutableRefObject<StructureWidgetCallbacks>;
+}>();
+
+function breakTypeLabel(bt: DocxSectionBreakType | undefined, isZh: boolean): string {
+  switch (bt) {
+    case 'continuous':
+      return isZh ? '连续' : 'Continuous';
+    case 'evenPage':
+      return isZh ? '偶数页' : 'Even Page';
+    case 'oddPage':
+      return isZh ? '奇数页' : 'Odd Page';
+    default:
+      return isZh ? '下一页' : 'Next Page';
+  }
+}
+
+class PageBreakWidget extends WidgetType {
+  constructor(
+    readonly from: number,
+    readonly to: number,
+    readonly isZh: boolean,
+    readonly readOnly: boolean,
+    readonly callbacksRef: React.MutableRefObject<StructureWidgetCallbacks>,
+  ) {
+    super();
+  }
+
+  eq(other: PageBreakWidget): boolean {
+    return (
+      other.from === this.from &&
+      other.to === this.to &&
+      other.isZh === this.isZh &&
+      other.readOnly === this.readOnly
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-arc-struct-divider cm-arc-struct-page-break';
+    wrap.setAttribute('contenteditable', 'false');
+
+    const lineL = document.createElement('span');
+    lineL.className = 'cm-arc-struct-line';
+    const pill = document.createElement('span');
+    pill.className = 'cm-arc-struct-pill';
+    pill.textContent = this.isZh ? '分页符 · Page Break' : 'Page Break';
+
+    const lineR = document.createElement('span');
+    lineR.className = 'cm-arc-struct-line';
+
+    wrap.appendChild(lineL);
+    wrap.appendChild(pill);
+    wrap.appendChild(lineR);
+
+    if (!this.readOnly) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'cm-arc-struct-del';
+      delBtn.title = this.isZh ? '删除分页符' : 'Remove Page Break';
+      delBtn.textContent = '×';
+      delBtn.addEventListener('mousedown', (e) => e.preventDefault());
+      delBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacksRef.current.onDelete?.(this.from, this.to);
+      });
+      wrap.appendChild(delBtn);
+    }
+
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class SectionBreakWidget extends WidgetType {
+  constructor(
+    readonly from: number,
+    readonly to: number,
+    readonly sectionId: string,
+    readonly summary: string,
+    readonly isZh: boolean,
+    readonly readOnly: boolean,
+    readonly callbacksRef: React.MutableRefObject<StructureWidgetCallbacks>,
+  ) {
+    super();
+  }
+
+  eq(other: SectionBreakWidget): boolean {
+    return (
+      other.from === this.from &&
+      other.to === this.to &&
+      other.sectionId === this.sectionId &&
+      other.summary === this.summary &&
+      other.isZh === this.isZh &&
+      other.readOnly === this.readOnly
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = 'cm-arc-struct-divider cm-arc-struct-section-break';
+    wrap.setAttribute('contenteditable', 'false');
+
+    const lineL = document.createElement('span');
+    lineL.className = 'cm-arc-struct-line is-double';
+
+    const pillBtn = document.createElement('button');
+    pillBtn.type = 'button';
+    pillBtn.className = 'cm-arc-struct-pill is-interactive';
+    pillBtn.textContent = this.summary;
+    pillBtn.title = this.isZh ? '点击配置此分节与页眉页脚' : 'Configure section, headers & page numbers';
+    pillBtn.addEventListener('mousedown', (e) => e.preventDefault());
+    pillBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacksRef.current.onEdit?.({ kind: 'section-break', id: this.sectionId });
+    });
+
+    const lineR = document.createElement('span');
+    lineR.className = 'cm-arc-struct-line is-double';
+
+    wrap.appendChild(lineL);
+    wrap.appendChild(pillBtn);
+    wrap.appendChild(lineR);
+
+    if (!this.readOnly) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'cm-arc-struct-del';
+      delBtn.title = this.isZh ? '删除分节符' : 'Remove Section Break';
+      delBtn.textContent = '×';
+      delBtn.addEventListener('mousedown', (e) => e.preventDefault());
+      delBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacksRef.current.onDelete?.(this.from, this.to);
+      });
+      wrap.appendChild(delBtn);
+    }
+
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class TocCardWidget extends WidgetType {
+  constructor(
+    readonly from: number,
+    readonly to: number,
+    readonly tocId: string,
+    readonly title: string,
+    readonly levelBadge: string,
+    readonly headingPreviews: Array<{ level: number; text: string }>,
+    readonly sig: string,
+    readonly isZh: boolean,
+    readonly readOnly: boolean,
+    readonly callbacksRef: React.MutableRefObject<StructureWidgetCallbacks>,
+  ) {
+    super();
+  }
+
+  eq(other: TocCardWidget): boolean {
+    return (
+      other.from === this.from &&
+      other.to === this.to &&
+      other.tocId === this.tocId &&
+      other.sig === this.sig &&
+      other.isZh === this.isZh &&
+      other.readOnly === this.readOnly
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const card = document.createElement('div');
+    card.className = 'cm-arc-struct-toc-card';
+    card.setAttribute('contenteditable', 'false');
+
+    const header = document.createElement('div');
+    header.className = 'cm-arc-struct-toc-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'cm-arc-struct-toc-title-wrap';
+    const titleEl = document.createElement('strong');
+    titleEl.textContent = this.title;
+    const badge = document.createElement('span');
+    badge.className = 'cm-arc-struct-toc-badge';
+    badge.textContent = this.levelBadge;
+    titleWrap.appendChild(titleEl);
+    titleWrap.appendChild(badge);
+
+    const actions = document.createElement('div');
+    actions.className = 'cm-arc-struct-toc-actions';
+    const cfgBtn = document.createElement('button');
+    cfgBtn.type = 'button';
+    cfgBtn.className = 'cm-arc-struct-toc-btn';
+    cfgBtn.textContent = this.isZh ? '配置目录' : 'Configure TOC';
+    cfgBtn.addEventListener('mousedown', (e) => e.preventDefault());
+    cfgBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.callbacksRef.current.onEdit?.({ kind: 'toc', id: this.tocId });
+    });
+    actions.appendChild(cfgBtn);
+
+    if (!this.readOnly) {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'cm-arc-struct-del';
+      delBtn.title = this.isZh ? '删除目录' : 'Remove TOC';
+      delBtn.textContent = '×';
+      delBtn.addEventListener('mousedown', (e) => e.preventDefault());
+      delBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.callbacksRef.current.onDelete?.(this.from, this.to);
+      });
+      actions.appendChild(delBtn);
+    }
+
+    header.appendChild(titleWrap);
+    header.appendChild(actions);
+    card.appendChild(header);
+
+    const list = document.createElement('div');
+    list.className = 'cm-arc-struct-toc-list';
+    if (this.headingPreviews.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'cm-arc-struct-toc-empty';
+      empty.textContent = this.isZh
+        ? '暂无匹配标题，导出 Word 后可自动更新目录域'
+        : 'No matching headings yet · Word updates TOC field automatically';
+      list.appendChild(empty);
+    } else {
+      for (const h of this.headingPreviews) {
+        const row = document.createElement('div');
+        row.className = 'cm-arc-struct-toc-row';
+        row.style.paddingLeft = `${Math.max(0, h.level - 1) * 14}px`;
+        const lbl = document.createElement('span');
+        lbl.className = 'cm-arc-struct-toc-row-text';
+        lbl.textContent = h.text;
+        const dots = document.createElement('span');
+        dots.className = 'cm-arc-struct-toc-dots';
+        const pg = document.createElement('span');
+        pg.className = 'cm-arc-struct-toc-pg';
+        pg.textContent = '••';
+        row.appendChild(lbl);
+        row.appendChild(dots);
+        row.appendChild(pg);
+        list.appendChild(row);
+      }
+    }
+    card.appendChild(list);
+
+    return card;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+interface StructureFieldConfig {
+  layoutSidecar?: DocumentLayoutSidecar;
+  format: EditorFormat;
+  isZh: boolean;
+  readOnly: boolean;
+  callbacksRef: React.MutableRefObject<StructureWidgetCallbacks>;
+}
+
+function buildStructureDecorations(
+  state: EditorState,
+  cfg: StructureFieldConfig,
+): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>();
+  const doc = state.doc;
+  const fullText = doc.toString();
+  const headings = extractDocumentHeadingsForToc(fullText, cfg.format, 1, 6);
+
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const line = doc.line(ln);
+    const parsed = parseStructureAnchorLine(line.text);
+    if (!parsed) continue;
+
+    if (parsed.kind === 'page-break') {
+      builder.add(
+        line.from,
+        line.to,
+        Decoration.replace({
+          widget: new PageBreakWidget(
+            line.from,
+            line.to,
+            cfg.isZh,
+            cfg.readOnly,
+            cfg.callbacksRef,
+          ),
+        }),
+      );
+    } else if (parsed.kind === 'section-break') {
+      const secId = parsed.id || 'sec-2';
+      const sec =
+        cfg.layoutSidecar?.sections.find((s) => s.id === secId) ??
+        createDefaultSectionConfig(secId, { breakType: parsed.breakType ?? 'nextPage' });
+      const btLabel = breakTypeLabel(sec.breakType ?? parsed.breakType, cfg.isZh);
+      const orientLabel =
+        sec.orientation === 'landscape'
+          ? cfg.isZh
+            ? '横向'
+            : 'Landscape'
+          : cfg.isZh
+            ? '纵向'
+            : 'Portrait';
+      const pnLabel = !sec.pageNumber.enabled || sec.pageNumber.format === 'none'
+        ? cfg.isZh
+          ? '无页码'
+          : 'No page#'
+        : `${formatPageNumberSample(sec.pageNumber.format, sec.pageNumber.startAt)}${
+            sec.pageNumber.restartNumbering ? (cfg.isZh ? '(重起)' : '(restart)') : ''
+          }`;
+      const linkLabel = sec.linkToPrevious
+        ? cfg.isZh
+          ? '同前节'
+          : 'Linked'
+        : cfg.isZh
+          ? '独立页眉页脚'
+          : 'Independent';
+      const summary = `${
+        cfg.isZh ? '分节符' : 'Section'
+      } (${btLabel}) · ${orientLabel} · ${pnLabel} · ${linkLabel} ⚙`;
+      builder.add(
+        line.from,
+        line.to,
+        Decoration.replace({
+          widget: new SectionBreakWidget(
+            line.from,
+            line.to,
+            secId,
+            summary,
+            cfg.isZh,
+            cfg.readOnly,
+            cfg.callbacksRef,
+          ),
+        }),
+      );
+    } else if (parsed.kind === 'toc') {
+      const tocId = parsed.id || 'toc-1';
+      const toc =
+        cfg.layoutSidecar?.tocBlocks.find((t) => t.id === tocId) ??
+        createDefaultTocConfig(tocId, cfg.isZh);
+      const lo = parsed.minLevel ?? toc.minLevel;
+      const hi = parsed.maxLevel ?? toc.maxLevel;
+      const matchedHeadings = headings
+        .filter((h) => h.level >= lo && h.level <= hi)
+        .slice(0, 5)
+        .map((h) => ({ level: h.level, text: h.text }));
+      const levelBadge = `H${lo}–H${hi}`;
+      const sig = `${toc.title}|${levelBadge}|${matchedHeadings.map((m) => `${m.level}:${m.text}`).join(';')}`;
+      builder.add(
+        line.from,
+        line.to,
+        Decoration.replace({
+          widget: new TocCardWidget(
+            line.from,
+            line.to,
+            tocId,
+            toc.title || (cfg.isZh ? '目录' : 'Table of Contents'),
+            levelBadge,
+            matchedHeadings,
+            sig,
+            cfg.isZh,
+            cfg.readOnly,
+            cfg.callbacksRef,
+          ),
+        }),
+      );
+    }
+  }
+
+  return builder.finish();
+}
+
+const structureConfigField = StateField.define<StructureFieldConfig>({
+  create() {
+    return {
+      format: 'markdown',
+      isZh: true,
+      readOnly: false,
+      callbacksRef: { current: {} },
+    };
+  },
+  update(val, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(setStructurePayload)) {
+        return eff.value;
+      }
+    }
+    return val;
+  },
+});
+
+const structureDecoField = StateField.define<DecorationSet>({
+  create(state) {
+    return buildStructureDecorations(state, state.field(structureConfigField));
+  },
+  update(decos, tr) {
+    const hasEffect = tr.effects.some((e) => e.is(setStructurePayload));
+    if (hasEffect || tr.docChanged) {
+      return buildStructureDecorations(tr.state, tr.state.field(structureConfigField));
+    }
+    return decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
 interface CachedLayoutRects {
   scrollerLeft: number;
   scrollerTop: number;
@@ -255,14 +706,19 @@ function measurePosGeometry(
 
 export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEditorProps>(({
   value,
+  format,
   readOnly,
+  isZh = true,
   typographyKey,
   annotations,
+  layoutSidecar,
   hoveredAnnotationId,
   selectedAnnotationId = null,
   onChange,
   onHoverAnnotation,
   onClickAnnotation,
+  onEditStructureAnchor,
+  onDeleteStructureAnchor,
   onLongPressMenu,
   onAnchorsMeasured,
   onSelectionChange,
@@ -270,6 +726,14 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
 }, ref) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const structureCallbacksRef = useRef<StructureWidgetCallbacks>({
+    onEdit: onEditStructureAnchor,
+    onDelete: onDeleteStructureAnchor,
+  });
+  structureCallbacksRef.current = {
+    onEdit: onEditStructureAnchor,
+    onDelete: onDeleteStructureAnchor,
+  };
   const anchorCacheRef = useRef<Record<string, AnchorGeometry>>({});
   const measureRafRef = useRef<number | null>(null);
   const pendingMeasureReasonRef = useRef<'scroll' | 'layout' | null>(null);
@@ -641,6 +1105,14 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
           EditorState.readOnly.of(readOnly),
           keymap.of(filteredKeymap),
           annotationDecoField,
+          structureConfigField.init(() => ({
+            layoutSidecar,
+            format,
+            isZh,
+            readOnly,
+            callbacksRef: structureCallbacksRef,
+          })),
+          structureDecoField,
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               latestPropsRef.current.onChange(update.state.doc.toString());
@@ -832,6 +1304,21 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
     scheduleMeasureAnchors(layoutChanged ? 'layout' : 'scroll');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [annotations, hoveredAnnotationId, selectedAnnotationId, typographyKey]);
+
+  // Sync structure widget decorations when layoutSidecar / format / locale / readOnly change
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setStructurePayload.of({
+        layoutSidecar,
+        format,
+        isZh,
+        readOnly,
+        callbacksRef: structureCallbacksRef,
+      }),
+    });
+  }, [layoutSidecar, format, isZh, readOnly]);
 
   return <div ref={hostRef} />;
 });

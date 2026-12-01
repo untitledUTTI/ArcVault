@@ -2,13 +2,16 @@ import type {
   ArchiveDocument,
   Branch,
   DeletedDarling,
+  ExportTemplate,
   LinkedAsset,
+  LongQuoteConfig,
   MotivationAttachment,
   Snapshot,
+  TableStylePreset,
   WritingActivityDay,
 } from '../types/archive';
 
-export const WORKSPACE_BACKUP_VERSION = 1;
+export const WORKSPACE_BACKUP_VERSION = 2;
 const IDB_NAME = 'arcvault_workspace_db';
 const IDB_VERSION = 1;
 const IDB_STORE = 'workspace_state';
@@ -27,6 +30,9 @@ export interface PersistedWorkspaceState {
   linkedAssets: LinkedAsset[];
   writingActivity: WritingActivityDay[];
   casObjects: Record<string, string>;
+  exportTemplates?: ExportTemplate[];
+  tableStylePresets?: TableStylePreset[];
+  longQuoteConfig?: LongQuoteConfig;
 }
 
 export function serializeWorkspaceState(
@@ -45,6 +51,9 @@ export function serializeWorkspaceState(
     linkedAssets: state.linkedAssets,
     writingActivity: state.writingActivity,
     casObjects: state.casObjects,
+    exportTemplates: state.exportTemplates ?? [],
+    tableStylePresets: state.tableStylePresets ?? [],
+    ...(state.longQuoteConfig !== undefined ? { longQuoteConfig: state.longQuoteConfig } : {}),
   };
   return JSON.stringify(payload);
 }
@@ -69,6 +78,11 @@ export function parseWorkspaceState(raw: string | null | undefined): PersistedWo
       writingActivity: Array.isArray(parsed.writingActivity) ? parsed.writingActivity : [],
       casObjects:
         parsed.casObjects && typeof parsed.casObjects === 'object' ? parsed.casObjects : {},
+      exportTemplates: Array.isArray(parsed.exportTemplates) ? parsed.exportTemplates : [],
+      tableStylePresets: Array.isArray(parsed.tableStylePresets) ? parsed.tableStylePresets : [],
+      ...(parsed.longQuoteConfig && typeof parsed.longQuoteConfig === 'object'
+        ? { longQuoteConfig: parsed.longQuoteConfig }
+        : {}),
     };
   } catch {
     return null;

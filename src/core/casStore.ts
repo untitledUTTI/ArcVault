@@ -1,6 +1,24 @@
 import { sha256Hex, countCharsAndWords } from './hash';
 import type { ArchiveDocument, Snapshot } from '../types/archive';
 
+export function encodeUint8ToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+export function decodeBase64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
 export interface CasStats {
   totalObjects: number;
   totalBytes: number;
@@ -39,12 +57,35 @@ export class CasObjectStore {
     return { hash, deduplicated: existed };
   }
 
+  async putBytes(bytes: Uint8Array): Promise<{ hash: string; deduplicated: boolean }> {
+    const b64 = encodeUint8ToBase64(bytes);
+    return this.putText(b64);
+  }
+
+  getBytes(hash: string): Uint8Array | undefined {
+    const b64 = this.objects.get(hash);
+    if (!b64) return undefined;
+    try {
+      return decodeBase64ToUint8(b64);
+    } catch {
+      return undefined;
+    }
+  }
+
   getText(hash: string): string | undefined {
     return this.objects.get(hash);
   }
 
   has(hash: string): boolean {
     return this.objects.has(hash);
+  }
+
+  mergeObjects(entries: Record<string, string>): void {
+    for (const [k, v] of Object.entries(entries)) {
+      if (!this.objects.has(k)) {
+        this.objects.set(k, v);
+      }
+    }
   }
 
   exportAll(): Record<string, string> {

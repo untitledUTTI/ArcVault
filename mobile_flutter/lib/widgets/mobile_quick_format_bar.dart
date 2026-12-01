@@ -36,6 +36,7 @@ class MobileQuickFormatBar extends StatefulWidget {
     required this.onToggleSplitPreview,
     required this.onOpenAnnotations,
     required this.onTogglePhrasebank,
+    this.onOpenDocumentLayout,
     required this.onOpenCameraScan,
     required this.onSaveMilestone,
     required this.onHaptic,
@@ -67,6 +68,7 @@ class MobileQuickFormatBar extends StatefulWidget {
   final VoidCallback onToggleSplitPreview;
   final VoidCallback onOpenAnnotations;
   final VoidCallback onTogglePhrasebank;
+  final VoidCallback? onOpenDocumentLayout;
   final VoidCallback onOpenCameraScan;
   final VoidCallback onSaveMilestone;
   final void Function(HapticPattern) onHaptic;
@@ -332,6 +334,17 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
               widget.onTogglePhrasebank();
             },
           ),
+          if (widget.onOpenDocumentLayout != null) ...[
+            const SizedBox(width: 6),
+            _PillBtn(
+              icon: LucideIcons.layers,
+              label: widget.isZh ? '结构' : 'Layout',
+              onTap: () {
+                widget.onHaptic(HapticPattern.light);
+                widget.onOpenDocumentLayout!();
+              },
+            ),
+          ],
           const SizedBox(width: 6),
           _PillBtn(
             icon: LucideIcons.camera,

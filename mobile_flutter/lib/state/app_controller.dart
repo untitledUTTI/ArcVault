@@ -15,9 +15,12 @@ import '../core/command_history.dart';
 import '../core/demo_seed.dart';
 import '../core/device_layout.dart';
 import '../core/diff_engine.dart';
+import '../core/document_layout_engine.dart';
+import '../core/export_template_engine.dart';
 import '../core/haptics_service.dart';
 import '../core/office_parser.dart';
 import '../core/ooxml_engine.dart';
+import '../core/table_quote_engine.dart';
 import '../core/tutorial_flow.dart';
 import '../core/vault_crypto.dart';
 import '../core/workspace_storage.dart';
@@ -43,6 +46,9 @@ class AppController extends ChangeNotifier {
   final List<MotivationAttachment> _motivations = [];
   final List<LinkedAsset> _linkedAssets = [];
   final List<WritingActivityDay> _writingActivity = [];
+  final List<ExportTemplate> _exportTemplates = [];
+  final List<TableStylePreset> _tableStylePresets = [];
+  LongQuoteConfig _longQuoteConfig = TableQuoteEngine.defaultLongQuoteConfig;
   final List<SyncConflictItem> _syncConflicts = [];
   final List<SyncOpLogEntry> _syncOplog = [];
 
@@ -105,6 +111,18 @@ class AppController extends ChangeNotifier {
   List<LinkedAsset> assetsForDoc(String docId) =>
       _linkedAssets.where((a) => a.documentId == docId).toList();
   List<WritingActivityDay> get writingActivity => List.unmodifiable(_writingActivity);
+  List<ExportTemplate> get exportTemplates => List.unmodifiable(_exportTemplates);
+  List<ExportTemplate> get allLatexTemplates => [
+        ..._exportTemplates.where((t) => t.kind == 'latex'),
+        ...ExportTemplateEngine.builtinLatexTemplates
+            .where((b) => !_exportTemplates.any((t) => t.id == b.id)),
+      ];
+  List<ExportTemplate> get wordExportTemplates =>
+      _exportTemplates.where((t) => t.kind == 'word').toList();
+  List<TableStylePreset> get tableStylePresets => List.unmodifiable(_tableStylePresets);
+  List<TableStylePreset> get allTableStylePresets =>
+      TableQuoteEngine.getAllTableStylePresets(_tableStylePresets);
+  LongQuoteConfig get longQuoteConfig => _longQuoteConfig;
   List<SyncConflictItem> get syncConflicts => List.unmodifiable(_syncConflicts);
   List<SyncOpLogEntry> get syncOplog => List.unmodifiable(_syncOplog);
 
@@ -168,6 +186,15 @@ class AppController extends ChangeNotifier {
       _writingActivity
         ..clear()
         ..addAll(restored.writingActivity);
+      _exportTemplates
+        ..clear()
+        ..addAll(restored.exportTemplates);
+      _tableStylePresets
+        ..clear()
+        ..addAll(restored.tableStylePresets);
+      if (restored.longQuoteConfig != null) {
+        _longQuoteConfig = restored.longQuoteConfig!;
+      }
       _activeSpaceId = restored.activeSpaceId;
       _activeDocId = restored.activeDocId;
       _lastBackupAt = restored.savedAt;
@@ -361,6 +388,12 @@ class AppController extends ChangeNotifier {
   void locateAnnotation(AnnotationItem ann) {
     _selectedAnnotationId = ann.id;
     _locateOffset = ann.anchorStart;
+    _locateNonce++;
+    notifyListeners();
+  }
+
+  void locateOffsetInEditor(int offset) {
+    _locateOffset = offset < 0 ? 0 : offset;
     _locateNonce++;
     notifyListeners();
   }
@@ -920,6 +953,8 @@ class AppController extends ChangeNotifier {
         coverBlockCount: extracted.coverBlockCount,
       ),
       citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      layoutSidecar: extracted.layoutSidecar,
       mediaAssets: extracted.mediaAssets,
       updatedAt: now,
       createdAt: now,
@@ -937,7 +972,7 @@ class AppController extends ChangeNotifier {
   Future<ParsedDocxBundle?> importFileFromPicker() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
-      allowedExtensions: ['docx', 'md', 'tex', 'txt', 'pptx', 'xlsx', 'pdf'],
+      allowedExtensions: ['docx', 'doc', 'md', 'tex', 'txt', 'pptx', 'xlsx', 'pdf'],
       withData: true,
     );
     if (result == null || result.files.isEmpty) return null;
@@ -950,7 +985,21 @@ class AppController extends ChangeNotifier {
     final id = 'doc_imp_${const Uuid().v4().substring(0, 8)}';
     final now = DateTime.now().toIso8601String();
 
-    if (lower.endsWith('.docx')) {
+    if (lower.endsWith('.doc') &&
+        !(bytes.length >= 4 &&
+            bytes[0] == 0x50 &&
+            bytes[1] == 0x4B &&
+            bytes[2] == 0x03 &&
+            bytes[3] == 0x04)) {
+      showToast(
+        _settings.locale.isZh
+            ? '移动端暂不支持直接无损解析旧版 .doc，请先在 WPS 或 Microsoft Word 中「另存为 .docx」后再导入'
+            : 'Legacy .doc cannot be converted directly on mobile. Please Save As .docx in Word/WPS first.',
+      );
+      return null;
+    }
+
+    if (lower.endsWith('.docx') || lower.endsWith('.doc')) {
       final bundle = OoxmlEngine.parseDocxBytes(bytes);
       final extracted = OoxmlEngine.extractBodyWithCoverIndex(
         bundle,
@@ -977,7 +1026,10 @@ class AppController extends ChangeNotifier {
           coverBlockCount: extracted.coverBlockCount,
         ),
         citationsSidecar: extracted.citationsSidecar,
+        sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+        layoutSidecar: extracted.layoutSidecar,
         mediaAssets: extracted.mediaAssets,
+        docCoreProperties: extracted.coreProperties,
         updatedAt: now,
         createdAt: now,
         currentBranchId: 'br_main_$id',
@@ -1068,44 +1120,659 @@ class AppController extends ChangeNotifier {
         coverBlockCount: extracted.coverBlockCount,
       ),
       citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      layoutSidecar: extracted.layoutSidecar,
       updatedAt: DateTime.now().toIso8601String(),
     ));
     showToast(_settings.locale.isZh ? '已更新封面切分边界' : 'Updated cover split boundary');
   }
 
-  Future<void> exportActiveDocument(String mode) async {
+  Future<String?> pickExportDirectory() async {
+    try {
+      final picked = await FilePicker.platform.getDirectoryPath(
+        dialogTitle: _settings.locale.isZh ? '选择导出目录' : 'Choose Export Folder',
+        initialDirectory:
+            (_settings.lastExportDir != null && _settings.lastExportDir!.isNotEmpty)
+                ? _settings.lastExportDir
+                : null,
+      );
+      if (picked != null && picked.trim().isNotEmpty) {
+        updateSettings(_settings.copyWith(lastExportDir: picked.trim()));
+        return picked.trim();
+      }
+    } catch (_) {
+      // Platform may require OS saveFile dialog instead of directory path picker (e.g. iOS)
+    }
+    return null;
+  }
+
+  void clearExportDirectory() {
+    updateSettings(_settings.copyWith(clearLastExportDir: true));
+  }
+
+  Future<bool> exportActiveDocumentWithOptions({
+    required String mode, // 'clean' | 'redline' | 'md' | 'tex'
+    String? customFileName,
+    String? targetDir,
+    bool shareAfter = false,
+    String? templateId,
+    ExportCoverPolicy? coverPolicy,
+    DocxCoreProperties? corePropertiesOverride,
+    Map<String, String>? tablePresetOverrides,
+    Map<String, String>? longQuoteOverrides,
+  }) async {
     _flushDirtyFormatSyncs(notify: false);
-    final doc = activeDoc;
-    if (doc == null) return;
-    final dir = _resolvedBackupDir.isNotEmpty ? _resolvedBackupDir : Directory.systemTemp.path;
-    final safeName = doc.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    late final File outFile;
+    var doc = activeDoc;
+    if (doc == null) return false;
+    final isZh = _settings.locale.isZh;
+
+    if (tablePresetOverrides != null || longQuoteOverrides != null) {
+      doc = doc.copyWith(
+        tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
+        longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
+      );
+      final idx = _documents.indexWhere((d) => d.id == doc!.id);
+      if (idx >= 0) _documents[idx] = doc;
+      _scheduleAutosave();
+      notifyListeners();
+    }
+
+    final allTemplates = <ExportTemplate>[
+      ..._exportTemplates,
+      ...ExportTemplateEngine.builtinLatexTemplates
+          .where((b) => !_exportTemplates.any((t) => t.id == b.id)),
+    ];
+    final selectedTpl = templateId != null && templateId.isNotEmpty
+        ? allTemplates.where((t) => t.id == templateId).firstOrNull
+        : null;
+
+    final safeStem = doc.title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+    final baseStem = safeStem.isEmpty ? 'ArcVault_Document' : safeStem;
+    late final Uint8List outBytes;
+    late final String defaultFileName;
 
     if (mode == 'md') {
-      outFile = File('$dir${Platform.pathSeparator}$safeName.md');
-      await outFile.writeAsString(doc.markdownText);
+      outBytes = Uint8List.fromList(utf8.encode(doc.markdownText));
+      defaultFileName = '$baseStem.md';
     } else if (mode == 'tex') {
-      outFile = File('$dir${Platform.pathSeparator}$safeName.tex');
-      await outFile.writeAsString(doc.latexText);
+      var effectiveBodyTex = doc.latexText;
+      if (_longQuoteConfig.enabled) {
+        final docxKeys = _longQuoteConfig.detectDocxQuoteStyle
+            ? TableQuoteEngine.extractDocxQuoteKeysFromBase64(doc.baseDocxBase64)
+            : const <String>{};
+        final analysis = TableQuoteEngine.analyzeLongQuotes(
+          bodyText: effectiveBodyTex,
+          format: EditorFormat.latex,
+          config: _longQuoteConfig,
+          docxQuoteKeys: docxKeys,
+          overrides: longQuoteOverrides ?? doc.longQuoteOverrides,
+        );
+        effectiveBodyTex = TableQuoteEngine.applyLongQuotesToLatex(effectiveBodyTex, analysis);
+      }
+      final layoutApplied = DocumentLayoutEngine.applyDocumentLayoutToLatex(
+        effectiveBodyTex,
+        doc.layoutSidecar,
+        title: doc.docCoreProperties?.title ?? doc.title,
+      );
+      effectiveBodyTex = layoutApplied.bodyTex;
+      if (selectedTpl != null && selectedTpl.kind == 'latex' && selectedTpl.latex != null) {
+        final ltx = selectedTpl.latex!;
+        final metaTitle = doc.docCoreProperties?.title ?? doc.title;
+        final metaAuthor = doc.docCoreProperties?.creator ?? 'ArcVault Author';
+        final metaDate = DateTime.now().toIso8601String().substring(0, 10);
+        if (ltx.mode == 'zip-bundle' && ltx.bundleZipCasHash != null) {
+          final zipBytes = _cas.getBytes(ltx.bundleZipCasHash!);
+          if (zipBytes == null) {
+            showToast(isZh ? '导出失败：LaTeX .zip 基底在 CAS 中缺失' : 'LaTeX zip bundle missing in CAS');
+            return false;
+          }
+          outBytes = ExportTemplateEngine.exportLatexZipBundle(
+            zipBytes: zipBytes,
+            entryTexPath: ltx.entryTexPath ?? 'main.tex',
+            bodyTex: effectiveBodyTex,
+            title: metaTitle,
+            author: metaAuthor,
+            date: metaDate,
+            placeholderToken: ltx.placeholderToken,
+            overrideEntryTex: ltx.preambleTex,
+            requiredPackages: layoutApplied.requiredPackages,
+          );
+          defaultFileName = '$baseStem.zip';
+        } else {
+          final rendered = ExportTemplateEngine.renderLatexWithSingleTemplate(
+            ltx.preambleTex,
+            effectiveBodyTex,
+            title: metaTitle,
+            author: metaAuthor,
+            date: metaDate,
+            placeholderToken: ltx.placeholderToken,
+            requiredPackages: layoutApplied.requiredPackages,
+          );
+          outBytes = Uint8List.fromList(utf8.encode(rendered));
+          defaultFileName = '$baseStem.tex';
+        }
+      } else {
+        final renderedStandalone = DocumentLayoutEngine.injectLatexRequiredPackages(
+          effectiveBodyTex,
+          layoutApplied.requiredPackages,
+        );
+        outBytes = Uint8List.fromList(utf8.encode(renderedStandalone));
+        defaultFileName = '$baseStem.tex';
+      }
     } else {
       final baselineSnap = snapshotsForDoc(doc.id).firstOrNull;
       final baseline = baselineSnap != null ? _cas.get(baselineSnap.markdownHash) : null;
-      final bytes = OoxmlEngine.exportToDocx(
+      final wordTpl = (selectedTpl != null && selectedTpl.kind == 'word') ? selectedTpl : null;
+      final tplBytes = (wordTpl?.word?.baseDocxCasHash != null)
+          ? _cas.getBytes(wordTpl!.word!.baseDocxCasHash!)
+          : null;
+
+      outBytes = OoxmlEngine.exportToDocx(
         baseDocxBase64: doc.baseDocxBase64,
         coverXmlNodes: doc.coverXmlNodes,
         bodyText: doc.activeText,
         format: doc.activeFormat,
         citationsSidecar: doc.citationsSidecar,
+        sectionBreaksSidecar: doc.sectionBreaksSidecar,
+        layoutSidecar: doc.layoutSidecar,
         mode: mode == 'redline' ? 'redline' : 'clean',
         baselineText: baseline,
+        title: doc.title,
+        exportTemplate: wordTpl,
+        templateBaseDocxBytes: tplBytes,
+        coverPolicy: coverPolicy,
+        corePropertiesOverride: corePropertiesOverride,
+        tableStylePresets: _tableStylePresets,
+        tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
+        longQuoteConfig: _longQuoteConfig,
+        longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
       );
       final suffix = mode == 'redline' ? '_redline' : '_with_cover';
-      outFile = File('$dir${Platform.pathSeparator}$safeName$suffix.docx');
-      await outFile.writeAsBytes(bytes);
+      defaultFileName = '$baseStem$suffix.docx';
     }
 
-    await Share.shareXFiles([XFile(outFile.path)], text: doc.title);
-    showToast(_settings.locale.isZh ? '已导出：${outFile.path}' : 'Exported ${outFile.path}');
+    final rawCustom = customFileName?.trim() ?? '';
+    final sanitizedCustom = rawCustom.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+    final fileName = sanitizedCustom.isNotEmpty ? sanitizedCustom : defaultFileName;
+
+    final appDir = _resolvedBackupDir.isNotEmpty ? _resolvedBackupDir : Directory.systemTemp.path;
+
+    if (shareAfter) {
+      final outFile = File('$appDir${Platform.pathSeparator}$fileName');
+      await outFile.writeAsBytes(outBytes);
+      await Share.shareXFiles([XFile(outFile.path)], text: doc.title);
+      showToast(isZh ? '已导出并调起分享：${outFile.path}' : 'Exported & shared: ${outFile.path}');
+      return true;
+    }
+
+    final effectiveDir = (targetDir ?? _settings.lastExportDir ?? '').trim();
+    if (effectiveDir.isNotEmpty) {
+      try {
+        final dirObj = Directory(effectiveDir);
+        if (!await dirObj.exists()) {
+          await dirObj.create(recursive: true);
+        }
+        final outFile = File('$effectiveDir${Platform.pathSeparator}$fileName');
+        await outFile.writeAsBytes(outBytes);
+        showToast(isZh ? '已导出至：${outFile.path}' : 'Exported to ${outFile.path}');
+        return true;
+      } catch (_) {
+        // Fallback to OS native Save As picker if direct filesystem write is restricted
+      }
+    }
+
+    try {
+      final savedPath = await FilePicker.platform.saveFile(
+        dialogTitle: isZh ? '选择保存位置与导出目录' : 'Choose Export Location',
+        fileName: fileName,
+        bytes: outBytes,
+      );
+      if (savedPath == null) {
+        return false;
+      }
+      final parentDir = File(savedPath).parent.path;
+      if (parentDir.isNotEmpty) {
+        updateSettings(_settings.copyWith(lastExportDir: parentDir));
+      }
+      showToast(isZh ? '已导出至：$savedPath' : 'Exported to $savedPath');
+      return true;
+    } catch (_) {
+      final outFile = File('$appDir${Platform.pathSeparator}$fileName');
+      await outFile.writeAsBytes(outBytes);
+      await Share.shareXFiles([XFile(outFile.path)], text: doc.title);
+      showToast(isZh ? '已导出：${outFile.path}' : 'Exported ${outFile.path}');
+      return true;
+    }
+  }
+
+  Future<void> exportActiveDocument(String mode) async {
+    await exportActiveDocumentWithOptions(
+      mode: mode,
+      targetDir: _settings.lastExportDir,
+      shareAfter: _settings.lastExportDir == null || _settings.lastExportDir!.isEmpty,
+    );
+  }
+
+  // Export Templates & Self-Contained Backup / Restore (Phase 2)
+  void upsertExportTemplate(ExportTemplate tpl) {
+    final idx = _exportTemplates.indexWhere((t) => t.id == tpl.id);
+    if (idx >= 0) {
+      _exportTemplates[idx] = tpl;
+    } else {
+      _exportTemplates.insert(0, tpl);
+    }
+    _scheduleAutosave();
+    showToast(_settings.locale.isZh ? '已保存导出模板：${tpl.name}' : 'Saved template: ${tpl.name}');
+    notifyListeners();
+  }
+
+  void deleteExportTemplate(String id) {
+    _exportTemplates.removeWhere((t) => t.id == id);
+    _scheduleAutosave();
+    showToast(_settings.locale.isZh ? '已删除导出模板' : 'Deleted export template');
+    notifyListeners();
+  }
+
+  void duplicateExportTemplate(ExportTemplate tpl) {
+    final now = DateTime.now().toIso8601String();
+    final copy = tpl.copyWith(
+      id: 'tpl_copy_${const Uuid().v4().substring(0, 8)}',
+      name: '${tpl.name} (${_settings.locale.isZh ? '副本' : 'Copy'})',
+      isBuiltin: false,
+      createdAt: now,
+      updatedAt: now,
+    );
+    _exportTemplates.insert(0, copy);
+    _scheduleAutosave();
+    showToast(_settings.locale.isZh ? '已复制模板：${copy.name}' : 'Duplicated template');
+    notifyListeners();
+  }
+
+  // Table Style Presets & Long Quote Rules (Phase 3)
+  void upsertTableStylePreset(TableStylePreset preset) {
+    final idx = _tableStylePresets.indexWhere((p) => p.id == preset.id);
+    if (idx >= 0) {
+      _tableStylePresets[idx] = preset;
+    } else {
+      _tableStylePresets.insert(0, preset);
+    }
+    _scheduleAutosave();
+    showToast(_settings.locale.isZh ? '已保存表格预设：${preset.name}' : 'Saved table preset');
+    notifyListeners();
+  }
+
+  void deleteTableStylePreset(String id) {
+    _tableStylePresets.removeWhere((p) => p.id == id);
+    _scheduleAutosave();
+    showToast(_settings.locale.isZh ? '已删除表格预设' : 'Deleted table preset');
+    notifyListeners();
+  }
+
+  void duplicateTableStylePreset(TableStylePreset preset) {
+    final now = DateTime.now().toIso8601String();
+    final copy = preset.copyWith(
+      id: 'tbl_preset_${const Uuid().v4().substring(0, 8)}',
+      name: '${preset.name} (${_settings.locale.isZh ? '副本' : 'Copy'})',
+      isBuiltin: false,
+      source: 'custom',
+      createdAt: now,
+      updatedAt: now,
+    );
+    _tableStylePresets.insert(0, copy);
+    _scheduleAutosave();
+    showToast(_settings.locale.isZh ? '已复制表格预设：${copy.name}' : 'Duplicated preset');
+    notifyListeners();
+  }
+
+  Future<({List<TableStylePreset> presets, String? error})> pickAndExtractTablePresetsFromDocx() async {
+    final isZh = _settings.locale.isZh;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['docx', 'doc'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) {
+      return (presets: const <TableStylePreset>[], error: null);
+    }
+    final file = result.files.first;
+    final bytes = file.bytes ?? (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null) {
+      return (presets: const <TableStylePreset>[], error: isZh ? '无法读取所选文件' : 'Could not read file');
+    }
+    final isZip = bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        bytes[2] == 0x03 &&
+        bytes[3] == 0x04;
+    if (file.name.toLowerCase().endsWith('.doc') && !isZip) {
+      return (
+        presets: const <TableStylePreset>[],
+        error: isZh
+            ? '移动端暂不支持直接解析旧版 .doc，请先另存为 .docx 后再导入提取表格样式。'
+            : 'Please Save As .docx first.',
+      );
+    }
+    try {
+      final extracted = TableQuoteEngine.extractTablePresetsFromDocx(
+        bytes,
+        sourceFileName: file.name,
+      );
+      for (final p in extracted) {
+        upsertTableStylePreset(p);
+      }
+      return (presets: extracted, error: null);
+    } catch (e) {
+      return (presets: const <TableStylePreset>[], error: e.toString());
+    }
+  }
+
+  List<TableStylePreset> extractTablePresetsFromActiveDoc() {
+    final doc = activeDoc;
+    if (doc == null || doc.baseDocxBase64 == null || doc.baseDocxBase64!.isEmpty) {
+      return const [];
+    }
+    final bytes = Uint8List.fromList(base64Decode(doc.baseDocxBase64!));
+    final extracted = TableQuoteEngine.extractTablePresetsFromDocx(
+      bytes,
+      sourceFileName: doc.sourceFileName,
+    );
+    for (final p in extracted) {
+      upsertTableStylePreset(p);
+    }
+    return extracted;
+  }
+
+  void updateLongQuoteConfig(LongQuoteConfig next) {
+    _longQuoteConfig = next;
+    _scheduleAutosave();
+    showToast(_settings.locale.isZh ? '已保存长引用规则与排版样式' : 'Saved long quote config');
+    notifyListeners();
+  }
+
+  Future<({LongQuoteStyleSpec? style, String? error})> extractLongQuoteStyleFromPickedDocx() async {
+    final isZh = _settings.locale.isZh;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['docx', 'doc'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) return (style: null, error: null);
+    final file = result.files.first;
+    final bytes = file.bytes ?? (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null) return (style: null, error: isZh ? '无法读取文件' : 'Could not read file');
+    final isZip = bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        bytes[2] == 0x03 &&
+        bytes[3] == 0x04;
+    if (file.name.toLowerCase().endsWith('.doc') && !isZip) {
+      return (
+        style: null,
+        error: isZh ? '请先将 .doc 另存为 .docx 后再导入提取。' : 'Please Save As .docx first.',
+      );
+    }
+    try {
+      final style = TableQuoteEngine.extractLongQuoteStyleFromDocx(bytes);
+      return (style: style, error: null);
+    } catch (e) {
+      return (style: null, error: e.toString());
+    }
+  }
+
+  LongQuoteStyleSpec? extractLongQuoteStyleFromActiveDoc() {
+    final doc = activeDoc;
+    if (doc == null || doc.baseDocxBase64 == null || doc.baseDocxBase64!.isEmpty) {
+      return null;
+    }
+    final bytes = Uint8List.fromList(base64Decode(doc.baseDocxBase64!));
+    return TableQuoteEngine.extractLongQuoteStyleFromDocx(bytes);
+  }
+
+  void updateActiveDocExportOverrides({
+    Map<String, String>? tablePresetOverrides,
+    Map<String, String>? longQuoteOverrides,
+  }) {
+    final doc = activeDoc;
+    if (doc == null) return;
+    final idx = _documents.indexWhere((d) => d.id == doc.id);
+    if (idx < 0) return;
+    _documents[idx] = doc.copyWith(
+      tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
+      longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
+    );
+    _scheduleAutosave();
+    notifyListeners();
+  }
+
+  WordTemplateInspectionResult? inspectCurrentDocForTemplate() {
+    final doc = activeDoc;
+    if (doc == null || doc.baseDocxBase64 == null || doc.baseDocxBase64!.isEmpty) {
+      return null;
+    }
+    final bytes = Uint8List.fromList(base64Decode(doc.baseDocxBase64!));
+    return ExportTemplateEngine.inspectDocxForTemplate(
+      bytes,
+      sourceFileName: doc.sourceFileName,
+    );
+  }
+
+  WordTemplateInspectionResult? reinspectWordTemplate(ExportTemplate tpl) {
+    final hash = tpl.word?.baseDocxCasHash;
+    if (hash == null) return null;
+    final bytes = _cas.getBytes(hash);
+    if (bytes == null) return null;
+    return ExportTemplateEngine.inspectDocxForTemplate(
+      bytes,
+      sourceFileName: tpl.word?.sourceFileName ?? '${tpl.name}.docx',
+    );
+  }
+
+  Future<({WordTemplateInspectionResult? inspection, String? error})> pickWordTemplateFile() async {
+    final isZh = _settings.locale.isZh;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['docx', 'doc'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) {
+      return (inspection: null, error: null);
+    }
+    final file = result.files.first;
+    final bytes = file.bytes ?? (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null) {
+      return (inspection: null, error: isZh ? '无法读取所选文件' : 'Could not read selected file');
+    }
+    final lower = file.name.toLowerCase();
+    final isZip = bytes.length >= 4 &&
+        bytes[0] == 0x50 &&
+        bytes[1] == 0x4B &&
+        bytes[2] == 0x03 &&
+        bytes[3] == 0x04;
+    if (lower.endsWith('.doc') && !isZip) {
+      return (
+        inspection: null,
+        error: isZh
+            ? '移动端暂不支持自动转换旧版 .doc 模板，请先在 WPS Office 或 Microsoft Word 中将学校模板「另存为 .docx」后再导入。'
+            : 'Legacy .doc cannot be converted automatically on mobile. Please Save As .docx in Word/WPS first.',
+      );
+    }
+    try {
+      final inspection = ExportTemplateEngine.inspectDocxForTemplate(
+        bytes,
+        sourceFileName: file.name,
+      );
+      return (inspection: inspection, error: null);
+    } catch (e) {
+      return (inspection: null, error: e.toString());
+    }
+  }
+
+  Future<
+      ({
+        String mode,
+        String name,
+        String description,
+        String preambleTex,
+        LatexZipInspectionResult? zipInspection,
+        String? error,
+      })?> pickAndImportLatexTemplate() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['tex', 'zip'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) return null;
+    final file = result.files.first;
+    final bytes = file.bytes ?? (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null) return null;
+    final lower = file.name.toLowerCase();
+    if (lower.endsWith('.zip')) {
+      try {
+        final inspection = ExportTemplateEngine.inspectLatexZipTemplate(
+          bytes,
+          sourceFileName: file.name,
+        );
+        return (
+          mode: 'zip-bundle',
+          name: file.name.replaceAll(RegExp(r'\.zip$', caseSensitive: false), ''),
+          description: 'LaTeX .zip (${inspection.clsFiles.join(', ')})',
+          preambleTex: inspection.entryTexContent,
+          zipInspection: inspection,
+          error: null,
+        );
+      } catch (e) {
+        return (
+          mode: 'zip-bundle',
+          name: file.name,
+          description: '',
+          preambleTex: '',
+          zipInspection: null,
+          error: e.toString(),
+        );
+      }
+    }
+    final text = utf8.decode(bytes, allowMalformed: true);
+    return (
+      mode: 'single-tex',
+      name: file.name.replaceAll(RegExp(r'\.tex$', caseSensitive: false), ''),
+      description: _settings.locale.isZh ? '导入自 .tex 文件' : 'Imported from .tex',
+      preambleTex: text,
+      zipInspection: null,
+      error: null,
+    );
+  }
+
+  Future<bool> exportFullWorkspaceBackup() async {
+    _flushDirtyFormatSyncs(notify: false);
+    final isZh = _settings.locale.isZh;
+    final now = DateTime.now().toIso8601String();
+    final state = PersistedWorkspaceState(
+      savedAt: now,
+      activeSpaceId: _activeSpaceId,
+      activeDocId: _activeDocId,
+      documents: _documents,
+      branches: _branches,
+      snapshots: _snapshots,
+      darlings: _darlings,
+      motivations: _motivations,
+      linkedAssets: _linkedAssets,
+      writingActivity: _writingActivity,
+      casObjects: _cas.exportAll(),
+      exportTemplates: _exportTemplates,
+      tableStylePresets: _tableStylePresets,
+      longQuoteConfig: _longQuoteConfig,
+    );
+    final raw = state.toRawJson();
+    final bytes = Uint8List.fromList(utf8.encode(raw));
+    final stamp = now.substring(0, 19).replaceAll(RegExp(r'[:T]'), '-');
+    final fileName = 'arcvault-full-backup-$stamp.json';
+
+    try {
+      final savedPath = await FilePicker.platform.saveFile(
+        dialogTitle: isZh ? '导出全量自包含备份 (.json)' : 'Export Full Backup',
+        fileName: fileName,
+        bytes: bytes,
+      );
+      if (savedPath != null) {
+        showToast(isZh
+            ? '已导出全量备份（含 ${_exportTemplates.length} 个模板、${_tableStylePresets.length} 个表格预设）：$savedPath'
+            : 'Exported full backup: $savedPath');
+        return true;
+      }
+    } catch (_) {
+      // Fallback to share sheet on mobile platforms
+    }
+
+    final appDir = _resolvedBackupDir.isNotEmpty ? _resolvedBackupDir : Directory.systemTemp.path;
+    final outFile = File('$appDir${Platform.pathSeparator}$fileName');
+    await outFile.writeAsBytes(bytes);
+    await Share.shareXFiles([XFile(outFile.path)], text: 'ArcVault Full Backup');
+    showToast(isZh
+        ? '已导出全量自包含备份（含 ${_exportTemplates.length} 个模板）'
+        : 'Exported full backup (${_exportTemplates.length} templates)');
+    return true;
+  }
+
+  Future<bool> restoreWorkspaceFromBackupFile() async {
+    final isZh = _settings.locale.isZh;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) return false;
+    final file = result.files.first;
+    final bytes = file.bytes ?? (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null) return false;
+    final raw = utf8.decode(bytes, allowMalformed: true);
+    final restored = PersistedWorkspaceState.tryParse(raw);
+    if (restored == null) {
+      showToast(isZh ? '备份文件格式无效，无法恢复' : 'Invalid backup file');
+      return false;
+    }
+
+    _cas = CasObjectStore(restored.casObjects);
+    _documents
+      ..clear()
+      ..addAll(restored.documents);
+    _branches
+      ..clear()
+      ..addAll(restored.branches);
+    _snapshots
+      ..clear()
+      ..addAll(restored.snapshots);
+    _darlings
+      ..clear()
+      ..addAll(restored.darlings);
+    _motivations
+      ..clear()
+      ..addAll(restored.motivations);
+    _linkedAssets
+      ..clear()
+      ..addAll(restored.linkedAssets);
+    _writingActivity
+      ..clear()
+      ..addAll(restored.writingActivity);
+    _exportTemplates
+      ..clear()
+      ..addAll(restored.exportTemplates);
+    _tableStylePresets
+      ..clear()
+      ..addAll(restored.tableStylePresets);
+    if (restored.longQuoteConfig != null) {
+      _longQuoteConfig = restored.longQuoteConfig!;
+    }
+    _activeSpaceId = restored.activeSpaceId;
+    _activeDocId = restored.activeDocId ??
+        (restored.documents.isNotEmpty ? restored.documents.first.id : null);
+    _lastBackupAt = restored.savedAt;
+
+    await runManualBackup();
+    showToast(isZh
+        ? '已恢复工作区：${restored.documents.length} 篇文档 · ${restored.exportTemplates.length} 个模板 · ${restored.tableStylePresets.length} 个表格预设'
+        : 'Restored ${restored.documents.length} docs & ${restored.exportTemplates.length} templates');
+    notifyListeners();
+    return true;
   }
 
   // Trash (permanent retention, never auto-purged)
@@ -1347,6 +2014,123 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void updateActiveDocumentLayoutSidecar(DocumentLayoutSidecar sidecar) {
+    final doc = activeDoc;
+    if (doc == null) return;
+    _replaceDocument(doc.copyWith(
+      layoutSidecar: sidecar,
+      updatedAt: DateTime.now().toIso8601String(),
+    ));
+    _scheduleAutosave();
+  }
+
+  String? insertStructureAnchor({
+    required String kind, // 'page-break' | 'section-break' | 'toc'
+    String breakType = 'nextPage',
+    int? cursorOffset,
+  }) {
+    final doc = activeDoc;
+    if (doc == null || doc.isSealed) return null;
+    final current = doc.activeText;
+    final ensured = DocumentLayoutEngine.ensureDocumentLayoutSidecar(
+      doc.layoutSidecar,
+      current,
+      isZh: _settings.locale.isZh,
+    );
+
+    String? createdId;
+    late final String token;
+    var nextSidecar = ensured;
+    if (kind == 'page-break') {
+      token = DocumentLayoutEngine.buildPageBreakAnchor(doc.activeFormat);
+    } else if (kind == 'section-break') {
+      final secId = DocumentLayoutEngine.generateNextSectionId(current, ensured);
+      createdId = secId;
+      token = DocumentLayoutEngine.buildSectionBreakAnchor(secId, breakType, doc.activeFormat);
+      nextSidecar = ensured.copyWith(
+        sections: [
+          ...ensured.sections,
+          DocumentLayoutEngine.createDefaultSectionConfig(
+            id: secId,
+            breakType: breakType,
+          ),
+        ],
+      );
+    } else {
+      final tocId = DocumentLayoutEngine.generateNextTocId(current, ensured);
+      createdId = tocId;
+      token = DocumentLayoutEngine.buildTocAnchor(tocId, doc.activeFormat);
+      nextSidecar = ensured.copyWith(
+        tocBlocks: [
+          ...ensured.tocBlocks,
+          DocumentLayoutEngine.createDefaultTocConfig(
+            id: tocId,
+            isZh: _settings.locale.isZh,
+          ),
+        ],
+      );
+    }
+
+    final safeOffset = (cursorOffset ?? current.length).clamp(0, current.length);
+    final before = current.substring(0, safeOffset);
+    final after = current.substring(safeOffset);
+    final leadingGap = before.isEmpty
+        ? ''
+        : (before.endsWith('\n\n')
+            ? ''
+            : (before.endsWith('\n') ? '\n' : '\n\n'));
+    final trailingGap = after.isEmpty
+        ? ''
+        : (after.startsWith('\n\n')
+            ? ''
+            : (after.startsWith('\n') ? '\n' : '\n\n'));
+    final nextText = '$before$leadingGap$token$trailingGap$after';
+
+    _replaceDocument(doc.copyWith(layoutSidecar: nextSidecar));
+    updateActiveDocumentText(nextText);
+    return createdId;
+  }
+
+  void deleteStructureAnchor(int fromOffset, int toOffset) {
+    final doc = activeDoc;
+    if (doc == null || doc.isSealed) return;
+    final nextText = DocumentLayoutEngine.removeAnchorFromText(
+      doc.activeText,
+      fromOffset,
+      toOffset,
+    );
+    updateActiveDocumentText(nextText);
+  }
+
+  void updateSectionBreakTypeInActiveDoc(String sectionId, String nextBreakType) {
+    final doc = activeDoc;
+    if (doc == null || doc.isSealed) return;
+    final ensured = DocumentLayoutEngine.ensureDocumentLayoutSidecar(
+      doc.layoutSidecar,
+      doc.activeText,
+      isZh: _settings.locale.isZh,
+    );
+    final updatedSections = ensured.sections
+        .map((s) => s.id == sectionId
+            ? s.copyWith(breakType: nextBreakType, customized: true)
+            : s)
+        .toList();
+    final nextText = DocumentLayoutEngine.updateSectionBreakAnchorType(
+      doc.activeText,
+      sectionId,
+      nextBreakType,
+      doc.activeFormat,
+    );
+    _replaceDocument(doc.copyWith(
+      layoutSidecar: ensured.copyWith(sections: updatedSections),
+    ));
+    if (nextText != doc.activeText) {
+      updateActiveDocumentText(nextText);
+    } else {
+      _scheduleAutosave();
+    }
+  }
+
   void _replaceDocument(ArchiveDocument updated) {
     final idx = _documents.indexWhere((d) => d.id == updated.id);
     if (idx >= 0) {
@@ -1377,6 +2161,9 @@ class AppController extends ChangeNotifier {
       linkedAssets: _linkedAssets,
       writingActivity: _writingActivity,
       casObjects: _cas.exportAll(),
+      exportTemplates: _exportTemplates,
+      tableStylePresets: _tableStylePresets,
+      longQuoteConfig: _longQuoteConfig,
     );
     try {
       await WorkspaceStorage.saveWorkspaceBackup(state, _settings);

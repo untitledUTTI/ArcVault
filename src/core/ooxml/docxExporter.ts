@@ -7,14 +7,60 @@ import {
   type Node as XmlNode,
 } from '@xmldom/xmldom';
 import { latexToOmmlXml } from './ommlToLatex';
-import { base64ToUint8, INSERTION_ANCHOR_TOKEN } from './docxParser';
+import { base64ToUint8, sliceBodyChildXmls } from './docxParser';
+import {
+  applyCorePropertiesToZip,
+  migrateCoverResourcesAcrossPackages,
+  synthesizePPrXml,
+  synthesizeRPrXml,
+  upsertTemplateStylesInZip,
+} from './templateEngine';
+import {
+  analyzeLongQuotes,
+  buildStyledTableXml,
+  classifyEditedBlock,
+  DEFAULT_LONG_QUOTE_CONFIG,
+  getAllTableStylePresets,
+  normalizeBodyLines,
+  synthesizeLongQuotePPrXml,
+  synthesizeLongQuoteRPrXml,
+  upsertLongQuoteStyleInZip,
+  upsertTableStyleInZip,
+  type ParsedEditBlock,
+} from './tableQuoteEngine';
 import type {
   CitationSidecarEntry,
+  DocumentLayoutSidecar,
+  DocumentSectionConfig,
   DocxBlockStyleEntry,
+  DocxCoreProperties,
+  DocxSectionBreakEntry,
+  DocxSectionBreakType,
   DocxStyleSidecar,
   DocxStyledRun,
   EditorFormat,
+  ExportCoverPolicy,
+  ExportTemplate,
+  LongQuoteConfig,
+  LongQuoteOverrideDecision,
+  LongQuoteStyleSpec,
+  TableStylePreset,
+  WordParagraphRoleKey,
+  WordParagraphStyleSpec,
 } from '../../types/archive';
+import {
+  buildSectPrXml,
+  buildTocFieldXml,
+  createDefaultSectionConfig,
+  createDefaultTocConfig,
+  DEFAULT_SECTION_ID,
+  ensureDocumentLayoutSidecar,
+  ensureSettingsXmlFlags,
+  extractDocumentHeadingsForToc,
+  hasCustomizedLayoutSections,
+  registerSectionHeaderFooterParts,
+  type TocHeadingEntry,
+} from './documentLayoutEngine';
 
 export interface ExportDocxParams {
   baseDocxBase64?: string;
@@ -22,11 +68,21 @@ export interface ExportDocxParams {
   bodyText: string;
   format: EditorFormat;
   citationsSidecar: CitationSidecarEntry[];
+  sectionBreaksSidecar?: DocxSectionBreakEntry[];
+  layoutSidecar?: DocumentLayoutSidecar;
   styleSidecar?: DocxStyleSidecar;
   mode: 'clean' | 'redline';
   baselineText?: string;
   author?: string;
   title?: string;
+  exportTemplate?: ExportTemplate;
+  templateBaseDocxBase64?: string;
+  coverPolicy?: ExportCoverPolicy;
+  corePropertiesOverride?: DocxCoreProperties;
+  tableStylePresets?: TableStylePreset[];
+  tablePresetOverrides?: Record<string, string>;
+  longQuoteConfig?: LongQuoteConfig;
+  longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
 }
 
 function escapeXml(str: string): string {
@@ -363,94 +419,6 @@ function renderStyledInlineToOoxml(
   return xml || makeRunXml('', defaultRPrXml);
 }
 
-function normalizeBodyLines(bodyText: string): string[] {
-  const cleaned = bodyText.replaceAll(INSERTION_ANCHOR_TOKEN, '');
-  return cleaned.split(/\n{2,}/);
-}
-
-interface ParsedEditBlock {
-  raw: string;
-  trimmed: string;
-  kind: DocxBlockStyleEntry['kind'];
-  headingLevel?: number;
-  content: string;
-  tableRows?: string[][];
-}
-
-function parseTableRowsFromMarkdown(trimmed: string): string[][] {
-  return trimmed
-    .split('\n')
-    .map((r) => r.trim())
-    .filter((r) => r.startsWith('|'))
-    .map((r) =>
-      r
-        .slice(1, -1)
-        .split('|')
-        .map((c) => c.trim()),
-    )
-    .filter((cells) => !cells.every((c) => /^:?-+:?$/.test(c)));
-}
-
-function classifyEditedBlock(block: string, format: EditorFormat): ParsedEditBlock | null {
-  const trimmed = block.trim();
-  if (!trimmed) return null;
-  if (/^\[\^fn\d+\]:/.test(trimmed) || /^%\s*\[Footnote/.test(trimmed)) {
-    return null;
-  }
-  if (trimmed.startsWith('$$') && trimmed.endsWith('$$')) {
-    return {
-      raw: block,
-      trimmed,
-      kind: 'math-block',
-      content: trimmed.slice(2, -2).trim(),
-    };
-  }
-  if (format === 'markdown' && trimmed.startsWith('|')) {
-    const rows = parseTableRowsFromMarkdown(trimmed);
-    if (rows.length > 0) {
-      return {
-        raw: block,
-        trimmed,
-        kind: 'table',
-        content: trimmed,
-        tableRows: rows,
-      };
-    }
-  }
-
-  if (format === 'markdown') {
-    const hm = trimmed.match(/^(#{1,6})\s+(.+)$/s);
-    if (hm) {
-      return {
-        raw: block,
-        trimmed,
-        kind: 'heading',
-        headingLevel: hm[1].length,
-        content: hm[2],
-      };
-    }
-  } else {
-    const lm = trimmed.match(/^\\(section|subsection|subsubsection)\{(.+)\}$/s);
-    if (lm) {
-      const lvl = lm[1] === 'section' ? 1 : lm[1] === 'subsection' ? 2 : 3;
-      return {
-        raw: block,
-        trimmed,
-        kind: 'heading',
-        headingLevel: lvl,
-        content: lm[2],
-      };
-    }
-  }
-
-  return {
-    raw: block,
-    trimmed,
-    kind: 'paragraph',
-    content: trimmed,
-  };
-}
-
 function bigramSimilarity(a: string, b: string): number {
   const s1 = a.trim();
   const s2 = b.trim();
@@ -591,8 +559,16 @@ function patchOriginalTableXml(
   try {
     const parser = new DOMParser();
     const serializer = new XMLSerializer();
-    const doc = parser.parseFromString(rawTableXml, 'application/xml');
-    const tblEl = doc.documentElement;
+    const wrappedXml = rawTableXml.includes('xmlns:w=')
+      ? rawTableXml
+      : `<w:document xmlns:w="${W_NS}" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">${rawTableXml}</w:document>`;
+    const doc = parser.parseFromString(wrappedXml, 'application/xml');
+    const tblEl =
+      localName(doc.documentElement) === 'tbl'
+        ? doc.documentElement
+        : doc.documentElement
+          ? childElements(doc.documentElement).find((c) => localName(c) === 'tbl')
+          : undefined;
     if (!tblEl || localName(tblEl) !== 'tbl') return null;
 
     const origTrs = childElements(tblEl).filter((c) => localName(c) === 'tr');
@@ -717,10 +693,42 @@ function patchOriginalTableXml(
   }
 }
 
+function buildFallbackSectPrXml(
+  breakType: DocxSectionBreakType,
+  bodySectPrXml: string,
+): string {
+  const pgSzMatch = bodySectPrXml.match(/<(?:w:)?pgSz\b[^>]*\/>/);
+  const pgMarMatch = bodySectPrXml.match(/<(?:w:)?pgMar\b[^>]*\/>/);
+  const colsMatch = bodySectPrXml.match(/<(?:w:)?cols\b[^>]*\/>/);
+  const docGridMatch = bodySectPrXml.match(/<(?:w:)?docGrid\b[^>]*\/>/);
+  const parts = [
+    `<w:type w:val="${breakType}"/>`,
+    pgSzMatch?.[0] ?? '',
+    pgMarMatch?.[0] ?? '',
+    colsMatch?.[0] ?? '',
+    docGridMatch?.[0] ?? '',
+  ].filter(Boolean);
+  return `<w:sectPr>${parts.join('')}</w:sectPr>`;
+}
+
+function resolveSpecXml(spec?: WordParagraphStyleSpec): { pPr: string; rPr?: string } {
+  if (!spec) return { pPr: '' };
+  const pPr = spec.rawPPrXml || synthesizePPrXml(spec);
+  const rPr = spec.rawRPrXml || synthesizeRPrXml(spec) || undefined;
+  return { pPr, rPr };
+}
+
 function buildBlockXml(params: {
   block: ParsedEditBlock;
   matched?: DocxBlockStyleEntry;
   styleSidecar?: DocxStyleSidecar;
+  exportTemplate?: ExportTemplate;
+  sectionBreaksMap: Map<string, DocxSectionBreakEntry>;
+  bodySectPrXml: string;
+  overrideSectPrXml?: string;
+  layoutSidecar?: DocumentLayoutSidecar;
+  headingsForToc?: TocHeadingEntry[];
+  onUsedToc?: () => void;
   format: EditorFormat;
   citationMap: Map<string, CitationSidecarEntry>;
   mode: 'clean' | 'redline';
@@ -729,11 +737,27 @@ function buildBlockXml(params: {
   nextRevId: () => number;
   nowIso: string;
   hasFootnotesPart: boolean;
+  tableKey?: string;
+  tablePresetMap: Map<string, TableStylePreset>;
+  tablePresetOverrides?: Record<string, string>;
+  onUsedTablePreset?: (preset: TableStylePreset) => void;
+  isEffectiveLongQuote: boolean;
+  isExcludedExplicitQuote: boolean;
+  preferTemplateQuoteStyle: boolean;
+  customLongQuoteStyle?: LongQuoteStyleSpec;
+  onUsedCustomLongQuoteStyle?: () => void;
 }): string {
   const {
     block,
     matched,
     styleSidecar,
+    exportTemplate,
+    sectionBreaksMap,
+    bodySectPrXml,
+    overrideSectPrXml,
+    layoutSidecar,
+    headingsForToc = [],
+    onUsedToc,
     format,
     citationMap,
     mode,
@@ -742,11 +766,62 @@ function buildBlockXml(params: {
     nextRevId,
     nowIso,
     hasFootnotesPart,
+    tableKey,
+    tablePresetMap,
+    tablePresetOverrides,
+    onUsedTablePreset,
+    isEffectiveLongQuote,
+    isExcludedExplicitQuote,
+    preferTemplateQuoteStyle,
+    customLongQuoteStyle,
+    onUsedCustomLongQuoteStyle,
   } = params;
+
+  const wordTpl = exportTemplate?.kind === 'word' ? exportTemplate.word : undefined;
+  const hasWordTemplate = Boolean(wordTpl);
+
+  if (block.kind === 'page-break') {
+    if (mode === 'clean' && matched?.kind === 'page-break' && matched.rawXml) {
+      return matched.rawXml;
+    }
+    return '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  }
+
+  if (block.kind === 'toc') {
+    onUsedToc?.();
+    const tid = block.tocId || 'toc-1';
+    const tocCfg =
+      layoutSidecar?.tocBlocks.find((t) => t.id === tid) ??
+      createDefaultTocConfig(tid);
+    const effectiveCfg = {
+      ...tocCfg,
+      minLevel: block.tocMinLevel ?? tocCfg.minLevel,
+      maxLevel: block.tocMaxLevel ?? tocCfg.maxLevel,
+    };
+    return buildTocFieldXml(effectiveCfg, headingsForToc);
+  }
+
+  if (block.kind === 'section-break') {
+    if (overrideSectPrXml) {
+      return `<w:p><w:pPr>${overrideSectPrXml}</w:pPr></w:p>`;
+    }
+    const entry = block.sectionId ? sectionBreaksMap.get(block.sectionId) : undefined;
+    if (entry?.sectPrXml) {
+      return `<w:p><w:pPr>${entry.sectPrXml}</w:pPr></w:p>`;
+    }
+    if (mode === 'clean' && matched?.kind === 'section-break' && matched.rawXml) {
+      return matched.rawXml;
+    }
+    const sectXml = buildFallbackSectPrXml(
+      block.sectionBreakType ?? 'nextPage',
+      bodySectPrXml,
+    );
+    return `<w:p><w:pPr>${sectXml}</w:pPr></w:p>`;
+  }
 
   // 1. Display math block
   if (block.kind === 'math-block') {
-    if (mode === 'clean' && matched && matched.originalBlockText === block.trimmed) {
+    if (mode === 'clean' && !hasWordTemplate && matched && matched.originalBlockText === block.trimmed) {
       return matched.rawXml;
     }
     const pPr = matched?.pPrXml ?? '';
@@ -755,7 +830,42 @@ function buildBlockXml(params: {
 
   // 2. Table block
   if (block.kind === 'table' && block.tableRows && block.tableRows.length > 0) {
-    if (matched?.kind === 'table') {
+    const overridePresetId = tableKey ? tablePresetOverrides?.[tableKey] : undefined;
+    const preserveSourceTable = overridePresetId === '__source__';
+    const effectivePresetId = preserveSourceTable
+      ? undefined
+      : (overridePresetId || wordTpl?.defaultTablePresetId);
+    const activePreset = effectivePresetId ? tablePresetMap.get(effectivePresetId) : undefined;
+
+    if (activePreset) {
+      onUsedTablePreset?.(activePreset);
+      return buildStyledTableXml({
+        rows: block.tableRows,
+        preset: activePreset,
+        renderCellInline: (cellText, defaultRPrXml) =>
+          renderStyledInlineToOoxml(
+            cellText,
+            format,
+            citationMap,
+            [],
+            defaultRPrXml,
+            hasFootnotesPart,
+          ),
+      });
+    }
+
+    if (!preserveSourceTable && hasWordTemplate && wordTpl?.tableSampleXml) {
+      const tplPatched = patchOriginalTableXml(
+        wordTpl.tableSampleXml,
+        block.tableRows,
+        format,
+        citationMap,
+        hasFootnotesPart,
+      );
+      if (tplPatched) return tplPatched;
+    }
+
+    if ((preserveSourceTable || !hasWordTemplate) && matched?.kind === 'table') {
       if (
         mode === 'clean' &&
         matched.originalBlockText === block.trimmed &&
@@ -777,6 +887,9 @@ function buildBlockXml(params: {
     const colCount = Math.max(1, ...block.tableRows.map((r) => r.length));
     const colW = Math.max(800, Math.floor(9000 / colCount));
     const tblGrid = `<w:tblGrid>${`<w:gridCol w:w="${colW}"/>`.repeat(colCount)}</w:tblGrid>`;
+    const tblStyleXml = wordTpl?.tableStyleId
+      ? `<w:tblStyle w:val="${escapeXml(wordTpl.tableStyleId)}"/>`
+      : '';
     const trs = block.tableRows
       .map(
         (row) =>
@@ -788,11 +901,15 @@ function buildBlockXml(params: {
             .join('')}</w:tr>`,
       )
       .join('');
-    return `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr>${tblGrid}${trs}</w:tbl>`;
+    return `<w:tbl><w:tblPr>${tblStyleXml}<w:tblW w:w="5000" w:type="pct"/></w:tblPr>${tblGrid}${trs}</w:tbl>`;
   }
 
   // 3. Verbatim lossless return for unmodified clean paragraphs/headings without review markup
+  // Disabled when a custom Word ExportTemplate is active or long-quote state was altered.
   if (
+    !hasWordTemplate &&
+    !isEffectiveLongQuote &&
+    !isExcludedExplicitQuote &&
     mode === 'clean' &&
     matched &&
     !matched.hasReviewMarkup &&
@@ -806,7 +923,45 @@ function buildBlockXml(params: {
   let pPr = '';
   let defaultRPr: string | undefined;
 
-  if (block.kind === 'heading' && block.headingLevel) {
+  if (block.kind === 'paragraph' && isEffectiveLongQuote) {
+    const tplQuoteSpec =
+      preferTemplateQuoteStyle && wordTpl?.roleStyles.longQuote
+        ? wordTpl.roleStyles.longQuote
+        : undefined;
+    if (tplQuoteSpec) {
+      const resolved = resolveSpecXml(tplQuoteSpec);
+      pPr = resolved.pPr;
+      defaultRPr = resolved.rPr;
+    } else if (customLongQuoteStyle) {
+      pPr = synthesizeLongQuotePPrXml(customLongQuoteStyle, 'ArcLongQuote');
+      defaultRPr = synthesizeLongQuoteRPrXml(customLongQuoteStyle) || undefined;
+      onUsedCustomLongQuoteStyle?.();
+    } else if (hasWordTemplate && wordTpl) {
+      const spec = wordTpl.roleStyles.bodyIndent ?? wordTpl.roleStyles.body;
+      const resolved = resolveSpecXml(spec);
+      pPr = resolved.pPr;
+      defaultRPr = resolved.rPr;
+    }
+  } else if (hasWordTemplate && wordTpl) {
+    if (block.kind === 'heading' && block.headingLevel) {
+      const roleKey = `h${Math.min(6, Math.max(1, block.headingLevel))}` as WordParagraphRoleKey;
+      const spec = wordTpl.roleStyles[roleKey];
+      if (spec) {
+        const resolved = resolveSpecXml(spec);
+        pPr = resolved.pPr || `<w:pPr><w:pStyle w:val="Heading${block.headingLevel}"/></w:pPr>`;
+        defaultRPr = resolved.rPr;
+      } else {
+        const tpl = styleSidecar?.headingTemplates[block.headingLevel];
+        pPr = tpl?.pPrXml ?? `<w:pPr><w:pStyle w:val="Heading${block.headingLevel}"/></w:pPr>`;
+        defaultRPr = tpl?.rPrXml;
+      }
+    } else {
+      const spec = wordTpl.roleStyles.bodyIndent ?? wordTpl.roleStyles.body;
+      const resolved = resolveSpecXml(spec);
+      pPr = resolved.pPr;
+      defaultRPr = resolved.rPr;
+    }
+  } else if (block.kind === 'heading' && block.headingLevel) {
     if (matched?.kind === 'heading' && matched.headingLevel === block.headingLevel) {
       pPr = matched.pPrXml ?? `<w:pPr><w:pStyle w:val="Heading${block.headingLevel}"/></w:pPr>`;
       defaultRPr = matched.dominantRPrXml;
@@ -816,7 +971,7 @@ function buildBlockXml(params: {
       defaultRPr = tpl?.rPrXml ?? matched?.dominantRPrXml;
     }
   } else {
-    if (matched?.kind === 'paragraph') {
+    if (matched?.kind === 'paragraph' && !isExcludedExplicitQuote) {
       pPr = matched.pPrXml ?? '';
       defaultRPr = matched.dominantRPrXml;
     } else if (styleSidecar?.bodyTemplate) {
@@ -825,7 +980,11 @@ function buildBlockXml(params: {
     }
   }
 
-  const originalRuns = matched?.runs ?? [];
+  // When a Word template or long-quote override is active, do not carry over source run fonts/sizes
+  const originalRuns =
+    hasWordTemplate || isEffectiveLongQuote || isExcludedExplicitQuote
+      ? []
+      : (matched?.runs ?? []);
 
   // 5. Redline Track Changes Mode (<w:ins> / <w:del> with inherited <w:rPr>)
   if (mode === 'redline' && redlineBaseline !== undefined && redlineBaseline !== block.trimmed) {
@@ -952,6 +1111,12 @@ function extractDocumentRootTag(origDocXml?: string): string {
 
 function extractBodySectPr(origDocXml?: string): string {
   if (!origDocXml) return '<w:sectPr/>';
+  const rawChildren = sliceBodyChildXmls(origDocXml);
+  for (let i = rawChildren.length - 1; i >= 0; i--) {
+    if (rawChildren[i].localName === 'sectPr') {
+      return rawChildren[i].rawXml;
+    }
+  }
   try {
     const parser = new DOMParser();
     const serializer = new XMLSerializer();
@@ -989,9 +1154,37 @@ function computeInitialRevId(coverXmlNodes: string[], origDocXml?: string): numb
   return maxId + 1;
 }
 
+function mergeDocumentRootAttrs(
+  docOpenTag: string,
+  extraNamespaces: Record<string, string>,
+  extraIgnorable?: string,
+): string {
+  let tag = docOpenTag;
+  for (const [attr, uri] of Object.entries(extraNamespaces)) {
+    if (!new RegExp(`\\b${attr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=`).test(tag)) {
+      tag = tag.replace(/>$/, ` ${attr}="${escapeXml(uri)}">`);
+    }
+  }
+  if (extraIgnorable) {
+    const existingM = tag.match(/\bmc:Ignorable="([^"]*)"/);
+    if (existingM) {
+      const mergedTokens = Array.from(
+        new Set([...existingM[1].split(/\s+/), ...extraIgnorable.split(/\s+/)]),
+      )
+        .filter(Boolean)
+        .join(' ');
+      tag = tag.replace(/\bmc:Ignorable="[^"]*"/, `mc:Ignorable="${escapeXml(mergedTokens)}"`);
+    } else {
+      tag = tag.replace(/>$/, ` mc:Ignorable="${escapeXml(extraIgnorable)}">`);
+    }
+  }
+  return tag;
+}
+
 /**
  * Exports edited Markdown/LaTeX back into a real .docx binary:
  * - Preserves original styles.xml, media, headers/footers, root namespaces, and untouched cover XML
+ * - Supports custom Word ExportTemplate priority, cross-package cover migration, and core.xml properties
  * - Losslessly restores custom/modified paragraph styles (<w:pPr>), run fonts/bold/colors (<w:rPr>), and tables
  * - Restores Zotero/EndNote raw field XML from sidecar
  * - Supports 'redline' mode generating native Word Track Changes (<w:ins>/<w:del>)
@@ -1003,16 +1196,34 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     bodyText,
     format,
     citationsSidecar,
+    sectionBreaksSidecar = [],
+    layoutSidecar,
     styleSidecar,
     mode,
     baselineText,
     author = 'ArcVault Author',
     title = 'ArcVault Document',
+    exportTemplate,
+    templateBaseDocxBase64,
+    coverPolicy,
+    corePropertiesOverride,
+    tableStylePresets = [],
+    tablePresetOverrides,
+    longQuoteConfig,
+    longQuoteOverrides,
   } = params;
 
-  const zip = baseDocxBase64
-    ? await JSZip.loadAsync(base64ToUint8(baseDocxBase64))
+  const wordTemplate = exportTemplate?.kind === 'word' ? exportTemplate.word : undefined;
+  const usingTemplateBase = Boolean(wordTemplate && templateBaseDocxBase64);
+  const effectiveBaseB64 = usingTemplateBase ? templateBaseDocxBase64 : baseDocxBase64;
+
+  const zip = effectiveBaseB64
+    ? await JSZip.loadAsync(base64ToUint8(effectiveBaseB64))
     : await createMinimalDocxZip(title);
+
+  if (wordTemplate && !usingTemplateBase) {
+    await upsertTemplateStylesInZip(zip, wordTemplate);
+  }
 
   // Auto-heal legacy [Content_Types].xml namespace typos stored in earlier snapshots
   const ctFile = zip.file('[Content_Types].xml');
@@ -1033,13 +1244,52 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
   }
 
   const origDocXml = await zip.file('word/document.xml')?.async('string');
-  const sectPrXml = extractBodySectPr(origDocXml);
-  const docOpenTag = extractDocumentRootTag(origDocXml);
+  let sectPrXml = extractBodySectPr(origDocXml);
+  let docOpenTag = extractDocumentRootTag(origDocXml);
   const hasFootnotesPart = Boolean(zip.file('word/footnotes.xml'));
+
+  // Resolve cover policy: source-cover > template-cover > none
+  const effectiveCoverPolicy: ExportCoverPolicy =
+    coverPolicy ??
+    (coverXmlNodes.length > 0
+      ? 'source-cover'
+      : wordTemplate && wordTemplate.coverXmlNodes.length > 0
+        ? 'template-cover'
+        : 'none');
+
+  let effectiveCoverNodes: string[] = [];
+  if (effectiveCoverPolicy === 'source-cover') {
+    effectiveCoverNodes = [...coverXmlNodes];
+    if (
+      usingTemplateBase &&
+      baseDocxBase64 &&
+      templateBaseDocxBase64 !== baseDocxBase64 &&
+      effectiveCoverNodes.length > 0
+    ) {
+      const sourceZip = await JSZip.loadAsync(base64ToUint8(baseDocxBase64));
+      const migrated = await migrateCoverResourcesAcrossPackages(
+        sourceZip,
+        zip,
+        effectiveCoverNodes,
+      );
+      effectiveCoverNodes = migrated.coverXmlNodes;
+      docOpenTag = mergeDocumentRootAttrs(
+        docOpenTag,
+        migrated.extraDocNamespaces,
+        migrated.extraIgnorable,
+      );
+    }
+  } else if (effectiveCoverPolicy === 'template-cover') {
+    effectiveCoverNodes = [...(wordTemplate?.coverXmlNodes ?? [])];
+  }
 
   const citationMap = new Map<string, CitationSidecarEntry>();
   for (const c of citationsSidecar) {
     citationMap.set(c.placeholder, c);
+  }
+  const sectionBreaksMap = new Map<string, DocxSectionBreakEntry>();
+  for (const sb of sectionBreaksSidecar) {
+    sectionBreaksMap.set(sb.id, sb);
   }
 
   const rawBlocks = normalizeBodyLines(bodyText);
@@ -1053,6 +1303,62 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     ? alignBlocksToSidecar(parsedBlocks, styleSidecar.blocks)
     : [];
 
+  const ensuredLayout = ensureDocumentLayoutSidecar(layoutSidecar, bodyText);
+  const useCustomLayoutSections = hasCustomizedLayoutSections(ensuredLayout);
+  const headingsForToc = extractDocumentHeadingsForToc(bodyText, format, 1, 6);
+  let needsUpdateFields = false;
+  let needsEvenAndOdd = false;
+
+  const sectionSectPrByBreakBlockIdx = new Map<number, string>();
+  if (useCustomLayoutSections) {
+    const breakBlockIndices: number[] = [];
+    parsedBlocks.forEach((b, i) => {
+      if (b.kind === 'section-break') breakBlockIndices.push(i);
+    });
+    const sectionMap = new Map(ensuredLayout.sections.map((s) => [s.id, s]));
+    const orderedSections: DocumentSectionConfig[] = [
+      sectionMap.get(DEFAULT_SECTION_ID) ?? createDefaultSectionConfig(DEFAULT_SECTION_ID),
+    ];
+    for (const bi of breakBlockIndices) {
+      const sb = parsedBlocks[bi];
+      const existing = sb.sectionId ? sectionMap.get(sb.sectionId) : undefined;
+      if (existing) {
+        orderedSections.push({
+          ...existing,
+          breakType: existing.breakType || sb.sectionBreakType || 'nextPage',
+        });
+      } else {
+        orderedSections.push(
+          createDefaultSectionConfig(sb.sectionId || `sec-${orderedSections.length + 1}`, {
+            breakType: sb.sectionBreakType ?? 'nextPage',
+          }),
+        );
+      }
+    }
+
+    const builtSectPrs: string[] = [];
+    for (let m = 0; m < orderedSections.length; m++) {
+      const sec = orderedSections[m];
+      if (sec.differentOddEven) needsEvenAndOdd = true;
+      const regs = await registerSectionHeaderFooterParts(zip, sec, m, m === 0, { title });
+      if (regs.hasPageFields) needsUpdateFields = true;
+      builtSectPrs.push(
+        buildSectPrXml(
+          sec,
+          { headerRefs: regs.headerRefs, footerRefs: regs.footerRefs },
+          m > 0,
+        ),
+      );
+    }
+
+    for (let k = 0; k < breakBlockIndices.length; k++) {
+      sectionSectPrByBreakBlockIdx.set(breakBlockIndices[k], builtSectPrs[k]);
+    }
+    if (builtSectPrs.length > 0) {
+      sectPrXml = builtSectPrs[builtSectPrs.length - 1];
+    }
+  }
+
   const baseBlocks: string[] = [];
   if (mode === 'redline' && baselineText !== undefined) {
     for (const raw of normalizeBodyLines(baselineText)) {
@@ -1063,28 +1369,79 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
 
   const bodyXmlParts: string[] = [];
 
-  // Re-attach exact stripped cover blocks first
-  if (coverXmlNodes.length > 0) {
-    bodyXmlParts.push(...coverXmlNodes);
-    const hasBreakAlready = coverXmlNodes.some(
-      (x) => x.includes('w:type="page"') || x.includes('w:sectPr'),
+  // Re-attach resolved cover blocks first
+  if (effectiveCoverNodes.length > 0) {
+    bodyXmlParts.push(...effectiveCoverNodes);
+    const hasBreakAlready = effectiveCoverNodes.some(
+      (x) =>
+        x.includes('w:type="page"') ||
+        x.includes('<w:sectPr') ||
+        x.includes(':sectPr'),
     );
-    if (!hasBreakAlready) {
-      bodyXmlParts.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+    const firstBodyIsBreak =
+      parsedBlocks.length > 0 &&
+      (parsedBlocks[0].kind === 'page-break' || parsedBlocks[0].kind === 'section-break');
+    if (!hasBreakAlready && !firstBodyIsBreak) {
+      const firstSection = ensuredLayout.sections.find((s) => s.id === DEFAULT_SECTION_ID);
+      if (useCustomLayoutSections && firstSection?.customized) {
+        bodyXmlParts.push('<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr></w:p>');
+      } else {
+        bodyXmlParts.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+      }
     }
   }
 
-  let revCounter = computeInitialRevId(coverXmlNodes, origDocXml);
+  let revCounter = computeInitialRevId(effectiveCoverNodes, origDocXml);
   const nextRevId = () => revCounter++;
   const nowIso = formatOoxmlDate();
+
+  const allTablePresets = getAllTableStylePresets(tableStylePresets);
+  const tablePresetMap = new Map(allTablePresets.map((p) => [p.id, p]));
+  const usedTablePresets = new Map<string, TableStylePreset>();
+
+  const hasLongQuoteOverrides = Boolean(
+    longQuoteOverrides && Object.keys(longQuoteOverrides).length > 0,
+  );
+  const effectiveLongQuoteConfig =
+    longQuoteConfig ?? (hasLongQuoteOverrides ? DEFAULT_LONG_QUOTE_CONFIG : undefined);
+  const longQuoteAnalysis =
+    effectiveLongQuoteConfig && effectiveLongQuoteConfig.enabled
+      ? analyzeLongQuotes({
+          bodyText,
+          format,
+          config: effectiveLongQuoteConfig,
+          styleSidecar,
+          overrides: longQuoteOverrides,
+        })
+      : undefined;
+  let usedCustomLongQuoteStyle = false;
+  let tableCounter = 0;
 
   parsedBlocks.forEach((blk, idx) => {
     const matched = alignedSidecar[idx];
     const baseBlk = mode === 'redline' ? (baseBlocks[idx] ?? '') : undefined;
+    const tableKey = blk.kind === 'table' ? `tbl-${tableCounter++}` : undefined;
+    const isEffectiveLongQuote = longQuoteAnalysis
+      ? longQuoteAnalysis.effectiveBlockIndices.has(idx)
+      : effectiveLongQuoteConfig?.enabled === false
+        ? false
+        : Boolean(blk.isQuote);
+    const isExcludedExplicitQuote = Boolean(
+      longQuoteAnalysis?.excludedExplicitBlockIndices.has(idx),
+    );
     const xml = buildBlockXml({
       block: blk,
       matched,
       styleSidecar,
+      exportTemplate,
+      sectionBreaksMap,
+      bodySectPrXml: sectPrXml,
+      overrideSectPrXml: sectionSectPrByBreakBlockIdx.get(idx),
+      layoutSidecar: ensuredLayout,
+      headingsForToc,
+      onUsedToc: () => {
+        needsUpdateFields = true;
+      },
       format,
       citationMap,
       mode,
@@ -1093,9 +1450,34 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       nextRevId,
       nowIso,
       hasFootnotesPart,
+      tableKey,
+      tablePresetMap,
+      tablePresetOverrides,
+      onUsedTablePreset: (preset) => usedTablePresets.set(preset.id, preset),
+      isEffectiveLongQuote,
+      isExcludedExplicitQuote,
+      preferTemplateQuoteStyle: effectiveLongQuoteConfig?.preferTemplateStyle !== false,
+      customLongQuoteStyle: effectiveLongQuoteConfig?.style,
+      onUsedCustomLongQuoteStyle: () => {
+        usedCustomLongQuoteStyle = true;
+      },
     });
     if (xml) bodyXmlParts.push(xml);
   });
+
+  for (const preset of usedTablePresets.values()) {
+    await upsertTableStyleInZip(zip, preset);
+  }
+  if (usedCustomLongQuoteStyle && effectiveLongQuoteConfig?.style) {
+    await upsertLongQuoteStyleInZip(zip, effectiveLongQuoteConfig.style, 'ArcLongQuote');
+  }
+
+  if (needsUpdateFields || needsEvenAndOdd) {
+    await ensureSettingsXmlFlags(zip, {
+      updateFields: needsUpdateFields,
+      evenAndOddHeaders: needsEvenAndOdd,
+    });
+  }
 
   const newDocXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 ${docOpenTag}
@@ -1106,5 +1488,15 @@ ${docOpenTag}
 </w:document>`;
 
   zip.file('word/document.xml', newDocXml, { createFolders: false });
+
+  // Write docProps/core.xml metadata (corePropertiesOverride > template.word.coreProperties > defaults)
+  const mergedCoreProps: DocxCoreProperties = {
+    title,
+    creator: author,
+    ...(wordTemplate?.coreProperties ?? {}),
+    ...(corePropertiesOverride ?? {}),
+  };
+  await applyCorePropertiesToZip(zip, mergedCoreProps);
+
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }

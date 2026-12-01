@@ -20,6 +20,7 @@ import {
   Maximize2,
   Sparkles,
   GraduationCap,
+  Layers,
   LayoutTemplate,
   Plus,
   Check,
@@ -106,6 +107,8 @@ interface TopBarProps {
   onExportCleanWord: () => void;
   onExportRedlineWord: () => void;
   onExportText: (fmt: EditorFormat) => void;
+  onOpenTemplateManager?: () => void;
+  onOpenDocumentLayout?: () => void;
   onOpenSettings: () => void;
   onOpenSync?: () => void;
   onOpenTimelineSheet?: () => void;
@@ -161,6 +164,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportCleanWord,
   onExportRedlineWord,
   onExportText,
+  onOpenTemplateManager,
+  onOpenDocumentLayout,
   onOpenSettings,
   onOpenSync,
   onOpenTimelineSheet,
@@ -429,6 +434,32 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <Download size={14} />
                     <span>{dict.topbar.exportShort} {activeFormat === 'markdown' ? '.md' : '.tex'}</span>
                   </button>
+                  {onOpenTemplateManager && (
+                    <button
+                      type="button"
+                      className="arc-btn arc-dropdown-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenTemplateManager();
+                      }}
+                    >
+                      <LayoutTemplate size={14} />
+                      <span>{dict.actions.manageTemplates}</span>
+                    </button>
+                  )}
+                  {onOpenDocumentLayout && (
+                    <button
+                      type="button"
+                      className="arc-btn arc-dropdown-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenDocumentLayout();
+                      }}
+                    >
+                      <Layers size={14} />
+                      <span>{dict.actions.documentLayout}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="arc-btn arc-dropdown-item"
@@ -672,6 +703,18 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   <Scissors size={14} />
                   <span>{dict.topbar.adjustCoverBlocks} ({doc.coverXmlNodes.length})</span>
+                </button>
+              )}
+              {onOpenDocumentLayout && (
+                <button
+                  className="arc-btn arc-dropdown-item"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenDocumentLayout();
+                  }}
+                >
+                  <Layers size={14} />
+                  <span>{dict.actions.documentLayout}</span>
                 </button>
               )}
               <button
@@ -965,6 +1008,21 @@ export const TopBar: React.FC<TopBarProps> = ({
                 >
                   {dict.actions.exportTex}
                 </button>
+                {onOpenTemplateManager && (
+                  <>
+                    <div className="arc-dropdown-divider" />
+                    <button
+                      className="arc-btn arc-dropdown-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenTemplateManager();
+                      }}
+                    >
+                      <LayoutTemplate size={13} />
+                      <span>{dict.actions.manageTemplates}</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1081,6 +1139,32 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <Download size={14} />
                     <span>{dict.topbar.exportShort} {activeFormat === 'markdown' ? '.md' : '.tex'}</span>
                   </button>
+                  {onOpenTemplateManager && (
+                    <button
+                      type="button"
+                      className="arc-btn arc-dropdown-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenTemplateManager();
+                      }}
+                    >
+                      <LayoutTemplate size={14} />
+                      <span>{dict.actions.manageTemplates}</span>
+                    </button>
+                  )}
+                  {onOpenDocumentLayout && (
+                    <button
+                      type="button"
+                      className="arc-btn arc-dropdown-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onOpenDocumentLayout();
+                      }}
+                    >
+                      <Layers size={14} />
+                      <span>{dict.actions.documentLayout}</span>
+                    </button>
+                  )}
                   <div className="arc-dropdown-divider" />
                 </>
               )}

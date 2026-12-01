@@ -25,6 +25,9 @@ class TopBar extends StatelessWidget {
     required this.onOpenSettings,
     required this.onOpenCameraScan,
     required this.onOpenShareIntake,
+    this.onOpenExport,
+    this.onOpenTemplateManager,
+    this.onOpenDocumentLayout,
   });
 
   final AppController controller;
@@ -41,6 +44,9 @@ class TopBar extends StatelessWidget {
   final VoidCallback onOpenSettings;
   final VoidCallback onOpenCameraScan;
   final VoidCallback onOpenShareIntake;
+  final void Function(String initialMode)? onOpenExport;
+  final VoidCallback? onOpenTemplateManager;
+  final VoidCallback? onOpenDocumentLayout;
 
   @override
   Widget build(BuildContext context) {
@@ -200,13 +206,33 @@ class TopBar extends StatelessWidget {
                   case 'seal':
                     controller.toggleSealActiveDoc();
                   case 'export-clean':
-                    controller.exportActiveDocument('clean');
+                    if (onOpenExport != null) {
+                      onOpenExport!('clean');
+                    } else {
+                      controller.exportActiveDocument('clean');
+                    }
                   case 'export-redline':
-                    controller.exportActiveDocument('redline');
+                    if (onOpenExport != null) {
+                      onOpenExport!('redline');
+                    } else {
+                      controller.exportActiveDocument('redline');
+                    }
                   case 'export-md':
-                    controller.exportActiveDocument('md');
+                    if (onOpenExport != null) {
+                      onOpenExport!('md');
+                    } else {
+                      controller.exportActiveDocument('md');
+                    }
                   case 'export-tex':
-                    controller.exportActiveDocument('tex');
+                    if (onOpenExport != null) {
+                      onOpenExport!('tex');
+                    } else {
+                      controller.exportActiveDocument('tex');
+                    }
+                  case 'templates':
+                    onOpenTemplateManager?.call();
+                  case 'layout':
+                    onOpenDocumentLayout?.call();
                   case 'sync':
                     onOpenSync();
                   case 'scan':
@@ -235,6 +261,18 @@ class TopBar extends StatelessWidget {
                 _menuItem('export-redline', LucideIcons.download, d.exportRedlineWord),
                 _menuItem('export-md', LucideIcons.download, d.exportMd),
                 _menuItem('export-tex', LucideIcons.download, d.exportTex),
+                if (onOpenTemplateManager != null)
+                  _menuItem(
+                    'templates',
+                    LucideIcons.layers,
+                    s.locale.isZh ? '管理导出模板库' : 'Export Templates',
+                  ),
+                if (onOpenDocumentLayout != null)
+                  _menuItem(
+                    'layout',
+                    LucideIcons.layers,
+                    s.locale.isZh ? '文档结构与页眉页脚' : 'Document Layout & Headers',
+                  ),
                 _ThemedMenuDivider(color: t.borderSubtle),
                 _menuItem('sync', LucideIcons.wifi, d.syncLabel),
                 _menuItem('scan', LucideIcons.camera, d.cameraScan),

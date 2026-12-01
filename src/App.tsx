@@ -38,6 +38,12 @@ import { EditorWorkspace } from './components/EditorWorkspace';
 import { TimelinePanel } from './components/TimelinePanel';
 import { CoverSplitModal } from './components/CoverSplitModal';
 import { DiffViewerModal } from './components/DiffViewerModal';
+import { ExportModal, type ExportFormatMode } from './components/ExportModal';
+import { TemplateManagerModal } from './components/TemplateManagerModal';
+import { WordTemplateWizardModal } from './components/WordTemplateWizardModal';
+import { TablePresetManagerModal } from './components/TablePresetManagerModal';
+import { LongQuoteConfigModal } from './components/LongQuoteConfigModal';
+import { DocumentLayoutModal, type DocumentLayoutTab } from './components/DocumentLayoutModal';
 import { SettingsModal } from './components/SettingsModal';
 import { BranchModal } from './components/BranchModal';
 import { ContextAssetsModal } from './components/ContextAssetsModal';
@@ -75,7 +81,11 @@ import {
   resolveWeatherThemePalette,
 } from './core/weatherTheme';
 import { zhCN, enUS } from './i18n/dictionaries';
-import { CasObjectStore, createDocumentSnapshot } from './core/casStore';
+import {
+  CasObjectStore,
+  createDocumentSnapshot,
+  encodeUint8ToBase64,
+} from './core/casStore';
 import {
   CommandHistory,
   adjustAnchorsForTextEdit,
@@ -129,14 +139,45 @@ import {
 import { isZipHeader, parseDocBytes } from './core/ooxml/docParser';
 import { syncFormatText } from './core/ooxml/formatConverter';
 import { exportToDocx } from './core/ooxml/docxExporter';
+import {
+  BUILTIN_LATEX_TEMPLATES,
+  buildLatexZipTemplateFromInspection,
+  buildWordTemplateFromInspection,
+  exportLatexZipBundle,
+  inspectDocxForTemplate,
+  renderLatexWithSingleTemplate,
+  type LatexZipInspectionResult,
+  type WordTemplateInspectionResult,
+} from './core/ooxml/templateEngine';
+import {
+  applyLongQuotesToLatex,
+  DEFAULT_LONG_QUOTE_CONFIG,
+  analyzeLongQuotes,
+} from './core/ooxml/tableQuoteEngine';
+import {
+  applyDocumentLayoutToLatex,
+  buildPageBreakAnchor,
+  buildSectionBreakAnchor,
+  buildTocAnchor,
+  createDefaultSectionConfig,
+  createDefaultTocConfig,
+  ensureDocumentLayoutSidecar,
+  generateNextSectionId,
+  generateNextTocId,
+  injectLatexRequiredPackages,
+  removeAnchorFromText,
+  updateSectionBreakAnchorType,
+} from './core/ooxml/documentLayoutEngine';
 import { buildSamplePaperDocx } from './core/ooxml/sampleDocxBuilder';
 import { DEFAULT_SPACES, seedInitialWorkspace } from './core/demoSeed';
 import {
+  nativeConvertDocToDocx,
   nativeGetRuntimeInfo,
   nativeLoadWorkspaceBackup,
   nativeOpenBackupFolder,
   nativeOpenVaultFolder,
   nativePickVaultDirectory,
+  nativeSaveExportedFile,
   nativeSaveWorkspaceBackup,
   nativeSetCustomVaultDir,
   nativeStartWatchFolder,
@@ -167,14 +208,25 @@ import type {
   Branch,
   DeletedDarling,
   DocEditableState,
+  DocumentLayoutSidecar,
+  DocxCoreProperties,
+  DocxSectionBreakType,
   EditorFormat,
+  ExportCoverPolicy,
+  ExportTemplate,
   HapticPattern,
   LinkedAsset,
+  LongQuoteConfig,
+  LongQuoteOverrideDecision,
   MotivationAttachment,
   RenderBackendStatus,
   Snapshot,
   SyncConflictItem,
   SyncOpLogEntry,
+  TableStylePreset,
+  TemplateRoleKey,
+  WordParagraphRoleKey,
+  WordParagraphStyleSpec,
   WritingActivityDay,
 } from './types/archive';
 
@@ -303,6 +355,25 @@ export function App() {
   } | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportModalMode, setExportModalMode] = useState<ExportFormatMode | null>(null);
+  const [exportTemplates, setExportTemplates] = useState<ExportTemplate[]>([]);
+  const [tableStylePresets, setTableStylePresets] = useState<TableStylePreset[]>([]);
+  const [longQuoteConfig, setLongQuoteConfig] = useState<LongQuoteConfig>(DEFAULT_LONG_QUOTE_CONFIG);
+  const [templateManagerOpen, setTemplateManagerOpen] = useState(false);
+  const [tablePresetManagerOpen, setTablePresetManagerOpen] = useState(false);
+  const [longQuoteConfigOpen, setLongQuoteConfigOpen] = useState(false);
+  const [layoutModalState, setLayoutModalState] = useState<{
+    open: boolean;
+    tab?: DocumentLayoutTab;
+    sectionId?: string;
+    tocId?: string;
+  }>({ open: false });
+  const editorInsertAtCursorRef = useRef<((snippet: string) => void) | null>(null);
+  const editorJumpToOffsetRef = useRef<((offset: number) => void) | null>(null);
+  const [wordWizardState, setWordWizardState] = useState<{
+    inspection: WordTemplateInspectionResult;
+    editingTemplate?: ExportTemplate;
+  } | null>(null);
   const [settingsInitialTab, setSettingsInitialTab] = useState<'appearance' | 'typography' | 'archive' | 'device' | 'ai' | 'about'>('appearance');
   const [paperStudioInitialTab, setPaperStudioInitialTab] = useState<'consistency' | 'rebuttal'>('consistency');
   const [branchModalOpen, setBranchModalOpen] = useState(false);
@@ -627,6 +698,18 @@ export function App() {
         setMotivations(restored.motivations);
         setLinkedAssets(restored.linkedAssets);
         setWritingActivity(restored.writingActivity);
+        setExportTemplates(restored.exportTemplates ?? []);
+        setTableStylePresets(restored.tableStylePresets ?? []);
+        if (restored.longQuoteConfig) {
+          setLongQuoteConfig({
+            ...DEFAULT_LONG_QUOTE_CONFIG,
+            ...restored.longQuoteConfig,
+            style: {
+              ...DEFAULT_LONG_QUOTE_CONFIG.style,
+              ...restored.longQuoteConfig.style,
+            },
+          });
+        }
         setLastBackupAt(restored.savedAt);
         const preferredDoc = initialLayout.activeDocId
           ? restored.documents.find((d) => d.id === initialLayout.activeDocId)
@@ -749,6 +832,9 @@ export function App() {
         linkedAssets,
         writingActivity,
         casObjects: casRef.current.exportAll(),
+        exportTemplates,
+        tableStylePresets,
+        longQuoteConfig,
       });
     },
     [
@@ -761,6 +847,9 @@ export function App() {
       motivations,
       linkedAssets,
       writingActivity,
+      exportTemplates,
+      tableStylePresets,
+      longQuoteConfig,
       syncDocFormatsIfDirty,
     ],
   );
@@ -794,6 +883,9 @@ export function App() {
     motivations,
     linkedAssets,
     writingActivity,
+    exportTemplates,
+    tableStylePresets,
+    longQuoteConfig,
     activeSpaceId,
     activeDocId,
     persistWorkspaceBackup,
@@ -847,6 +939,62 @@ export function App() {
       showToast('已更新本地 IndexedDB 自动备份');
     }
   }, [persistWorkspaceBackup, showToast]);
+
+  const handleExportFullBackup = useCallback(async () => {
+    const payload = buildBackupPayload();
+    await persistWorkspaceBackup(true);
+    const filename = `arcvault-full-backup-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`;
+    triggerBrowserDownload(filename, payload, 'application/json;charset=utf-8');
+    showToast(
+      `已导出全量自包含备份（含 ${exportTemplates.length} 个模板、${tableStylePresets.length} 个表格预设与 CAS 基底）：${filename}`,
+    );
+  }, [buildBackupPayload, exportTemplates.length, persistWorkspaceBackup, showToast, tableStylePresets.length]);
+
+  const handleRestoreFullBackup = useCallback(
+    async (rawJson: string) => {
+      const restored = parseWorkspaceState(rawJson);
+      if (!restored) {
+        showToast('恢复失败：备份文件格式无效或已损坏');
+        return;
+      }
+      casRef.current = new CasObjectStore(restored.casObjects);
+      parsedBundlesRef.current = {};
+      historiesRef.current = {};
+      setDocuments(restored.documents);
+      setBranches(restored.branches);
+      setSnapshots(restored.snapshots);
+      setDarlings(restored.darlings);
+      setMotivations(restored.motivations);
+      setLinkedAssets(restored.linkedAssets);
+      setWritingActivity(restored.writingActivity);
+      setExportTemplates(restored.exportTemplates ?? []);
+      setTableStylePresets(restored.tableStylePresets ?? []);
+      if (restored.longQuoteConfig) {
+        setLongQuoteConfig({
+          ...DEFAULT_LONG_QUOTE_CONFIG,
+          ...restored.longQuoteConfig,
+          style: {
+            ...DEFAULT_LONG_QUOTE_CONFIG.style,
+            ...restored.longQuoteConfig.style,
+          },
+        });
+      }
+      setLastBackupAt(restored.savedAt);
+      const targetDoc =
+        restored.documents.find((d) => d.id === restored.activeDocId) ?? restored.documents[0];
+      if (targetDoc) {
+        setActiveDocId(targetDoc.id);
+        setActiveSpaceId(targetDoc.spaceId);
+      } else {
+        setActiveSpaceId(restored.activeSpaceId);
+      }
+      await persistWorkspaceBackup(true);
+      showToast(
+        `已恢复工作区：${restored.documents.length} 篇文档 · ${(restored.exportTemplates ?? []).length} 个模板 · ${(restored.tableStylePresets ?? []).length} 个表格预设`,
+      );
+    },
+    [persistWorkspaceBackup, showToast],
+  );
 
   const handleOpenVaultFolder = useCallback(async () => {
     const res = await nativeOpenVaultFolder();
@@ -1183,7 +1331,12 @@ export function App() {
         }
       } else if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
-        if (settingsOpen) setSettingsOpen(false);
+        if (tablePresetManagerOpen) setTablePresetManagerOpen(false);
+        else if (longQuoteConfigOpen) setLongQuoteConfigOpen(false);
+        else if (wordWizardState) setWordWizardState(null);
+        else if (templateManagerOpen) setTemplateManagerOpen(false);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (exportModalMode) setExportModalMode(null);
         else if (trashModalOpen) setTrashModalOpen(false);
         else if (vaultLockOpen) setVaultLockOpen(false);
         else if (branchModalOpen) setBranchModalOpen(false);
@@ -1201,7 +1354,12 @@ export function App() {
     handleUndo,
     handleRedo,
     isFullscreen,
+    tablePresetManagerOpen,
+    longQuoteConfigOpen,
+    wordWizardState,
+    templateManagerOpen,
     settingsOpen,
+    exportModalMode,
     trashModalOpen,
     vaultLockOpen,
     branchModalOpen,
@@ -1503,25 +1661,33 @@ export function App() {
 
   const handleImportWordBytes = async (fileName: string, bytes: Uint8Array) => {
     const isLegacyDoc = /\.doc$/i.test(fileName);
-    const bundle = isLegacyDoc ? await parseDocBytes(bytes) : await parseDocxBytes(bytes);
+    let effectiveBytes = bytes;
+    let convertedVia: string | undefined;
+    if (isLegacyDoc && !isZipHeader(bytes)) {
+      const conv = await nativeConvertDocToDocx(bytes, fileName);
+      if (conv.ok && conv.docxBytes) {
+        effectiveBytes = conv.docxBytes;
+        convertedVia = conv.converter;
+        showToast(conv.message);
+      } else {
+        showToast(conv.message);
+      }
+    }
+
+    const effectiveIsDocx = isZipHeader(effectiveBytes);
+    const bundle = effectiveIsDocx
+      ? await parseDocxBytes(effectiveBytes)
+      : await parseDocBytes(effectiveBytes);
     const extracted = extractBodyWithCoverIndex(bundle, bundle.detectedCoverEndIndex, 'markdown');
     const docId = `doc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
 
-    let baseDocxBase64: string | undefined;
-    if (isZipHeader(bytes)) {
-      let b64 = '';
-      const chunk = 0x8000;
-      for (let i = 0; i < bytes.length; i += chunk) {
-        b64 += String.fromCharCode(...bytes.subarray(i, i + chunk));
-      }
-      baseDocxBase64 = btoa(b64);
-    }
+    const baseDocxBase64 = effectiveIsDocx ? encodeUint8ToBase64(effectiveBytes) : undefined;
 
     const newDoc: ArchiveDocument = {
       id: docId,
       spaceId: activeSpaceId,
       title: fileName.replace(/\.docx?$/i, ''),
-      sourceExt: isLegacyDoc ? '.doc' : '.docx',
+      sourceExt: effectiveIsDocx ? '.docx' : '.doc',
       sourceFileName: fileName,
       backupFormat: settings.defaultBackupFormat,
       activeFormat: settings.defaultBackupFormat === 'latex' ? 'latex' : 'markdown',
@@ -1537,13 +1703,22 @@ export function App() {
         coverBlockCount: extracted.coverBlockCount,
       },
       citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      layoutSidecar: extracted.layoutSidecar,
       styleSidecar: extracted.styleSidecar,
       mediaAssets: extracted.mediaAssets,
+      docCoreProperties: extracted.coreProperties,
       isSealed: false,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       currentBranchId: `branch_${docId}`,
-      tags: [isLegacyDoc ? 'Word (.doc) 导入' : 'Word 导入'],
+      tags: [
+        convertedVia
+          ? `.doc → .docx (${convertedVia})`
+          : isLegacyDoc
+            ? 'Word (.doc) 导入'
+            : 'Word 导入',
+      ],
     };
 
     const snapRes = await createDocumentSnapshot({
@@ -1817,50 +1992,530 @@ export function App() {
     showToast(nextSealed ? '已封存锁定档案并记录 SHA-256 校验值' : '已解除只读封存');
   };
 
-  const handleExportWord = async (mode: 'clean' | 'redline') => {
+  const handleUpdateDocExportOverrides = useCallback(
+    (
+      docId: string,
+      patch: {
+        tablePresetOverrides?: Record<string, string>;
+        longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+      },
+    ) => {
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === docId
+            ? {
+                ...d,
+                ...(patch.tablePresetOverrides !== undefined
+                  ? { tablePresetOverrides: patch.tablePresetOverrides }
+                  : {}),
+                ...(patch.longQuoteOverrides !== undefined
+                  ? { longQuoteOverrides: patch.longQuoteOverrides }
+                  : {}),
+              }
+            : d,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleUpdateDocLayoutSidecar = useCallback(
+    (sidecar: DocumentLayoutSidecar) => {
+      if (!activeDoc) return;
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === activeDoc.id
+            ? { ...d, layoutSidecar: sidecar, updatedAt: new Date().toISOString() }
+            : d,
+        ),
+      );
+    },
+    [activeDoc],
+  );
+
+  const handleInsertPageBreak = useCallback(() => {
+    if (!activeDoc || activeDoc.isSealed) return;
+    const token = buildPageBreakAnchor(activeDoc.activeFormat);
+    const snippet = `\n\n${token}\n\n`;
+    if (editorInsertAtCursorRef.current) {
+      editorInsertAtCursorRef.current(snippet);
+    } else {
+      const cur = activeDoc.activeFormat === 'markdown' ? activeDoc.markdownText : activeDoc.latexText;
+      handleTextChange(`${cur}${snippet}`);
+    }
+    showToast(settings.locale === 'zh-CN' ? '已插入分页符' : 'Inserted page break');
+  }, [activeDoc, handleTextChange, settings.locale, showToast]);
+
+  const handleInsertSectionBreak = useCallback(
+    (breakType: DocxSectionBreakType = 'nextPage'): string | undefined => {
+      if (!activeDoc || activeDoc.isSealed) return undefined;
+      const cur = activeDoc.activeFormat === 'markdown' ? activeDoc.markdownText : activeDoc.latexText;
+      const ensured = ensureDocumentLayoutSidecar(
+        activeDoc.layoutSidecar,
+        cur,
+        settings.locale === 'zh-CN',
+      );
+      const secId = generateNextSectionId(cur, ensured);
+      const nextSidecar: DocumentLayoutSidecar = {
+        ...ensured,
+        sections: [
+          ...ensured.sections,
+          createDefaultSectionConfig(secId, { breakType }),
+        ],
+      };
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === activeDoc.id ? { ...d, layoutSidecar: nextSidecar } : d)),
+      );
+      const token = buildSectionBreakAnchor(secId, breakType, activeDoc.activeFormat);
+      const snippet = `\n\n${token}\n\n`;
+      if (editorInsertAtCursorRef.current) {
+        editorInsertAtCursorRef.current(snippet);
+      } else {
+        handleTextChange(`${cur}${snippet}`);
+      }
+      showToast(settings.locale === 'zh-CN' ? `已插入分节符 (${secId})` : `Inserted section break (${secId})`);
+      return secId;
+    },
+    [activeDoc, handleTextChange, settings.locale, showToast],
+  );
+
+  const handleInsertToc = useCallback((): string | undefined => {
+    if (!activeDoc || activeDoc.isSealed) return undefined;
+    const cur = activeDoc.activeFormat === 'markdown' ? activeDoc.markdownText : activeDoc.latexText;
+    const ensured = ensureDocumentLayoutSidecar(
+      activeDoc.layoutSidecar,
+      cur,
+      settings.locale === 'zh-CN',
+    );
+    const tocId = generateNextTocId(cur, ensured);
+    const nextSidecar: DocumentLayoutSidecar = {
+      ...ensured,
+      tocBlocks: [
+        ...ensured.tocBlocks,
+        createDefaultTocConfig(tocId, settings.locale === 'zh-CN'),
+      ],
+    };
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === activeDoc.id ? { ...d, layoutSidecar: nextSidecar } : d)),
+    );
+    const token = buildTocAnchor(tocId, activeDoc.activeFormat);
+    const snippet = `\n\n${token}\n\n`;
+    if (editorInsertAtCursorRef.current) {
+      editorInsertAtCursorRef.current(snippet);
+    } else {
+      handleTextChange(`${cur}${snippet}`);
+    }
+    showToast(settings.locale === 'zh-CN' ? `已插入自动目录 (${tocId})` : `Inserted TOC (${tocId})`);
+    return tocId;
+  }, [activeDoc, handleTextChange, settings.locale, showToast]);
+
+  const handleDeleteStructureAnchor = useCallback(
+    (from: number, to: number) => {
+      if (!activeDoc || activeDoc.isSealed) return;
+      const cur = activeDoc.activeFormat === 'markdown' ? activeDoc.markdownText : activeDoc.latexText;
+      const nextText = removeAnchorFromText(cur, from, to);
+      handleTextChange(nextText);
+    },
+    [activeDoc, handleTextChange],
+  );
+
+  const handleChangeSectionBreakType = useCallback(
+    (sectionId: string, nextType: DocxSectionBreakType) => {
+      if (!activeDoc || activeDoc.isSealed) return;
+      const cur = activeDoc.activeFormat === 'markdown' ? activeDoc.markdownText : activeDoc.latexText;
+      const ensured = ensureDocumentLayoutSidecar(
+        activeDoc.layoutSidecar,
+        cur,
+        settings.locale === 'zh-CN',
+      );
+      const nextSidecar: DocumentLayoutSidecar = {
+        ...ensured,
+        sections: ensured.sections.map((s) =>
+          s.id === sectionId ? { ...s, breakType: nextType, customized: true } : s,
+        ),
+      };
+      const nextText = updateSectionBreakAnchorType(cur, sectionId, nextType, activeDoc.activeFormat);
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === activeDoc.id ? { ...d, layoutSidecar: nextSidecar } : d)),
+      );
+      if (nextText !== cur) {
+        handleTextChange(nextText);
+      }
+    },
+    [activeDoc, handleTextChange, settings.locale],
+  );
+
+  const handleSaveTablePreset = useCallback(
+    (preset: TableStylePreset) => {
+      setTableStylePresets((prev) => {
+        const exists = prev.some((p) => p.id === preset.id);
+        return exists ? prev.map((p) => (p.id === preset.id ? preset : p)) : [preset, ...prev];
+      });
+      showToast(`已保存表格预设：${preset.name}`);
+    },
+    [showToast],
+  );
+
+  const handleDeleteTablePreset = useCallback(
+    (id: string) => {
+      setTableStylePresets((prev) => prev.filter((p) => p.id !== id));
+      showToast('已删除表格预设');
+    },
+    [showToast],
+  );
+
+  const handleDuplicateTablePreset = useCallback(
+    (preset: TableStylePreset) => {
+      const now = new Date().toISOString();
+      const copy: TableStylePreset = {
+        ...preset,
+        id: `tbl_preset_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: `${preset.name} (副本)`,
+        isBuiltin: false,
+        source: 'custom',
+        createdAt: now,
+        updatedAt: now,
+      };
+      setTableStylePresets((prev) => [copy, ...prev]);
+      showToast(`已复制表格预设：${copy.name}`);
+    },
+    [showToast],
+  );
+
+  const handleExecuteExport = async (opts: {
+    mode: ExportFormatMode;
+    filename: string;
+    targetDir?: string;
+    templateId?: string;
+    coverPolicy?: ExportCoverPolicy;
+    corePropertiesOverride?: DocxCoreProperties;
+    tablePresetOverrides?: Record<string, string>;
+    longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+  }) => {
     if (!activeDoc) return;
-    const syncedDoc = syncDocFormatsIfDirty(activeDoc);
+    let syncedDoc = syncDocFormatsIfDirty(activeDoc);
+    if (
+      opts.tablePresetOverrides !== undefined ||
+      opts.longQuoteOverrides !== undefined
+    ) {
+      syncedDoc = {
+        ...syncedDoc,
+        ...(opts.tablePresetOverrides !== undefined
+          ? { tablePresetOverrides: opts.tablePresetOverrides }
+          : {}),
+        ...(opts.longQuoteOverrides !== undefined
+          ? { longQuoteOverrides: opts.longQuoteOverrides }
+          : {}),
+      };
+    }
     if (syncedDoc !== activeDoc) {
       setDocuments((prev) => prev.map((d) => (d.id === syncedDoc.id ? syncedDoc : d)));
     }
-    const baselineSnap = docSnapshots[0];
-    const baselineHash = baselineSnap
-      ? syncedDoc.activeFormat === 'latex'
-        ? baselineSnap.latexHash
-        : baselineSnap.markdownHash
+
+    const allTemplates = [
+      ...exportTemplates,
+      ...BUILTIN_LATEX_TEMPLATES.filter((b) => !exportTemplates.some((t) => t.id === b.id)),
+    ];
+    const selectedTemplate = opts.templateId
+      ? allTemplates.find((t) => t.id === opts.templateId)
       : undefined;
-    const baselineText = baselineHash ? casRef.current.getText(baselineHash) : undefined;
 
-    const bytes = await exportToDocx({
-      baseDocxBase64: syncedDoc.baseDocxBase64,
-      coverXmlNodes: syncedDoc.coverXmlNodes,
-      bodyText: syncedDoc.activeFormat === 'markdown' ? syncedDoc.markdownText : syncedDoc.latexText,
-      format: syncedDoc.activeFormat,
-      citationsSidecar: syncedDoc.citationsSidecar,
-      styleSidecar: syncedDoc.styleSidecar,
-      mode,
-      baselineText,
-      title: syncedDoc.title,
+    let data: Uint8Array | string;
+    let mime: string;
+    if (opts.mode === 'markdown') {
+      data = syncedDoc.markdownText;
+      mime = 'text/plain;charset=utf-8';
+    } else if (opts.mode === 'latex') {
+      let effectiveBodyTex = syncedDoc.latexText;
+      if (longQuoteConfig.enabled) {
+        const analysis = analyzeLongQuotes({
+          bodyText: effectiveBodyTex,
+          format: 'latex',
+          config: longQuoteConfig,
+          styleSidecar: syncedDoc.styleSidecar,
+          overrides: opts.longQuoteOverrides ?? syncedDoc.longQuoteOverrides,
+        });
+        effectiveBodyTex = applyLongQuotesToLatex(effectiveBodyTex, analysis);
+      }
+      const layoutApplied = applyDocumentLayoutToLatex(
+        effectiveBodyTex,
+        syncedDoc.layoutSidecar,
+        { title: syncedDoc.docCoreProperties?.title || syncedDoc.title },
+      );
+      effectiveBodyTex = layoutApplied.bodyTex;
+      if (selectedTemplate?.kind === 'latex' && selectedTemplate.latex) {
+        const meta = {
+          title: syncedDoc.docCoreProperties?.title || syncedDoc.title,
+          author: syncedDoc.docCoreProperties?.creator || 'ArcVault Author',
+          date: new Date().toISOString().slice(0, 10),
+        };
+        if (
+          selectedTemplate.latex.mode === 'zip-bundle' &&
+          selectedTemplate.latex.bundleZipCasHash
+        ) {
+          const zipBytes = casRef.current.getBytes(selectedTemplate.latex.bundleZipCasHash);
+          if (!zipBytes) {
+            showToast('导出失败：LaTeX 模板 .zip 基底在 CAS 中缺失');
+            return;
+          }
+          data = await exportLatexZipBundle({
+            zipBytes,
+            entryTexPath: selectedTemplate.latex.entryTexPath || 'main.tex',
+            bodyTex: effectiveBodyTex,
+            meta,
+            placeholderToken: selectedTemplate.latex.placeholderToken,
+            overrideEntryTex: selectedTemplate.latex.preambleTex,
+            requiredPackages: layoutApplied.requiredPackages,
+          });
+          mime = 'application/zip';
+        } else {
+          data = renderLatexWithSingleTemplate(
+            selectedTemplate.latex.preambleTex,
+            effectiveBodyTex,
+            meta,
+            selectedTemplate.latex.placeholderToken,
+            layoutApplied.requiredPackages,
+          );
+          mime = 'text/plain;charset=utf-8';
+        }
+      } else {
+        data = injectLatexRequiredPackages(effectiveBodyTex, layoutApplied.requiredPackages);
+        mime = 'text/plain;charset=utf-8';
+      }
+    } else {
+      const baselineSnap = docSnapshots[0];
+      const baselineHash = baselineSnap
+        ? syncedDoc.activeFormat === 'latex'
+          ? baselineSnap.latexHash
+          : baselineSnap.markdownHash
+        : undefined;
+      const baselineText = baselineHash ? casRef.current.getText(baselineHash) : undefined;
+
+      const templateBaseDocxBase64 =
+        selectedTemplate?.kind === 'word' && selectedTemplate.word?.baseDocxCasHash
+          ? casRef.current.getText(selectedTemplate.word.baseDocxCasHash)
+          : undefined;
+
+      data = await exportToDocx({
+        baseDocxBase64: syncedDoc.baseDocxBase64,
+        coverXmlNodes: syncedDoc.coverXmlNodes,
+        bodyText: syncedDoc.activeFormat === 'markdown' ? syncedDoc.markdownText : syncedDoc.latexText,
+        format: syncedDoc.activeFormat,
+        citationsSidecar: syncedDoc.citationsSidecar,
+        sectionBreaksSidecar: syncedDoc.sectionBreaksSidecar,
+        layoutSidecar: syncedDoc.layoutSidecar,
+        styleSidecar: syncedDoc.styleSidecar,
+        mode: opts.mode,
+        baselineText,
+        title: syncedDoc.title,
+        exportTemplate: selectedTemplate?.kind === 'word' ? selectedTemplate : undefined,
+        templateBaseDocxBase64,
+        coverPolicy: opts.coverPolicy,
+        corePropertiesOverride: opts.corePropertiesOverride,
+        tableStylePresets,
+        tablePresetOverrides: opts.tablePresetOverrides ?? syncedDoc.tablePresetOverrides,
+        longQuoteConfig,
+        longQuoteOverrides: opts.longQuoteOverrides ?? syncedDoc.longQuoteOverrides,
+      });
+      mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    }
+
+    const res = await nativeSaveExportedFile({
+      dir: opts.targetDir,
+      filename: opts.filename,
+      data,
+      mime,
     });
-
-    const suffix = mode === 'redline' ? '_带修订红线版' : '_带原封面交付版';
-    triggerBrowserDownload(
-      `${syncedDoc.title}${suffix}.docx`,
-      bytes,
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    if (!res.ok) {
+      showToast(`导出失败：${res.error ?? '未知错误'}`);
+      return;
+    }
+    setExportModalMode(null);
+    showToast(
+      res.method === 'browser-download'
+        ? `已生成并导出：${opts.filename}`
+        : `已导出至：${res.savedPath ?? opts.filename}`,
     );
-    showToast(`已生成并导出：${syncedDoc.title}${suffix}.docx`);
+  };
+
+  const handleImportWordTemplateFile = useCallback(
+    async (fileName: string, bytes: Uint8Array) => {
+      let docxBytes = bytes;
+      if (/\.doc$/i.test(fileName) && !isZipHeader(bytes)) {
+        const conv = await nativeConvertDocToDocx(bytes, fileName);
+        if (!conv.ok || !conv.docxBytes) {
+          throw new Error(
+            conv.message ||
+              '无法自动转换旧版 .doc 模板，请先用 Word / WPS / LibreOffice 将该模板另存为 .docx 后再导入。',
+          );
+        }
+        docxBytes = conv.docxBytes;
+        showToast(conv.message);
+      }
+      if (!isZipHeader(docxBytes)) {
+        throw new Error('请选择有效的 .docx Word 模板文件（或先将 .doc 另存为 .docx）。');
+      }
+      const inspection = await inspectDocxForTemplate(docxBytes, fileName);
+      setWordWizardState({ inspection });
+    },
+    [showToast],
+  );
+
+  const handleCreateWordTemplateFromActiveDoc = useCallback(async () => {
+    if (!activeDoc?.baseDocxBase64) {
+      showToast('当前文档缺少原始 .docx 封包');
+      return;
+    }
+    const bin = atob(activeDoc.baseDocxBase64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const inspection = await inspectDocxForTemplate(bytes, activeDoc.sourceFileName);
+    setWordWizardState({ inspection });
+  }, [activeDoc, showToast]);
+
+  const handleReinspectWordTemplate = useCallback(
+    async (tpl: ExportTemplate) => {
+      const hash = tpl.word?.baseDocxCasHash;
+      if (!hash) {
+        showToast('该模板未包含原始 .docx 基底');
+        return;
+      }
+      const bytes = casRef.current.getBytes(hash);
+      if (!bytes) {
+        showToast('CAS 中未找到该模板基底字节');
+        return;
+      }
+      const inspection = await inspectDocxForTemplate(
+        bytes,
+        tpl.word?.sourceFileName || `${tpl.name}.docx`,
+      );
+      setWordWizardState({ inspection, editingTemplate: tpl });
+    },
+    [showToast],
+  );
+
+  const handleConfirmWordWizard = useCallback(
+    async (res: {
+      name: string;
+      description: string;
+      coverEndBlockIndex: number;
+      assignments: Partial<Record<TemplateRoleKey, number>>;
+      roleStyleOverrides: Partial<Record<WordParagraphRoleKey, WordParagraphStyleSpec>>;
+      defaultTablePresetId?: string;
+      coreProperties: DocxCoreProperties;
+    }) => {
+      if (!wordWizardState) return;
+      const tpl = await buildWordTemplateFromInspection({
+        inspection: wordWizardState.inspection,
+        cas: casRef.current,
+        name: res.name,
+        description: res.description,
+        coverEndBlockIndex: res.coverEndBlockIndex,
+        assignments: res.assignments,
+        roleStyleOverrides: res.roleStyleOverrides,
+        defaultTablePresetId: res.defaultTablePresetId,
+        corePropertiesOverride: res.coreProperties,
+        existingId: wordWizardState.editingTemplate?.id,
+        createdAt: wordWizardState.editingTemplate?.createdAt,
+      });
+      setExportTemplates((prev) => {
+        const exists = prev.some((t) => t.id === tpl.id);
+        return exists ? prev.map((t) => (t.id === tpl.id ? tpl : t)) : [tpl, ...prev];
+      });
+      setWordWizardState(null);
+      showToast(`已保存 Word 导出模板：${tpl.name}`);
+    },
+    [wordWizardState, showToast],
+  );
+
+  const handleSaveLatexTemplate = useCallback(
+    async (params: {
+      id?: string;
+      name: string;
+      description?: string;
+      preambleTex: string;
+      placeholderToken: string;
+      zipInspection?: LatexZipInspectionResult;
+      entryTexPath?: string;
+      existingBundleZipCasHash?: string;
+      existingClsFiles?: string[];
+      existingSourceFileName?: string;
+      existingMode?: 'single-tex' | 'zip-bundle';
+    }) => {
+      let saved: ExportTemplate;
+      if (params.zipInspection) {
+        saved = await buildLatexZipTemplateFromInspection({
+          inspection: params.zipInspection,
+          cas: casRef.current,
+          name: params.name,
+          description: params.description,
+          entryTexPath: params.entryTexPath || params.zipInspection.entryTexPath,
+          preambleTex: params.preambleTex,
+          placeholderToken: params.placeholderToken,
+          existingId: params.id,
+        });
+      } else {
+        const now = new Date().toISOString();
+        saved = {
+          id: params.id ?? `tpl_tex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: params.name,
+          kind: 'latex',
+          description: params.description,
+          createdAt: now,
+          updatedAt: now,
+          latex: {
+            mode: params.existingMode ?? 'single-tex',
+            sourceFileName: params.existingSourceFileName,
+            preambleTex: params.preambleTex,
+            placeholderToken: params.placeholderToken,
+            entryTexPath: params.entryTexPath,
+            bundleZipCasHash: params.existingBundleZipCasHash,
+            clsFiles: params.existingClsFiles,
+          },
+        };
+      }
+      setExportTemplates((prev) => {
+        const exists = prev.some((t) => t.id === saved.id);
+        return exists ? prev.map((t) => (t.id === saved.id ? saved : t)) : [saved, ...prev];
+      });
+      showToast(`已保存 LaTeX 导出模板：${saved.name}`);
+    },
+    [showToast],
+  );
+
+  const handleDeleteTemplate = useCallback(
+    (id: string) => {
+      setExportTemplates((prev) => prev.filter((t) => t.id !== id));
+      showToast('已删除导出模板');
+    },
+    [showToast],
+  );
+
+  const handleDuplicateTemplate = useCallback(
+    (tpl: ExportTemplate) => {
+      const now = new Date().toISOString();
+      const copy: ExportTemplate = {
+        ...tpl,
+        id: `tpl_copy_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        name: `${tpl.name} (副本)`,
+        isBuiltin: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setExportTemplates((prev) => [copy, ...prev]);
+      showToast(`已复制模板：${copy.name}`);
+    },
+    [showToast],
+  );
+
+  const handleExportWord = (mode: 'clean' | 'redline') => {
+    if (!activeDoc) return;
+    setExportModalMode(mode);
   };
 
   const handleExportText = (fmt: EditorFormat) => {
     if (!activeDoc) return;
-    const syncedDoc = syncDocFormatsIfDirty(activeDoc);
-    if (syncedDoc !== activeDoc) {
-      setDocuments((prev) => prev.map((d) => (d.id === syncedDoc.id ? syncedDoc : d)));
-    }
-    const content = fmt === 'markdown' ? syncedDoc.markdownText : syncedDoc.latexText;
-    const ext = fmt === 'markdown' ? 'md' : 'tex';
-    triggerBrowserDownload(`${syncedDoc.title}.${ext}`, content, 'text/plain;charset=utf-8');
+    setExportModalMode(fmt);
   };
 
   const handleToggleWatch = async () => {
@@ -2276,6 +2931,11 @@ export function App() {
     tutorialMode,
     coverModalData,
     diffModalData,
+    exportModalMode,
+    templateManagerOpen,
+    tablePresetManagerOpen,
+    longQuoteConfigOpen,
+    wordWizardState,
     settingsOpen,
     branchModalOpen,
     contextAssetsOpen,
@@ -2298,6 +2958,11 @@ export function App() {
     tutorialMode,
     coverModalData,
     diffModalData,
+    exportModalMode,
+    templateManagerOpen,
+    tablePresetManagerOpen,
+    longQuoteConfigOpen,
+    wordWizardState,
     settingsOpen,
     branchModalOpen,
     contextAssetsOpen,
@@ -2330,8 +2995,28 @@ export function App() {
         return 'handled';
       }
 
+      if (st.tablePresetManagerOpen) {
+        setTablePresetManagerOpen(false);
+        return 'handled';
+      }
+      if (st.longQuoteConfigOpen) {
+        setLongQuoteConfigOpen(false);
+        return 'handled';
+      }
+      if (st.wordWizardState) {
+        setWordWizardState(null);
+        return 'handled';
+      }
+      if (st.templateManagerOpen) {
+        setTemplateManagerOpen(false);
+        return 'handled';
+      }
       if (st.coverModalData) {
         setCoverModalData(null);
+        return 'handled';
+      }
+      if (st.exportModalMode) {
+        setExportModalMode(null);
         return 'handled';
       }
       if (st.diffModalData) {
@@ -2887,6 +3572,10 @@ export function App() {
         onExportCleanWord={() => handleExportWord('clean')}
         onExportRedlineWord={() => handleExportWord('redline')}
         onExportText={handleExportText}
+        onOpenTemplateManager={() => setTemplateManagerOpen(true)}
+        onOpenDocumentLayout={() =>
+          setLayoutModalState({ open: true, tab: 'structure' })
+        }
         onOpenSettings={() => {
           setSettingsInitialTab('appearance');
           setSettingsOpen(true);
@@ -3092,6 +3781,20 @@ export function App() {
             setSettingsInitialTab('ai');
             setSettingsOpen(true);
           }}
+          onOpenDocumentLayout={(opts) =>
+            setLayoutModalState({
+              open: true,
+              tab: opts?.tab ?? 'structure',
+              sectionId: opts?.sectionId,
+              tocId: opts?.tocId,
+            })
+          }
+          onInsertPageBreak={handleInsertPageBreak}
+          onInsertSectionBreak={() => handleInsertSectionBreak('nextPage')}
+          onInsertToc={() => handleInsertToc()}
+          onDeleteStructureAnchor={handleDeleteStructureAnchor}
+          insertAtCursorRef={editorInsertAtCursorRef}
+          jumpToOffsetRef={editorJumpToOffsetRef}
         />
       ) : (
         <main className="arc-workspace" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
@@ -3169,6 +3872,8 @@ export function App() {
                       latexText: syncFormatText(extracted.text, 'markdown', 'latex'),
                       annotations: extracted.annotations,
                       coverXmlNodes: extracted.coverXmlNodes,
+                      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+                      layoutSidecar: extracted.layoutSidecar,
                       styleSidecar: extracted.styleSidecar,
                       coverRule: {
                         documentId: d.id,
@@ -3184,6 +3889,108 @@ export function App() {
             showToast(`已应用封面切分（保留前 ${cutoff} 个封面块）`);
           }}
           onClose={() => setCoverModalData(null)}
+        />
+      )}
+
+      {exportModalMode && activeDoc && (
+        <ExportModal
+          isZh={settings.locale === 'zh-CN'}
+          doc={activeDoc}
+          initialMode={exportModalMode}
+          templates={exportTemplates}
+          tableStylePresets={tableStylePresets}
+          longQuoteConfig={longQuoteConfig}
+          lastExportDir={settings.lastExportDir}
+          onSelectExportDir={(nextDir) =>
+            setSettings((prev) => ({ ...prev, lastExportDir: nextDir }))
+          }
+          onOpenTemplateManager={() => setTemplateManagerOpen(true)}
+          onOpenTablePresetManager={() => setTablePresetManagerOpen(true)}
+          onOpenLongQuoteConfig={() => setLongQuoteConfigOpen(true)}
+          onOpenDocumentLayout={() =>
+            setLayoutModalState({ open: true, tab: 'sections' })
+          }
+          onUpdateDocExportOverrides={handleUpdateDocExportOverrides}
+          onConfirmExport={handleExecuteExport}
+          onClose={() => setExportModalMode(null)}
+        />
+      )}
+
+      {layoutModalState.open && activeDoc && (
+        <DocumentLayoutModal
+          isZh={settings.locale === 'zh-CN'}
+          doc={activeDoc}
+          initialTab={layoutModalState.tab}
+          initialSectionId={layoutModalState.sectionId}
+          initialTocId={layoutModalState.tocId}
+          onUpdateLayoutSidecar={handleUpdateDocLayoutSidecar}
+          onInsertPageBreak={handleInsertPageBreak}
+          onInsertSectionBreak={handleInsertSectionBreak}
+          onInsertToc={handleInsertToc}
+          onDeleteAnchor={handleDeleteStructureAnchor}
+          onChangeSectionBreakType={handleChangeSectionBreakType}
+          onJumpToOffset={(offset) => editorJumpToOffsetRef.current?.(offset)}
+          onClose={() => setLayoutModalState({ open: false })}
+        />
+      )}
+
+      {templateManagerOpen && (
+        <TemplateManagerModal
+          isZh={settings.locale === 'zh-CN'}
+          templates={exportTemplates}
+          activeDocHasBaseDocx={Boolean(activeDoc?.baseDocxBase64)}
+          activeDocTitle={activeDoc?.title}
+          onImportWordTemplateFile={handleImportWordTemplateFile}
+          onCreateWordTemplateFromActiveDoc={handleCreateWordTemplateFromActiveDoc}
+          onReinspectWordTemplate={handleReinspectWordTemplate}
+          onSaveLatexTemplate={handleSaveLatexTemplate}
+          onDeleteTemplate={handleDeleteTemplate}
+          onDuplicateTemplate={handleDuplicateTemplate}
+          tablePresetCount={tableStylePresets.length}
+          onOpenTablePresetManager={() => setTablePresetManagerOpen(true)}
+          onOpenLongQuoteConfig={() => setLongQuoteConfigOpen(true)}
+          onClose={() => setTemplateManagerOpen(false)}
+        />
+      )}
+
+      {tablePresetManagerOpen && (
+        <TablePresetManagerModal
+          isZh={settings.locale === 'zh-CN'}
+          presets={tableStylePresets}
+          activeDocBaseDocxBase64={activeDoc?.baseDocxBase64}
+          activeDocTitle={activeDoc?.title}
+          onSavePreset={handleSaveTablePreset}
+          onDeletePreset={handleDeleteTablePreset}
+          onDuplicatePreset={handleDuplicateTablePreset}
+          onClose={() => setTablePresetManagerOpen(false)}
+        />
+      )}
+
+      {longQuoteConfigOpen && (
+        <LongQuoteConfigModal
+          isZh={settings.locale === 'zh-CN'}
+          config={longQuoteConfig}
+          templates={exportTemplates}
+          activeDocBaseDocxBase64={activeDoc?.baseDocxBase64}
+          onSave={(next) => {
+            setLongQuoteConfig(next);
+            showToast('已保存长引用规则与排版样式');
+          }}
+          onClose={() => setLongQuoteConfigOpen(false)}
+        />
+      )}
+
+      {wordWizardState && (
+        <WordTemplateWizardModal
+          isZh={settings.locale === 'zh-CN'}
+          inspection={wordWizardState.inspection}
+          initialName={wordWizardState.editingTemplate?.name}
+          initialDescription={wordWizardState.editingTemplate?.description}
+          tableStylePresets={tableStylePresets}
+          initialDefaultTablePresetId={wordWizardState.editingTemplate?.word?.defaultTablePresetId}
+          onExtractTablePreset={handleSaveTablePreset}
+          onConfirm={handleConfirmWordWizard}
+          onClose={() => setWordWizardState(null)}
         />
       )}
 
@@ -3216,6 +4023,13 @@ export function App() {
           onPickVaultDirectory={handlePickVaultDirectory}
           onSetCustomVaultDir={handleSetCustomVaultDir}
           onRunManualBackup={handleRunManualBackup}
+          exportTemplateCount={exportTemplates.length}
+          tablePresetCount={tableStylePresets.length}
+          onOpenTemplateManager={() => setTemplateManagerOpen(true)}
+          onOpenTablePresetManager={() => setTablePresetManagerOpen(true)}
+          onOpenLongQuoteConfig={() => setLongQuoteConfigOpen(true)}
+          onExportFullBackup={handleExportFullBackup}
+          onRestoreFullBackup={handleRestoreFullBackup}
           initialTab={settingsInitialTab}
           deviceEnv={deviceEnv}
           onOpenSync={() => setSyncModalOpen(true)}
