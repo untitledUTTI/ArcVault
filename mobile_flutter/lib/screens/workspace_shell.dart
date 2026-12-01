@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/device_layout.dart';
+import '../core/free_cursor.dart';
 import '../core/tutorial_flow.dart';
 import '../i18n/dictionaries.dart';
 import '../models/archive_models.dart';
@@ -59,6 +60,7 @@ class WorkspaceShell extends StatefulWidget {
 class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStateMixin {
   final GlobalKey _tourRootKey = GlobalKey();
   final ScrollController _quickFormatScroll = ScrollController();
+  final FreeCursorController _freeCursorController = FreeCursorController();
 
   bool _drawerOpen = false;
   late final AnimationController _drawerAnim = AnimationController(
@@ -144,6 +146,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
     _backGuardAnim.dispose();
     _drawerAnim.dispose();
     _quickFormatScroll.dispose();
+    _freeCursorController.dispose();
     super.dispose();
   }
 
@@ -559,6 +562,18 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                         widthFraction: s.quickBarWidthFraction,
                         onWidthFractionChanged: (v) =>
                             c.updateSettings(s.copyWith(quickBarWidthFraction: v)),
+                        freeCursorController: _freeCursorController,
+                        freeCursorDisabled: resolveFreeCursorDisabled(
+                          readOnly: doc.isSealed,
+                          inReviewMode: false,
+                          splitPreview: c.splitPreview,
+                          isOfficePreview: doc.officePreview != null,
+                        ),
+                        onFreeCursorNoCursor: () => c.showToast(
+                          s.locale.isZh
+                              ? kFreeCursorNoCaretToastZh
+                              : kFreeCursorNoCaretToastEn,
+                        ),
                         onUndo: c.undo,
                         onRedo: c.redo,
                         onInsertSnippet: c.insertSnippet,
@@ -1105,6 +1120,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
       onSaveMilestone: c.saveMilestoneSnapshot,
       onOpenCameraScan: () => _showGlassModal(context, CameraScanModal(controller: c)),
       quickFormatScrollController: _quickFormatScroll,
+      freeCursorController: _freeCursorController,
       onOpenCoverSplit: () => _openModalAware(
         context,
         _InlineModalType.coverSplit,

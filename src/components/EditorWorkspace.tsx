@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import katex from 'katex';
 import { Check, GraduationCap, Pencil, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
 import {
@@ -53,6 +54,19 @@ import {
   applyAnnotationTextReplacement,
   extractParagraphAtOffset,
 } from '../core/commandHistory';
+import {
+  type FreeCursorBounds,
+  FREE_CURSOR_NO_CARET_TOAST_EN,
+  FREE_CURSOR_NO_CARET_TOAST_ZH,
+  applyFreeCursorDelta,
+  clampFreeCursorPoint,
+  computeFreeCursorAutoScrollSpeed,
+  computeFreeCursorScrollStep,
+  detectFreeCursorEdgeZone,
+  isCaretVisibleInBounds,
+  resolveFreeCursorDisabled,
+  smoothFreeCursorHorizontalSpeed,
+} from '../core/freeCursor';
 import type {
   AiPrivacyPolicy,
   AppSettings,
@@ -968,6 +982,483 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     [],
   );
 
+  const measureMirrorCaretRect = useCallback(
+    (mirrorEl: HTMLElement, charOffset: number): { left: number; top: number; height: number } | null => {
+      try {
+        const ownerDoc = mirrorEl.ownerDocument;
+        const computed = window.getComputedStyle(mirrorEl);
+        const parsedLineH = parseFloat(computed.lineHeight);
+        const parsedFontSize = parseFloat(computed.fontSize);
+        const fallbackHeight =
+          Number.isFinite(parsedLineH) && parsedLineH >= 10
+            ? parsedLineH
+            : Number.isFinite(parsedFontSize) && parsedFontSize >= 10
+              ? parsedFontSize * 1.6
+              : 22;
+
+        const walker = ownerDoc.createTreeWalker(mirrorEl, NodeFilter.SHOW_TEXT);
+        let remaining = Math.max(0, charOffset);
+        let targetNode: Text | null = null;
+        let targetOffset = 0;
+        let lastRealNode: Text | null = null;
+        let lastRealOffset = 0;
+
+        let node = walker.nextNode() as Text | null;
+        while (node) {
+          const raw = node.textContent ?? '';
+          const cleanLen = raw.replace(/\u200B/g, '').length;
+          if (cleanLen > 0) {
+            lastRealNode = node;
+            lastRealOffset = raw.length;
+            if (remaining <= cleanLen) {
+              targetNode = node;
+              let seen = 0;
+              let idx = 0;
+              while (idx < raw.length && seen < remaining) {
+                if (raw[idx] !== '\u200B') seen += 1;
+                idx += 1;
+              }
+              targetOffset = idx;
+              break;
+            }
+            remaining -= cleanLen;
+          }
+          node = walker.nextNode() as Text | null;
+        }
+
+        if (!targetNode && lastRealNode) {
+          targetNode = lastRealNode;
+          targetOffset = lastRealOffset;
+        }
+
+        if (targetNode) {
+          const range = ownerDoc.createRange();
+          range.setStart(targetNode, targetOffset);
+          range.collapse(true);
+          const rects = range.getClientRects();
+          const rect = rects[0] ?? range.getBoundingClientRect();
+          if (rect && rect.height > 0) {
+            return {
+              left: rect.left,
+              top: rect.top,
+              height: Math.max(12, rect.height),
+            };
+          }
+          if (targetOffset > 0) {
+            const prevRange = ownerDoc.createRange();
+            prevRange.setStart(targetNode, targetOffset - 1);
+            prevRange.setEnd(targetNode, targetOffset);
+            const prevRect = prevRange.getClientRects()[0] ?? prevRange.getBoundingClientRect();
+            if (prevRect && prevRect.height > 0) {
+              const ch = targetNode.textContent?.[targetOffset - 1];
+              if (ch === '\n') {
+                const mirrorRect = mirrorEl.getBoundingClientRect();
+                return {
+                  left: mirrorRect.left,
+                  top: prevRect.bottom,
+                  height: Math.max(12, prevRect.height),
+                };
+              }
+              return {
+                left: prevRect.right,
+                top: prevRect.top,
+                height: Math.max(12, prevRect.height),
+              };
+            }
+          }
+        }
+
+        const mirrorRect = mirrorEl.getBoundingClientRect();
+        if (mirrorRect.width > 0) {
+          return {
+            left: mirrorRect.left,
+            top: mirrorRect.top,
+            height: fallbackHeight,
+          };
+        }
+      } catch {
+        // ignore range measurement failures
+      }
+      return null;
+    },
+    [],
+  );
+
+  const fakeCursorElRef = useRef<HTMLDivElement | null>(null);
+  const freeCursorRafRef = useRef<number | null>(null);
+  const freeCursorSessionRef = useRef<{
+    mode: 'normal' | 'revision';
+    x: number;
+    y: number;
+    height: number;
+    bounds: FreeCursorBounds;
+    didMove: boolean;
+    didScroll: boolean;
+    hadSelection: boolean;
+    focusPos: number;
+    anchorPos: number;
+    selectionDirection?: 'forward' | 'backward' | 'none';
+    scrollEl: HTMLElement | null;
+    pendingAbsDx: number;
+    smoothedAbsVx: number;
+    lastScrollFrameTs: number | null;
+    lastScrollDir: -1 | 0 | 1;
+    scrollRemainder: number;
+    textareaEl?: HTMLTextAreaElement | null;
+    mirrorEl?: HTMLElement | null;
+  } | null>(null);
+
+  const flushFakeCursorTransform = useCallback(() => {
+    const el = fakeCursorElRef.current;
+    const sess = freeCursorSessionRef.current;
+    if (!el || !sess) return;
+    el.style.height = `${Math.max(14, Math.round(sess.height))}px`;
+    el.style.transform = `translate3d(${(sess.x - 1.5).toFixed(2)}px, ${sess.y.toFixed(2)}px, 0)`;
+    if (el.style.display !== 'block') {
+      el.style.display = 'block';
+    }
+  }, []);
+
+  const stepFreeCursorFrame = useCallback(
+    (now: number) => {
+      freeCursorRafRef.current = null;
+      const sess = freeCursorSessionRef.current;
+      if (!sess) return;
+
+      flushFakeCursorTransform();
+
+      const edge = detectFreeCursorEdgeZone(sess.y, sess.height, sess.bounds);
+      const scrollEl = sess.scrollEl;
+      if (edge.direction === 0 || !scrollEl) {
+        sess.smoothedAbsVx = 0;
+        sess.pendingAbsDx = 0;
+        sess.lastScrollFrameTs = null;
+        sess.lastScrollDir = 0;
+        sess.scrollRemainder = 0;
+        return;
+      }
+
+      const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      const curScroll = scrollEl.scrollTop;
+      if (
+        (edge.direction < 0 && curScroll <= 0) ||
+        (edge.direction > 0 && curScroll >= maxScroll)
+      ) {
+        sess.smoothedAbsVx = 0;
+        sess.pendingAbsDx = 0;
+        sess.lastScrollFrameTs = null;
+        sess.lastScrollDir = 0;
+        sess.scrollRemainder = 0;
+        return;
+      }
+
+      const dt =
+        sess.lastScrollFrameTs === null
+          ? 1 / 60
+          : Math.min(0.05, Math.max(0.001, (now - sess.lastScrollFrameTs) / 1000));
+      sess.lastScrollFrameTs = now;
+
+      const rawAbsVx = sess.pendingAbsDx / dt;
+      sess.pendingAbsDx = 0;
+      sess.smoothedAbsVx = smoothFreeCursorHorizontalSpeed(sess.smoothedAbsVx, rawAbsVx, dt);
+
+      const vel = computeFreeCursorAutoScrollSpeed({
+        cursorY: sess.y,
+        caretHeight: sess.height,
+        bounds: sess.bounds,
+        smoothedAbsVx: sess.smoothedAbsVx,
+      });
+
+      if (sess.lastScrollDir !== vel.direction) {
+        sess.scrollRemainder = 0;
+        sess.lastScrollDir = vel.direction;
+      }
+
+      const step = computeFreeCursorScrollStep({
+        currentScrollOffset: curScroll + sess.scrollRemainder,
+        minScrollOffset: 0,
+        maxScrollOffset: maxScroll,
+        signedSpeed: vel.signedSpeed,
+        dtSeconds: dt,
+      });
+
+      scrollEl.scrollTop = step.nextScrollOffset;
+      const actual = scrollEl.scrollTop;
+      if (Math.abs(actual - curScroll) > 0.01) {
+        sess.didScroll = true;
+        sess.didMove = true;
+      }
+
+      if (step.reachedBoundary || Math.abs(step.delta) < 0.0001) {
+        sess.scrollRemainder = 0;
+        sess.smoothedAbsVx = 0;
+        sess.lastScrollFrameTs = null;
+        return;
+      }
+
+      sess.scrollRemainder = Math.max(-2, Math.min(2, step.nextScrollOffset - actual));
+      freeCursorRafRef.current = requestAnimationFrame(stepFreeCursorFrame);
+    },
+    [flushFakeCursorTransform],
+  );
+
+  const scheduleFreeCursorFrame = useCallback(() => {
+    if (freeCursorRafRef.current === null) {
+      freeCursorRafRef.current = requestAnimationFrame(stepFreeCursorFrame);
+    }
+  }, [stepFreeCursorFrame]);
+
+  const resolveRevisionOffsetAtPoint = useCallback(
+    (
+      mirror: HTMLElement,
+      ta: HTMLTextAreaElement,
+      clientX: number,
+      clientY: number,
+    ): number => {
+      const mirrorRect = mirror.getBoundingClientRect();
+      const clampedX =
+        mirrorRect.width > 2
+          ? Math.max(mirrorRect.left + 1, Math.min(mirrorRect.right - 1, clientX))
+          : clientX;
+      const clampedY =
+        mirrorRect.height > 2
+          ? Math.max(mirrorRect.top + 1, Math.min(mirrorRect.bottom - 1, clientY))
+          : clientY;
+
+      const prevTaPointerEvents = ta.style.pointerEvents;
+      const prevMirrorPointerEvents = mirror.style.pointerEvents;
+      const prevMirrorUserSelect = mirror.style.userSelect;
+      try {
+        ta.style.pointerEvents = 'none';
+        mirror.style.pointerEvents = 'auto';
+        mirror.style.userSelect = 'text';
+        return getCharOffsetAtPoint(mirror, clampedX, clampedY, ta.value.length);
+      } finally {
+        ta.style.pointerEvents = prevTaPointerEvents;
+        mirror.style.pointerEvents = prevMirrorPointerEvents;
+        mirror.style.userSelect = prevMirrorUserSelect;
+      }
+    },
+    [getCharOffsetAtPoint],
+  );
+
+  const handleFreeCursorStart = useCallback((): boolean => {
+    const quickBarEl = workspaceRef.current?.querySelector(
+      '[data-tour="mobile-format-bar"]',
+    ) as HTMLElement | null;
+    const quickBarTop = quickBarEl?.getBoundingClientRect().top;
+    const visibleBottomLimit =
+      typeof quickBarTop === 'number' && quickBarTop > 0 ? quickBarTop - 2 : undefined;
+
+    const notifyNoCaret = () => {
+      onHaptic?.('light');
+      onNotify(
+        settings.locale === 'zh-CN'
+          ? FREE_CURSOR_NO_CARET_TOAST_ZH
+          : FREE_CURSOR_NO_CARET_TOAST_EN,
+      );
+    };
+
+    if (revisionMode) {
+      if (doc.isSealed || editingParaStart === null) {
+        notifyNoCaret();
+        return false;
+      }
+      const ta = paraTextareaMapRef.current.get(editingParaStart) ?? activeParaTextareaRef.current;
+      const mirror = paraMirrorMapRef.current.get(editingParaStart) ?? null;
+      const scrollEl = revisionParaScrollRef.current;
+      if (!ta || !mirror || !scrollEl || document.activeElement !== ta) {
+        notifyNoCaret();
+        return false;
+      }
+      const selStart = ta.selectionStart ?? 0;
+      const selEnd = ta.selectionEnd ?? selStart;
+      const selDir = ta.selectionDirection ?? 'none';
+      const hadSelection = selStart !== selEnd;
+      const focusPos = selDir === 'backward' ? selStart : selEnd;
+      const anchorPos = selDir === 'backward' ? selEnd : selStart;
+      const caretRect = measureMirrorCaretRect(mirror, focusPos);
+      if (!caretRect) {
+        notifyNoCaret();
+        return false;
+      }
+      const scrollRect = scrollEl.getBoundingClientRect();
+      const mirrorRect = mirror.getBoundingClientRect();
+      const vvBottom =
+        typeof window !== 'undefined'
+          ? window.visualViewport
+            ? window.visualViewport.offsetTop + window.visualViewport.height
+            : window.innerHeight
+          : scrollRect.bottom;
+      const bounds: FreeCursorBounds = {
+        left: Math.max(scrollRect.left, mirrorRect.left),
+        right: Math.min(scrollRect.right, mirrorRect.right),
+        top: scrollRect.top,
+        bottom: Math.min(scrollRect.bottom, vvBottom, visibleBottomLimit ?? Infinity),
+      };
+      if (!isCaretVisibleInBounds(caretRect.top, caretRect.top + caretRect.height, bounds)) {
+        notifyNoCaret();
+        return false;
+      }
+      const clamped = clampFreeCursorPoint(
+        { x: caretRect.left, y: caretRect.top },
+        bounds,
+        caretRect.height,
+      );
+      ta.classList.add('arc-free-cursor-dragging');
+      freeCursorSessionRef.current = {
+        mode: 'revision',
+        x: clamped.x,
+        y: clamped.y,
+        height: caretRect.height,
+        bounds,
+        didMove: false,
+        didScroll: false,
+        hadSelection,
+        focusPos,
+        anchorPos,
+        selectionDirection: selDir,
+        scrollEl,
+        pendingAbsDx: 0,
+        smoothedAbsVx: 0,
+        lastScrollFrameTs: null,
+        lastScrollDir: 0,
+        scrollRemainder: 0,
+        textareaEl: ta,
+        mirrorEl: mirror,
+      };
+      flushFakeCursorTransform();
+      return true;
+    }
+
+    const snap = documentEditorRef.current?.getFreeCursorSnapshot(visibleBottomLimit) ?? null;
+    if (!snap) {
+      notifyNoCaret();
+      return false;
+    }
+    documentEditorRef.current?.setFreeCursorHidden(true);
+    freeCursorSessionRef.current = {
+      mode: 'normal',
+      x: snap.x,
+      y: snap.y,
+      height: snap.height,
+      bounds: snap.bounds,
+      didMove: false,
+      didScroll: false,
+      hadSelection: snap.hadSelection,
+      focusPos: snap.focusPos,
+      anchorPos: snap.anchorPos ?? snap.focusPos,
+      scrollEl: editorScrollRef.current,
+      pendingAbsDx: 0,
+      smoothedAbsVx: 0,
+      lastScrollFrameTs: null,
+      lastScrollDir: 0,
+      scrollRemainder: 0,
+    };
+    flushFakeCursorTransform();
+    return true;
+  }, [
+    revisionMode,
+    doc.isSealed,
+    editingParaStart,
+    settings.locale,
+    onHaptic,
+    onNotify,
+    measureMirrorCaretRect,
+    flushFakeCursorTransform,
+  ]);
+
+  const handleFreeCursorMove = useCallback(
+    (dx: number, dy: number) => {
+      const sess = freeCursorSessionRef.current;
+      if (!sess) return;
+      sess.pendingAbsDx += Math.abs(dx);
+      const next = applyFreeCursorDelta(
+        { x: sess.x, y: sess.y },
+        dx,
+        dy,
+        sess.bounds,
+        sess.height,
+      );
+      sess.x = next.x;
+      sess.y = next.y;
+      if (Math.abs(dx) > 0.1 || Math.abs(dy) > 0.1) {
+        sess.didMove = true;
+      }
+      scheduleFreeCursorFrame();
+    },
+    [scheduleFreeCursorFrame],
+  );
+
+  const handleFreeCursorEnd = useCallback(
+    (cancelled: boolean) => {
+      if (freeCursorRafRef.current !== null) {
+        cancelAnimationFrame(freeCursorRafRef.current);
+        freeCursorRafRef.current = null;
+      }
+      if (fakeCursorElRef.current) {
+        fakeCursorElRef.current.style.display = 'none';
+      }
+      const sess = freeCursorSessionRef.current;
+      freeCursorSessionRef.current = null;
+      if (!sess) return;
+
+      if (sess.mode === 'revision') {
+        const ta = sess.textareaEl;
+        const mirror = sess.mirrorEl;
+        ta?.classList.remove('arc-free-cursor-dragging');
+        if (ta && ta.isConnected) {
+          if (cancelled) {
+            const minSel = Math.max(0, Math.min(ta.value.length, Math.min(sess.anchorPos, sess.focusPos)));
+            const maxSel = Math.max(minSel, Math.min(ta.value.length, Math.max(sess.anchorPos, sess.focusPos)));
+            if (ta.selectionStart !== minSel || ta.selectionEnd !== maxSel) {
+              ta.setSelectionRange(minSel, maxSel, sess.selectionDirection ?? 'none');
+            }
+          } else if (mirror) {
+            const targetOffset =
+              sess.didMove || sess.didScroll
+                ? resolveRevisionOffsetAtPoint(mirror, ta, sess.x, sess.y + sess.height * 0.5)
+                : sess.focusPos;
+            if (sess.didMove || sess.didScroll || sess.hadSelection) {
+              const clampedOffset = Math.max(0, Math.min(ta.value.length, targetOffset));
+              ta.setSelectionRange(clampedOffset, clampedOffset);
+            }
+            if (document.activeElement !== ta) {
+              ta.focus({ preventScroll: true });
+            }
+            onHaptic?.('selection');
+          }
+        }
+        return;
+      }
+
+      documentEditorRef.current?.setFreeCursorHidden(false);
+      if (cancelled) {
+        documentEditorRef.current?.restoreFreeCursorSelection(sess.anchorPos, sess.focusPos);
+      } else {
+        if (sess.didMove || sess.didScroll) {
+          documentEditorRef.current?.commitFreeCursorAtClientPoint(
+            sess.x,
+            sess.y + sess.height * 0.5,
+            sess.focusPos,
+          );
+        } else if (sess.hadSelection) {
+          documentEditorRef.current?.collapseFreeCursorToPos(sess.focusPos);
+        }
+        onHaptic?.('selection');
+      }
+    },
+    [onHaptic, resolveRevisionOffsetAtPoint],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (freeCursorSessionRef.current) {
+        handleFreeCursorEnd(true);
+      }
+    };
+  }, [doc.id, activeFormat, revisionMode, handleFreeCursorEnd]);
+
   const focusParaEditor = useCallback((paraStart: number, cursorOffset?: number) => {
     setEditingParaStart(paraStart);
     setKeyboardFocusZone('original');
@@ -1549,6 +2040,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               canRedo={canRedo}
               openAnnotationCount={openAnnotationCount}
               phrasebankActive={mobilePbSheetOpen}
+              freeCursorDisabled={doc.isSealed}
+              onFreeCursorStart={handleFreeCursorStart}
+              onFreeCursorMove={handleFreeCursorMove}
+              onFreeCursorEnd={handleFreeCursorEnd}
               onUndo={() => onUndo?.()}
               onRedo={() => onRedo?.()}
               onInsertSnippet={handleQuickInsert}
@@ -2418,7 +2913,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         </div>
       )}
 
-      {isPhone && !revisionMode && !isFullscreen && !doc.officePreview && (
+      {useMobileSheets && !revisionMode && !isFullscreen && !doc.officePreview && (
         <MobileQuickFormatBar
           isZh={settings.locale === 'zh-CN'}
           keyboardDocked={keyboardOpen}
@@ -2429,6 +2924,15 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           canRedo={canRedo}
           openAnnotationCount={openAnnotationCount}
           phrasebankActive={mobilePbSheetOpen}
+          freeCursorDisabled={resolveFreeCursorDisabled({
+            readOnly: doc.isSealed,
+            inRevisionMode: false,
+            splitPreview,
+            isOfficePreview: Boolean(doc.officePreview),
+          })}
+          onFreeCursorStart={handleFreeCursorStart}
+          onFreeCursorMove={handleFreeCursorMove}
+          onFreeCursorEnd={handleFreeCursorEnd}
           onUndo={() => onUndo?.()}
           onRedo={() => onRedo?.()}
           onInsertSnippet={handleQuickInsert}
@@ -2449,6 +2953,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           onHaptic={(p) => onHaptic?.(p)}
         />
       )}
+
+      {typeof document !== 'undefined' &&
+        createPortal(
+          <div ref={fakeCursorElRef} className="arc-free-cursor-caret" aria-hidden="true" />,
+          document.body,
+        )}
     </main>
   );
 };

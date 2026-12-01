@@ -3466,6 +3466,42 @@ html.is-resizing .arc-shell-resizer {
   justify-content: center;
 }
 
+/* Free Cursor Trigger & Top-Layer Fake Caret */
+.arc-quick-free-cursor-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.arc-free-cursor-dragging,
+.arc-free-cursor-dragging .cm-content,
+.arc-free-cursor-dragging .cm-scroller,
+textarea.arc-free-cursor-dragging {
+  caret-color: transparent !important;
+}
+
+.arc-free-cursor-dragging .cm-cursorLayer,
+.arc-free-cursor-dragging .cm-cursor,
+.arc-free-cursor-dragging .cm-dropCursor {
+  opacity: 0 !important;
+  visibility: hidden !important;
+}
+
+.arc-free-cursor-caret {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
+  pointer-events: none;
+  z-index: 9999;
+  will-change: transform;
+  display: none;
+}
+
 /* Mobile Floating Phrasebank FAB */
 .arc-mobile-fab {
   position: fixed;
@@ -4154,6 +4190,21 @@ html.is-resizing .arc-shell-resizer {
 [data-device='tablet-portrait'] .arc-workspace {
   grid-column: 1 / -1;
   grid-row: 2;
+}
+
+[data-device='tablet-portrait'] .arc-editor-pane {
+  padding-bottom: calc(76px + max(env(safe-area-inset-bottom, 0px), var(--arc-native-safe-bottom, 0px), var(--arc-corner-inset-bottom-y, 0px)));
+}
+
+[data-device='tablet-portrait'][data-keyboard-open='true'] .arc-editor-pane {
+  padding-bottom: calc(64px + var(--arc-keyboard-offset, 0px));
+}
+
+[data-device='tablet-portrait'] .arc-toast {
+  bottom: calc(64px + var(--arc-keyboard-offset, 0px)) !important;
+  left: 14px !important;
+  right: 14px !important;
+  text-align: center;
 }
 
 [data-device='tablet-portrait'] .arc-settings-modal {

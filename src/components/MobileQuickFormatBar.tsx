@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   Camera,
@@ -6,9 +6,11 @@ import {
   EyeOff,
   GraduationCap,
   MessageSquare,
+  Move,
   Redo2,
   Undo2,
 } from 'lucide-react';
+import { resolveFreeCursorDisabled } from '../core/freeCursor';
 import type { EditorFormat, HapticPattern } from '../types/archive';
 
 interface MobileQuickFormatBarProps {
@@ -22,6 +24,10 @@ interface MobileQuickFormatBarProps {
   canRedo: boolean;
   openAnnotationCount: number;
   phrasebankActive: boolean;
+  freeCursorDisabled?: boolean;
+  onFreeCursorStart?: () => boolean;
+  onFreeCursorMove?: (dx: number, dy: number) => void;
+  onFreeCursorEnd?: (cancelled: boolean) => void;
   onUndo: () => void;
   onRedo: () => void;
   onInsertSnippet: (snippet: string, wrapPair?: [string, string]) => void;
@@ -45,6 +51,10 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
   canRedo,
   openAnnotationCount,
   phrasebankActive,
+  freeCursorDisabled,
+  onFreeCursorStart,
+  onFreeCursorMove,
+  onFreeCursorEnd,
   onUndo,
   onRedo,
   onInsertSnippet,
@@ -56,6 +66,87 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
   onSaveMilestone,
   onHaptic,
 }) => {
+  const freeCursorBtnRef = useRef<HTMLButtonElement | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const draggingRef = useRef(false);
+  const [freeCursorDragging, setFreeCursorDragging] = useState(false);
+
+  const isFreeCursorDisabled =
+    freeCursorDisabled ??
+    resolveFreeCursorDisabled({
+      readOnly,
+      inRevisionMode,
+      splitPreview,
+    });
+
+  const latestCallbacksRef = useRef({
+    onFreeCursorStart,
+    onFreeCursorMove,
+    onFreeCursorEnd,
+  });
+  latestCallbacksRef.current = {
+    onFreeCursorStart,
+    onFreeCursorMove,
+    onFreeCursorEnd,
+  };
+
+  useEffect(() => {
+    const btn = freeCursorBtnRef.current;
+    if (!btn) return;
+    const preventTouch = (e: TouchEvent) => {
+      if (!isFreeCursorDisabled) {
+        e.preventDefault();
+      }
+    };
+    btn.addEventListener('touchstart', preventTouch, { passive: false });
+    btn.addEventListener('touchmove', preventTouch, { passive: false });
+    return () => {
+      btn.removeEventListener('touchstart', preventTouch);
+      btn.removeEventListener('touchmove', preventTouch);
+    };
+  }, [isFreeCursorDisabled]);
+
+  const finishDrag = (cancelled: boolean) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    activePointerIdRef.current = null;
+    lastPointRef.current = null;
+    setFreeCursorDragging(false);
+    latestCallbacksRef.current.onFreeCursorEnd?.(cancelled);
+  };
+
+  useEffect(() => {
+    const onBlur = () => {
+      if (draggingRef.current) {
+        finishDrag(true);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden && draggingRef.current) {
+        finishDrag(true);
+      }
+    };
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (draggingRef.current) {
+        draggingRef.current = false;
+        activePointerIdRef.current = null;
+        lastPointRef.current = null;
+        latestCallbacksRef.current.onFreeCursorEnd?.(true);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isFreeCursorDisabled && draggingRef.current) {
+      finishDrag(true);
+    }
+  }, [isFreeCursorDisabled]);
+
   return (
     <div
       className={`arc-mobile-quickbar ${inRevisionMode ? 'is-revision-bar' : ''} ${keyboardDocked ? 'is-keyboard-docked' : ''}`}
@@ -89,6 +180,73 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
           aria-label={isZh ? '重做' : 'Redo'}
         >
           <Redo2 size={15} />
+        </button>
+
+        <button
+          ref={freeCursorBtnRef}
+          type="button"
+          tabIndex={-1}
+          disabled={isFreeCursorDisabled}
+          className={`arc-quick-btn arc-quick-free-cursor-btn ${freeCursorDragging ? 'is-active' : ''}`}
+          aria-label={isZh ? '自由光标' : 'Free Cursor'}
+          title={isZh ? '按住拖动自由光标' : 'Hold and drag free cursor'}
+          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            if (isFreeCursorDisabled || activePointerIdRef.current !== null) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const started = latestCallbacksRef.current.onFreeCursorStart?.() ?? false;
+            if (!started) return;
+            activePointerIdRef.current = e.pointerId;
+            lastPointRef.current = { x: e.clientX, y: e.clientY };
+            draggingRef.current = true;
+            setFreeCursorDragging(true);
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore pointer capture unavailability in simulated environments
+            }
+          }}
+          onPointerMove={(e) => {
+            if (
+              !draggingRef.current ||
+              activePointerIdRef.current !== e.pointerId ||
+              !lastPointRef.current
+            ) {
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            const dx = e.clientX - lastPointRef.current.x;
+            const dy = e.clientY - lastPointRef.current.y;
+            lastPointRef.current = { x: e.clientX, y: e.clientY };
+            latestCallbacksRef.current.onFreeCursorMove?.(dx, dy);
+          }}
+          onPointerUp={(e) => {
+            if (activePointerIdRef.current !== e.pointerId) return;
+            e.preventDefault();
+            e.stopPropagation();
+            finishDrag(false);
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {
+              // ignore
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (activePointerIdRef.current !== e.pointerId) return;
+            e.preventDefault();
+            e.stopPropagation();
+            finishDrag(true);
+          }}
+          onLostPointerCapture={(e) => {
+            if (activePointerIdRef.current !== e.pointerId) return;
+            finishDrag(true);
+          }}
+        >
+          <Move size={15} />
         </button>
 
         <span className="arc-quick-sep" />

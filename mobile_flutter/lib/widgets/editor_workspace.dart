@@ -11,6 +11,7 @@ import '../core/academic_engines.dart';
 import '../core/arc_typography.dart';
 import '../core/command_history.dart';
 import '../core/device_layout.dart';
+import '../core/free_cursor.dart';
 import '../core/review_stickers.dart';
 import '../core/tutorial_flow.dart';
 import '../i18n/dictionaries.dart';
@@ -209,6 +210,7 @@ class EditorWorkspace extends StatefulWidget {
     this.onSaveMilestone,
     this.onOpenCameraScan,
     this.quickFormatScrollController,
+    this.freeCursorController,
     required this.onOpenCoverSplit,
     required this.onOpenSkillsSettings,
     required this.onTogglePhrasebank,
@@ -225,6 +227,7 @@ class EditorWorkspace extends StatefulWidget {
   final VoidCallback? onSaveMilestone;
   final VoidCallback? onOpenCameraScan;
   final ScrollController? quickFormatScrollController;
+  final FreeCursorController? freeCursorController;
   final VoidCallback onOpenCoverSplit;
   final VoidCallback onOpenSkillsSettings;
   final VoidCallback onTogglePhrasebank;
@@ -234,13 +237,28 @@ class EditorWorkspace extends StatefulWidget {
   State<EditorWorkspace> createState() => _EditorWorkspaceState();
 }
 
-class _EditorWorkspaceState extends State<EditorWorkspace> {
+class _EditorWorkspaceState extends State<EditorWorkspace>
+    implements FreeCursorTarget {
   late AnnotationHighlightTextController _textController;
   late AnnotationHighlightTextController _paraEditCtrl;
   final ScrollController _editorScroll = ScrollController();
   final ScrollController _previewScroll = ScrollController();
   final ScrollController _reviewParaScroll = ScrollController();
+  final FocusNode _editorFocusNode = FocusNode();
   final FocusNode _paraFocusNode = FocusNode();
+  final GlobalKey _editorTextFieldKey = GlobalKey();
+  final GlobalKey _editorViewportKey = GlobalKey();
+  final GlobalKey _paraTextFieldKey = GlobalKey();
+  final GlobalKey _reviewViewportKey = GlobalKey();
+
+  EditableTextState? _dragEditableState;
+  RenderEditable? _dragRenderEditable;
+  Color? _savedCursorColor;
+  TextEditingController? _dragTextController;
+  TextSelection? _dragInitialSelection;
+  int? _dragInitialFocusOffset;
+  TextAffinity _dragInitialAffinity = TextAffinity.downstream;
+  bool _dragHadSelection = false;
 
   String? _lastDocId;
   EditorFormat? _lastFmt;
@@ -304,12 +322,22 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     }
     widget.onRegisterReviewBackHandler?.call(_handleReviewBack);
     widget.onRegisterExitReviewGuard?.call(() => _triggerDirtyParaConfirm(true));
+    widget.freeCursorController?.attachTarget(this);
   }
 
   @override
   void didUpdateWidget(covariant EditorWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
     final doc = widget.controller.activeDoc;
+    if (oldWidget.freeCursorController != widget.freeCursorController) {
+      oldWidget.freeCursorController?.detachTarget(this);
+      widget.freeCursorController?.attachTarget(this);
+    }
+    if ((doc != null &&
+            (doc.id != _lastDocId || doc.activeFormat != _lastFmt)) ||
+        oldWidget.reviewMode != widget.reviewMode) {
+      widget.freeCursorController?.cancelDrag();
+    }
     final t = ArcThemeTokens.fromSettings(widget.controller.settings);
     _textController.commentColor = t.commentColor;
     _textController.revisionColor = t.revisionColor;
@@ -365,8 +393,10 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
 
   @override
   void dispose() {
+    widget.freeCursorController?.detachTarget(this);
     widget.onRegisterReviewBackHandler?.call(null);
     widget.onRegisterExitReviewGuard?.call(null);
+    _editorFocusNode.dispose();
     _paraFocusNode.removeListener(_onParaFocusChanged);
     _paraFocusNode.dispose();
     _paraEditCtrl.dispose();
@@ -376,6 +406,192 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     _reviewParaScroll.dispose();
     _disposeSpanRecognizers();
     super.dispose();
+  }
+
+  EditableTextState? _findEditableTextState(GlobalKey key) {
+    final rootCtx = key.currentContext;
+    if (rootCtx == null) return null;
+    EditableTextState? found;
+    void visit(Element el) {
+      if (found != null) return;
+      if (el is StatefulElement && el.state is EditableTextState) {
+        found = el.state as EditableTextState;
+        return;
+      }
+      el.visitChildren(visit);
+    }
+
+    if (rootCtx is Element) {
+      visit(rootCtx);
+    }
+    return found;
+  }
+
+  @override
+  FreeCursorSessionSnapshot? resolveSnapshot(Color accentColor) {
+    final doc = widget.controller.activeDoc;
+    if (doc == null || doc.isSealed) return null;
+
+    late final TextEditingController ctrl;
+    late final GlobalKey fieldKey;
+    late final GlobalKey viewportKey;
+
+    if (widget.reviewMode) {
+      if (_editingParaStart == null || !_paraFocusNode.hasFocus) return null;
+      ctrl = _paraEditCtrl;
+      fieldKey = _paraTextFieldKey;
+      viewportKey = _reviewViewportKey;
+    } else {
+      if (widget.controller.splitPreview ||
+          doc.officePreview != null ||
+          !_editorFocusNode.hasFocus) {
+        return null;
+      }
+      ctrl = _textController;
+      fieldKey = _editorTextFieldKey;
+      viewportKey = _editorViewportKey;
+    }
+
+    final sel = ctrl.selection;
+    if (!sel.isValid) return null;
+
+    final extentOffset = sel.extentOffset.clamp(0, ctrl.text.length);
+    final caretPos = TextPosition(offset: extentOffset, affinity: sel.affinity);
+    final editableState = _findEditableTextState(fieldKey);
+    final renderEditable = editableState?.renderEditable;
+    final viewportBox =
+        viewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (editableState == null ||
+        renderEditable == null ||
+        !renderEditable.attached ||
+        viewportBox == null ||
+        !viewportBox.attached) {
+      return null;
+    }
+
+    final localCaret = renderEditable.getLocalRectForCaret(caretPos);
+    final globalTopLeft = renderEditable.localToGlobal(localCaret.topLeft);
+    final caretHeight = localCaret.height >= 10.0
+        ? localCaret.height
+        : renderEditable.preferredLineHeight;
+
+    final vpTopLeft = viewportBox.localToGlobal(Offset.zero);
+    final vpRect = vpTopLeft & viewportBox.size;
+    final reTopLeft = renderEditable.localToGlobal(Offset.zero);
+    final reWidth = renderEditable.size.width;
+    final boundsLeft =
+        reWidth > 0 ? math.max(vpRect.left, reTopLeft.dx) : vpRect.left;
+    final boundsRight = reWidth > 0
+        ? math.min(vpRect.right, reTopLeft.dx + reWidth)
+        : vpRect.right;
+    final bounds = FreeCursorBounds(
+      left: boundsLeft,
+      top: vpRect.top,
+      right: boundsRight,
+      bottom: vpRect.bottom,
+    );
+
+    if (!isCaretVisibleInBounds(
+      caretTop: globalTopLeft.dy,
+      caretBottom: globalTopLeft.dy + caretHeight,
+      bounds: bounds,
+    )) {
+      return null;
+    }
+
+    final clamped = clampFreeCursorPoint(
+      point: globalTopLeft,
+      bounds: bounds,
+      caretHeight: caretHeight,
+    );
+
+    _dragEditableState = editableState;
+    _dragRenderEditable = renderEditable;
+    _dragTextController = ctrl;
+    _dragInitialSelection = sel;
+    _dragInitialFocusOffset = extentOffset;
+    _dragInitialAffinity = sel.affinity;
+    _dragHadSelection = !sel.isCollapsed;
+
+    return FreeCursorSessionSnapshot(
+      initialX: clamped.dx,
+      initialY: clamped.dy,
+      caretHeight: caretHeight,
+      bounds: bounds,
+      hadSelection: !sel.isCollapsed,
+      accentColor: accentColor,
+      scrollController: widget.reviewMode ? _reviewParaScroll : _editorScroll,
+    );
+  }
+
+  @override
+  void beginDrag() {
+    final re = _dragRenderEditable;
+    if (re != null && re.attached) {
+      _savedCursorColor = re.cursorColor;
+      re.cursorColor = Colors.transparent;
+    }
+    _dragEditableState?.hideToolbar();
+  }
+
+  @override
+  void endDrag({
+    Offset? commitGlobalPoint,
+    required bool didMove,
+    required bool cancelled,
+  }) {
+    final re = _dragRenderEditable;
+    final ctrl = _dragTextController;
+    final savedColor = _savedCursorColor;
+    final initialSelection = _dragInitialSelection;
+    final initialOffset = _dragInitialFocusOffset;
+    final initialAffinity = _dragInitialAffinity;
+    final hadSelection = _dragHadSelection;
+
+    _dragEditableState = null;
+    _dragRenderEditable = null;
+    _savedCursorColor = null;
+    _dragTextController = null;
+    _dragInitialSelection = null;
+    _dragInitialFocusOffset = null;
+    _dragHadSelection = false;
+
+    if (re != null && re.attached) {
+      re.cursorColor = savedColor;
+    }
+
+    if (ctrl == null) return;
+
+    if (cancelled) {
+      if (initialSelection != null && ctrl.selection != initialSelection) {
+        final len = ctrl.text.length;
+        ctrl.selection = TextSelection(
+          baseOffset: initialSelection.baseOffset.clamp(0, len),
+          extentOffset: initialSelection.extentOffset.clamp(0, len),
+          affinity: initialSelection.affinity,
+          isDirectional: initialSelection.isDirectional,
+        );
+      }
+      return;
+    }
+
+    if (didMove &&
+        commitGlobalPoint != null &&
+        re != null &&
+        re.attached) {
+      final pos = re.getPositionForPoint(commitGlobalPoint);
+      final safeOffset = pos.offset.clamp(0, ctrl.text.length);
+      ctrl.selection = TextSelection.collapsed(
+        offset: safeOffset,
+        affinity: pos.affinity,
+      );
+    } else if (hadSelection && initialOffset != null) {
+      final safeOffset = initialOffset.clamp(0, ctrl.text.length);
+      ctrl.selection = TextSelection.collapsed(
+        offset: safeOffset,
+        affinity: initialAffinity,
+      );
+    }
   }
 
   void _disposeSpanRecognizers() {
@@ -1136,6 +1352,13 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       canRedo: c.canRedo,
       openAnnotationCount: openCount,
       phrasebankActive: s.phrasebank.enabled && !s.phrasebank.dismissed,
+      freeCursorController: widget.freeCursorController,
+      freeCursorDisabled: doc.isSealed,
+      onFreeCursorNoCursor: () => c.showToast(
+        s.locale.isZh
+            ? kFreeCursorNoCaretToastZh
+            : kFreeCursorNoCaretToastEn,
+      ),
       onUndo: c.undo,
       onRedo: c.redo,
       onInsertSnippet: c.insertSnippet,
@@ -1180,8 +1403,10 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       child: Column(
         children: [
           Expanded(
-            child: Container(
-              key: c.tourTargets.keyFor(TutorialTargetId.revisionOriginalPane),
+            child: KeyedSubtree(
+              key: _reviewViewportKey,
+              child: Container(
+                key: c.tourTargets.keyFor(TutorialTargetId.revisionOriginalPane),
               color: t.bgApp,
               child: annotatedParas.isEmpty
                   ? Center(
@@ -1363,6 +1588,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
                                 const SizedBox(height: 5),
                                 isEditingThis
                                     ? TextField(
+                                        key: _paraTextFieldKey,
                                         controller: _paraEditCtrl,
                                         focusNode: _paraFocusNode,
                                         maxLines: null,
@@ -1486,6 +1712,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
                       );
                     },
                   ),
+              ),
             ),
           ),
           if (widget.isCompact && doc.officePreview == null && !keyboardOpen)
@@ -1979,12 +2206,16 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       scrubberSettings: s.scrollScrubber,
       onHaptic: widget.controller.triggerHaptic,
       isZh: s.locale.isZh,
-      child: SingleChildScrollView(
-        controller: _editorScroll,
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
-        child: TextField(
-          controller: _textController,
-          readOnly: doc.isSealed,
+      child: KeyedSubtree(
+        key: _editorViewportKey,
+        child: SingleChildScrollView(
+          controller: _editorScroll,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
+          child: TextField(
+            key: _editorTextFieldKey,
+            controller: _textController,
+            focusNode: _editorFocusNode,
+            readOnly: doc.isSealed,
           maxLines: null,
           keyboardType: TextInputType.multiline,
           onTap: _checkSelectionForAnnotation,
@@ -2022,6 +2253,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
                 : 'Start writing or import a .docx file...',
             hintStyle: TextStyle(color: t.textMuted),
           ),
+        ),
         ),
       ),
     );

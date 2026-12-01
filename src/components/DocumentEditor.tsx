@@ -4,6 +4,12 @@ import { EditorView, Decoration, type DecorationSet, keymap } from '@codemirror/
 import { markdown } from '@codemirror/lang-markdown';
 import { defaultKeymap } from '@codemirror/commands';
 import { estimateOffscreenAnchorTop } from '../core/annotationLayout';
+import {
+  type FreeCursorBounds,
+  type FreeCursorSessionSnapshot,
+  clampFreeCursorPoint,
+  isCaretVisibleInBounds,
+} from '../core/freeCursor';
 import type { AnnotationItem, EditorFormat } from '../types/archive';
 
 export interface AnchorGeometry {
@@ -31,6 +37,11 @@ export interface DocumentEditorHandle {
   selectAndScrollTo: (from: number, to: number, shouldFocus?: boolean) => void;
   getPositionTop: (pos: number) => number | null;
   focus: () => void;
+  getFreeCursorSnapshot: (visibleBottomLimit?: number) => FreeCursorSessionSnapshot | null;
+  setFreeCursorHidden: (hidden: boolean) => void;
+  commitFreeCursorAtClientPoint: (clientX: number, clientY: number, fallbackPos?: number) => void;
+  collapseFreeCursorToPos: (pos: number) => void;
+  restoreFreeCursorSelection: (anchor: number, head: number) => void;
 }
 
 interface DocumentEditorProps {
@@ -345,6 +356,131 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
       },
       focus() {
         viewRef.current?.focus();
+      },
+      getFreeCursorSnapshot(visibleBottomLimit?: number): FreeCursorSessionSnapshot | null {
+        const view = viewRef.current;
+        const host = hostRef.current;
+        const scroller = scrollContainerRef.current;
+        if (!view || !host || !scroller || latestPropsRef.current.readOnly || !view.hasFocus) {
+          return null;
+        }
+        const main = view.state.selection.main;
+        const focusPos = main.head;
+        const anchorPos = main.anchor;
+        const hadSelection = main.from !== main.to;
+        let coords: { left: number; right: number; top: number; bottom: number } | null = null;
+        try {
+          coords = view.coordsAtPos(focusPos, main.assoc || 1) ?? view.coordsAtPos(focusPos);
+        } catch {
+          coords = null;
+        }
+        if (!coords) return null;
+
+        const scrollRect = scroller.getBoundingClientRect();
+        const contentRect = view.contentDOM.getBoundingClientRect();
+        const vvBottom =
+          typeof window !== 'undefined'
+            ? window.visualViewport
+              ? window.visualViewport.offsetTop + window.visualViewport.height
+              : window.innerHeight
+            : scrollRect.bottom;
+        const bounds: FreeCursorBounds = {
+          left: Math.max(scrollRect.left, contentRect.left),
+          right: Math.min(scrollRect.right, contentRect.right),
+          top: scrollRect.top,
+          bottom: Math.min(scrollRect.bottom, vvBottom, visibleBottomLimit ?? Infinity),
+        };
+        if (!isCaretVisibleInBounds(coords.top, coords.bottom, bounds)) {
+          return null;
+        }
+        const rawHeight = coords.bottom - coords.top;
+        const height =
+          Number.isFinite(rawHeight) && rawHeight >= 10
+            ? rawHeight
+            : Math.max(16, view.defaultLineHeight || 22);
+        const clamped = clampFreeCursorPoint(
+          { x: coords.left, y: coords.top },
+          bounds,
+          height,
+        );
+        return {
+          x: clamped.x,
+          y: clamped.y,
+          height,
+          bounds,
+          hadSelection,
+          focusPos,
+          anchorPos,
+        };
+      },
+      setFreeCursorHidden(hidden: boolean) {
+        const host = hostRef.current;
+        if (!host) return;
+        host.classList.toggle('arc-free-cursor-dragging', hidden);
+      },
+      commitFreeCursorAtClientPoint(clientX: number, clientY: number, fallbackPos?: number) {
+        const view = viewRef.current;
+        if (!view) return;
+        let rawPos: number | null = null;
+        try {
+          rawPos = view.posAtCoords({ x: clientX, y: clientY }, false);
+          if (rawPos === null) {
+            const contentRect = view.contentDOM.getBoundingClientRect();
+            if (contentRect.width > 2 && contentRect.height > 2) {
+              const clampedX = Math.max(
+                contentRect.left + 1,
+                Math.min(contentRect.right - 1, clientX),
+              );
+              const clampedY = Math.max(
+                contentRect.top + 1,
+                Math.min(contentRect.bottom - 1, clientY),
+              );
+              rawPos = view.posAtCoords({ x: clampedX, y: clampedY }, false);
+            }
+          }
+        } catch {
+          rawPos = null;
+        }
+        const targetPos = Math.max(
+          0,
+          Math.min(
+            view.state.doc.length,
+            rawPos ?? fallbackPos ?? view.state.selection.main.head,
+          ),
+        );
+        view.dispatch({
+          selection: { anchor: targetPos, head: targetPos },
+        });
+        if (!view.hasFocus) {
+          view.focus();
+        }
+      },
+      collapseFreeCursorToPos(pos: number) {
+        const view = viewRef.current;
+        if (!view) return;
+        const targetPos = Math.max(0, Math.min(view.state.doc.length, pos));
+        view.dispatch({
+          selection: { anchor: targetPos, head: targetPos },
+        });
+        if (!view.hasFocus) {
+          view.focus();
+        }
+      },
+      restoreFreeCursorSelection(anchor: number, head: number) {
+        const view = viewRef.current;
+        if (!view) return;
+        const docLen = view.state.doc.length;
+        const safeAnchor = Math.max(0, Math.min(docLen, anchor));
+        const safeHead = Math.max(0, Math.min(docLen, head));
+        const main = view.state.selection.main;
+        if (main.anchor !== safeAnchor || main.head !== safeHead) {
+          view.dispatch({
+            selection: { anchor: safeAnchor, head: safeHead },
+          });
+        }
+        if (!view.hasFocus) {
+          view.focus();
+        }
       },
     }),
     [scrollContainerRef],
