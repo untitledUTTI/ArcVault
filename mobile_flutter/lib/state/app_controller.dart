@@ -264,9 +264,26 @@ class AppController extends ChangeNotifier {
 
   Future<void> updateSettings(AppSettingsModel next) async {
     _settings = next;
+    notifyListeners();
     await WorkspaceStorage.saveSettings(next);
     await _refreshStoragePaths();
+  }
+
+  Future<void> updatePhrasebankCapsulePosition(double normX, double normY) async {
+    final clampedX = normX.clamp(0.0, 1.0);
+    final clampedY = normY.clamp(0.0, 1.0);
+    final current = _settings.phrasebank;
+    if (current.capsuleNormX == clampedX && current.capsuleNormY == clampedY) {
+      return;
+    }
+    _settings = _settings.copyWith(
+      phrasebank: current.copyWith(
+        capsuleNormX: clampedX,
+        capsuleNormY: clampedY,
+      ),
+    );
     notifyListeners();
+    await WorkspaceStorage.saveSettings(_settings);
   }
 
   Future<void> setCustomDirectories({String? vaultDir, String? backupDir}) async {

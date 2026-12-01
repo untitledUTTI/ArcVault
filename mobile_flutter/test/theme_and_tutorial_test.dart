@@ -263,9 +263,20 @@ void main() {
       expect(tokens.sidebarRadius, 10.0);
       expect(tokens.surfaceRadius, 30.0);
 
-      final clamped = s.copyWith(sidebarCornerRadius: -5.0, cardCornerRadius: 80.0);
-      expect(clamped.sidebarCornerRadius, 0.0);
-      expect(clamped.cardCornerRadius, 36.0);
+      final kept80 = s.copyWith(sidebarCornerRadius: -5.0, cardCornerRadius: 80.0);
+      expect(kept80.sidebarCornerRadius, 0.0);
+      expect(kept80.cardCornerRadius, 80.0);
+
+      final clampedMax = s.copyWith(sidebarCornerRadius: 150.0, cardCornerRadius: 120.0);
+      expect(clampedMax.sidebarCornerRadius, 100.0);
+      expect(clampedMax.cardCornerRadius, 100.0);
+
+      final fromJsonClamped = AppSettingsModel.fromJson(const {
+        'sidebarCornerRadius': 150.0,
+        'cardCornerRadius': -4.0,
+      });
+      expect(fromJsonClamped.sidebarCornerRadius, 100.0);
+      expect(fromJsonClamped.cardCornerRadius, 0.0);
     });
 
     test('ReviewEditStrategy defaults to smartSplit and round-trips through JSON', () {

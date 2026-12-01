@@ -5,6 +5,8 @@ import {
   formatShortcut,
   resolveDeviceFormFactor,
   resolveDisplayCornerMetrics,
+  resolveKeyboardMetrics,
+  shouldHideRevisionPaneForKeyboard,
 } from '../../platform/device';
 import {
   DEFAULT_HAPTICS,
@@ -363,5 +365,181 @@ describe('TouchScrollScrubber Math Helpers', () => {
     });
     expect(compactPhone.topInsetX).toBe(0);
     expect(compactPhone.bottomInsetY).toBe(0);
+  });
+});
+
+describe('Keyboard Metrics & Portrait Split Keyboard Adaptation', () => {
+  it('computes accurate keyboardOffset across Edge-to-Edge, resizes-content, native-shrunk, and visualViewport fallback', () => {
+    // 1. Android Edge-to-Edge where WebView did not resize
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 844,
+        visualViewportHeight: 844,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 844,
+        nativeInsets: {
+          imeBottom: 300,
+          imeVisible: true,
+          systemBottom: 24,
+          webViewHeight: 844,
+          alreadyShrunkBottom: 0,
+        },
+      }),
+    ).toEqual({ keyboardOpen: true, keyboardOffset: 300 });
+
+    // 2. interactive-widget=resizes-content already shrank innerHeight inside WebView
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 544,
+        visualViewportHeight: 544,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 844,
+        nativeInsets: {
+          imeBottom: 300,
+          imeVisible: true,
+          systemBottom: 24,
+          webViewHeight: 844,
+          alreadyShrunkBottom: 0,
+        },
+      }),
+    ).toEqual({ keyboardOpen: true, keyboardOffset: 0 });
+
+    // 3. Partial native shrink / navBar offset leaves remaining IME delta
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 816,
+        visualViewportHeight: 816,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 816,
+        nativeInsets: {
+          imeBottom: 300,
+          imeVisible: true,
+          systemBottom: 28,
+          webViewHeight: 816,
+          alreadyShrunkBottom: 28,
+        },
+      }),
+    ).toEqual({ keyboardOpen: true, keyboardOffset: 272 });
+
+    // 4. Native View already resized by IME height
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 544,
+        visualViewportHeight: 544,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 844,
+        nativeInsets: {
+          imeBottom: 300,
+          imeVisible: true,
+          systemBottom: 24,
+          webViewHeight: 544,
+          alreadyShrunkBottom: 300,
+        },
+      }),
+    ).toEqual({ keyboardOpen: true, keyboardOffset: 0 });
+
+    // 5. Keyboard closed ignores systemBottom nav bar height
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 844,
+        visualViewportHeight: 844,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 844,
+        nativeInsets: {
+          imeBottom: 0,
+          imeVisible: false,
+          systemBottom: 24,
+          webViewHeight: 844,
+          alreadyShrunkBottom: 0,
+        },
+      }),
+    ).toEqual({ keyboardOpen: false, keyboardOffset: 0 });
+
+    // 6. Non-native visualViewport fallback (iOS / web)
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 844,
+        visualViewportHeight: 544,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 844,
+        nativeInsets: null,
+      }),
+    ).toEqual({ keyboardOpen: true, keyboardOffset: 300 });
+
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 544,
+        visualViewportHeight: 544,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 844,
+        nativeInsets: null,
+      }),
+    ).toEqual({ keyboardOpen: true, keyboardOffset: 0 });
+
+    expect(
+      resolveKeyboardMetrics({
+        innerHeight: 844,
+        visualViewportHeight: 844,
+        visualViewportOffsetTop: 0,
+        baseViewportHeight: 844,
+        nativeInsets: null,
+      }),
+    ).toEqual({ keyboardOpen: false, keyboardOffset: 0 });
+  });
+
+  it('hides revision pane on phone/tablet portrait when keyboard rises unless focus is inside revision pane', () => {
+    expect(
+      shouldHideRevisionPaneForKeyboard({
+        revisionMode: true,
+        isLandscapeSplit: false,
+        keyboardOpen: true,
+        keyboardFocusZone: 'original',
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldHideRevisionPaneForKeyboard({
+        revisionMode: true,
+        isLandscapeSplit: false,
+        keyboardOpen: true,
+        keyboardFocusZone: null,
+      }),
+    ).toBe(true);
+
+    expect(
+      shouldHideRevisionPaneForKeyboard({
+        revisionMode: true,
+        isLandscapeSplit: false,
+        keyboardOpen: true,
+        keyboardFocusZone: 'revision',
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHideRevisionPaneForKeyboard({
+        revisionMode: true,
+        isLandscapeSplit: true,
+        keyboardOpen: true,
+        keyboardFocusZone: 'original',
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHideRevisionPaneForKeyboard({
+        revisionMode: false,
+        isLandscapeSplit: false,
+        keyboardOpen: true,
+        keyboardFocusZone: 'original',
+      }),
+    ).toBe(false);
+
+    expect(
+      shouldHideRevisionPaneForKeyboard({
+        revisionMode: true,
+        isLandscapeSplit: false,
+        keyboardOpen: false,
+        keyboardFocusZone: 'original',
+      }),
+    ).toBe(false);
   });
 });

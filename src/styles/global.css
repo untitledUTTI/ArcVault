@@ -107,8 +107,7 @@ textarea,
   display: grid;
   grid-template-columns: var(--left-sidebar-w, 264px) 1fr;
   grid-template-rows: 54px 1fr var(--timeline-h, 224px);
-  height: 100vh;
-  height: 100dvh;
+  height: 100%;
   width: 100%;
   background: var(--bg-app);
   position: relative;
@@ -3095,8 +3094,8 @@ html.is-resizing .arc-shell-resizer {
 
 /* Safe-area support for notched iPhones, iPads, Android edge-to-edge & macOS */
 .arc-topbar {
-  padding-left: max(12px, env(safe-area-inset-left), var(--arc-corner-inset-top-x, 0px));
-  padding-right: max(12px, env(safe-area-inset-right), var(--arc-corner-inset-top-x, 0px));
+  padding-left: max(12px, env(safe-area-inset-left, 0px), var(--arc-native-safe-left, 0px), var(--arc-corner-inset-top-x, 0px));
+  padding-right: max(12px, env(safe-area-inset-right, 0px), var(--arc-native-safe-right, 0px), var(--arc-corner-inset-top-x, 0px));
 }
 
 [data-os='ios'] .arc-topbar,
@@ -3105,8 +3104,8 @@ html.is-resizing .arc-shell-resizer {
 [data-device='phone'] .arc-topbar,
 [data-device='tablet-portrait'] .arc-topbar,
 [data-device='tablet-landscape'] .arc-topbar {
-  padding-top: max(env(safe-area-inset-top), var(--arc-corner-inset-top-y, 0px));
-  min-height: calc(54px + max(env(safe-area-inset-top), var(--arc-corner-inset-top-y, 0px)));
+  padding-top: max(env(safe-area-inset-top, 0px), var(--arc-native-safe-top, 0px), var(--arc-corner-inset-top-y, 0px));
+  min-height: calc(54px + max(env(safe-area-inset-top, 0px), var(--arc-native-safe-top, 0px), var(--arc-corner-inset-top-y, 0px)));
 }
 
 [data-os='macos'] .arc-topbar {
@@ -3388,13 +3387,18 @@ html.is-resizing .arc-shell-resizer {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(var(--arc-keyboard-offset, 0px) + max(env(safe-area-inset-bottom), var(--arc-corner-inset-bottom-y, 0px)));
+  bottom: var(--arc-keyboard-offset, 0px);
   z-index: 120;
   background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border-top: 1px solid var(--border-subtle);
-  padding: 6px max(8px, env(safe-area-inset-right), var(--arc-corner-inset-bottom-x, 0px)) 6px max(8px, env(safe-area-inset-left), var(--arc-corner-inset-bottom-x, 0px));
+  padding: 6px max(8px, env(safe-area-inset-right, 0px), var(--arc-native-safe-right, 0px), var(--arc-corner-inset-bottom-x, 0px)) calc(6px + max(env(safe-area-inset-bottom, 0px), var(--arc-native-safe-bottom, 0px), var(--arc-corner-inset-bottom-y, 0px))) max(8px, env(safe-area-inset-left, 0px), var(--arc-native-safe-left, 0px), var(--arc-corner-inset-bottom-x, 0px));
+}
+
+.arc-mobile-quickbar.is-keyboard-docked {
+  bottom: var(--arc-keyboard-offset, 0px);
+  padding: 6px max(8px, env(safe-area-inset-right, 0px), var(--arc-native-safe-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px), var(--arc-native-safe-left, 0px));
 }
 
 .arc-mobile-quickbar-scroll {
@@ -4031,7 +4035,11 @@ html.is-resizing .arc-shell-resizer {
 }
 
 [data-device='phone'] .arc-editor-pane {
-  padding: 12px 12px calc(76px + var(--arc-keyboard-offset, 0px));
+  padding: 12px 12px calc(76px + max(env(safe-area-inset-bottom, 0px), var(--arc-native-safe-bottom, 0px), var(--arc-corner-inset-bottom-y, 0px)));
+}
+
+[data-device='phone'][data-keyboard-open='true'] .arc-editor-pane {
+  padding-bottom: calc(64px + var(--arc-keyboard-offset, 0px));
 }
 
 [data-device='phone'] .arc-editor-banner {
@@ -4962,8 +4970,8 @@ html.is-resizing .arc-shell-resizer {
 
 .arc-revision-topbar-orb-wrap {
   position: fixed;
-  top: calc(max(env(safe-area-inset-top, 0px), var(--arc-corner-inset-top-y, 0px)) + 10px);
-  right: max(12px, env(safe-area-inset-right), var(--arc-corner-inset-top-x, 0px));
+  top: calc(max(env(safe-area-inset-top, 0px), var(--arc-native-safe-top, 0px), var(--arc-corner-inset-top-y, 0px)) + 10px);
+  right: max(12px, env(safe-area-inset-right, 0px), var(--arc-native-safe-right, 0px), var(--arc-corner-inset-top-x, 0px));
   z-index: 220;
   display: flex;
   flex-direction: column;
@@ -5076,7 +5084,7 @@ html.is-resizing .arc-shell-resizer {
 
 [data-device='phone'] .arc-revision-paragraphs-scroll,
 [data-device='tablet-portrait'] .arc-revision-paragraphs-scroll {
-  padding-top: calc(28px + env(safe-area-inset-top, 0px));
+  padding-top: calc(28px + max(env(safe-area-inset-top, 0px), var(--arc-native-safe-top, 0px)));
 }
 
 .arc-revision-para-gap-omission {
@@ -5235,9 +5243,14 @@ html.is-resizing .arc-shell-resizer {
   -webkit-touch-callout: default;
 }
 
-.arc-revision-split.is-keyboard-open {
+.arc-revision-split.is-keyboard-open:not(.is-hide-revision) {
   box-sizing: border-box;
   padding-bottom: calc(49px + var(--arc-keyboard-offset, 0px));
+}
+
+.arc-revision-split.is-keyboard-open.is-hide-revision {
+  box-sizing: border-box;
+  padding-bottom: var(--arc-keyboard-offset, 0px);
 }
 
 .arc-mobile-quickbar.is-revision-bar {
@@ -5258,7 +5271,7 @@ html.is-resizing .arc-shell-resizer {
 }
 
 .arc-revision-split.is-landscape .arc-mobile-quickbar.is-revision-bar:not(.is-keyboard-docked) {
-  padding-bottom: calc(5px + env(safe-area-inset-bottom));
+  padding-bottom: calc(5px + max(env(safe-area-inset-bottom, 0px), var(--arc-native-safe-bottom, 0px)));
 }
 
 .arc-mobile-quickbar.is-revision-bar.is-keyboard-docked {
@@ -5267,7 +5280,19 @@ html.is-resizing .arc-shell-resizer {
   right: 0;
   bottom: var(--arc-keyboard-offset, 0px);
   z-index: 120;
-  padding: 6px 8px;
+  padding: 6px max(8px, env(safe-area-inset-right, 0px), var(--arc-native-safe-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px), var(--arc-native-safe-left, 0px));
+  border-top: 1px solid var(--border-subtle);
+  box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.08);
+}
+
+.arc-revision-split.is-hide-revision .arc-mobile-quickbar.is-revision-bar.is-keyboard-docked {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  flex-shrink: 0;
+  z-index: 120;
+  padding: 6px max(8px, env(safe-area-inset-right, 0px), var(--arc-native-safe-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px), var(--arc-native-safe-left, 0px));
   border-top: 1px solid var(--border-subtle);
   box-shadow: 0 -2px 10px rgba(15, 23, 42, 0.08);
 }

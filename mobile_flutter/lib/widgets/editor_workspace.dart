@@ -8,6 +8,7 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/academic_engines.dart';
+import '../core/arc_typography.dart';
 import '../core/command_history.dart';
 import '../core/device_layout.dart';
 import '../core/review_stickers.dart';
@@ -749,21 +750,27 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
         view != null ? view.viewInsets.bottom / view.devicePixelRatio : 0.0;
     final keyboardOpen = widget.keyboardOpen ??
         (math.max(MediaQuery.viewInsetsOf(context).bottom, rawViewInsetBottom) >
-            100);
-    if (_prevKeyboardOpen &&
-        !keyboardOpen &&
-        widget.reviewMode &&
-        _editingParaStart != null &&
-        (_paraSession?.dirty ?? false) &&
-        _pendingParaConfirm == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted &&
-            widget.reviewMode &&
-            (_paraSession?.dirty ?? false) &&
-            _pendingParaConfirm == null) {
-          _triggerDirtyParaConfirm(false);
-        }
-      });
+            60);
+    if (_prevKeyboardOpen && !keyboardOpen) {
+      final shouldTriggerConfirm = widget.reviewMode &&
+          _editingParaStart != null &&
+          (_paraSession?.dirty ?? false) &&
+          _pendingParaConfirm == null;
+      final shouldResetZone = _keyboardFocusZone != 'original';
+      if (shouldTriggerConfirm || shouldResetZone) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_keyboardFocusZone != 'original') {
+            setState(() => _keyboardFocusZone = 'original');
+          }
+          if (shouldTriggerConfirm &&
+              widget.reviewMode &&
+              (_paraSession?.dirty ?? false) &&
+              _pendingParaConfirm == null) {
+            _triggerDirtyParaConfirm(false);
+          }
+        });
+      }
     }
     _prevKeyboardOpen = keyboardOpen;
 
@@ -911,6 +918,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     bool keyboardOpen,
   ) {
     final isLandscapeSplit = !widget.isCompact;
+    final hideReviewPane =
+        !isLandscapeSplit && keyboardOpen && _keyboardFocusZone != 'review';
     final effectiveRatio = (!isLandscapeSplit && keyboardOpen)
         ? (_keyboardFocusZone == 'original'
             ? math.max(_splitRatio, 0.70)
@@ -928,6 +937,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       onFocusChange: (hasFocus) {
         if (hasFocus && _keyboardFocusZone != 'review') {
           setState(() => _keyboardFocusZone = 'review');
+        } else if (!hasFocus && _keyboardFocusZone == 'review') {
+          setState(() => _keyboardFocusZone = 'original');
         }
       },
       child: ReviewSplitWorkspace(
@@ -1024,35 +1035,64 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
                       );
                     } else {
                       final totalH = math.max(1.0, constraints.maxHeight - 12);
-                      final topH = (totalH * effectiveRatio).clamp(totalH * 0.24, totalH * 0.76);
-                      return Column(
+                      final topH = (totalH * effectiveRatio)
+                          .clamp(totalH * 0.24, totalH * 0.76)
+                          .toDouble();
+                      final sashTop = topH
+                          .clamp(0.0, math.max(0.0, constraints.maxHeight - 12.0))
+                          .toDouble();
+                      final reviewTop =
+                          (sashTop + 12.0).clamp(0.0, constraints.maxHeight).toDouble();
+                      return Stack(
                         children: [
-                          SizedBox(height: topH, child: originalPane),
-                          GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onVerticalDragUpdate: (details) {
-                              setState(() {
-                                _splitRatio = ((_splitRatio * totalH + details.delta.dy) / totalH)
-                                    .clamp(0.24, 0.76);
-                              });
-                            },
-                            child: Container(
-                              height: 12,
-                              width: double.infinity,
-                              color: t.bgSubtle,
-                              child: Center(
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            height: hideReviewPane ? constraints.maxHeight : sashTop,
+                            child: originalPane,
+                          ),
+                          if (!hideReviewPane)
+                            Positioned(
+                              top: sashTop,
+                              left: 0,
+                              right: 0,
+                              height: 12.0,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onVerticalDragUpdate: (details) {
+                                  setState(() {
+                                    _splitRatio = ((_splitRatio * totalH + details.delta.dy) / totalH)
+                                        .clamp(0.24, 0.76);
+                                  });
+                                },
                                 child: Container(
-                                  width: 34,
-                                  height: 3.5,
-                                  decoration: BoxDecoration(
-                                    color: t.borderStrong,
-                                    borderRadius: BorderRadius.circular(2),
+                                  height: 12,
+                                  width: double.infinity,
+                                  color: t.bgSubtle,
+                                  child: Center(
+                                    child: Container(
+                                      width: 34,
+                                      height: 3.5,
+                                      decoration: BoxDecoration(
+                                        color: t.borderStrong,
+                                        borderRadius: BorderRadius.circular(2),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
+                          Positioned(
+                            top: reviewTop,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: Offstage(
+                              offstage: hideReviewPane,
+                              child: reviewWorkspace,
+                            ),
                           ),
-                          Expanded(child: reviewWorkspace),
                         ],
                       );
                     }
@@ -1060,7 +1100,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
                 ),
               ),
               if (widget.isCompact && doc.officePreview == null && keyboardOpen)
-                _buildReviewQuickFormatBar(doc, s),
+                _buildReviewQuickFormatBar(doc, s, keyboardDocked: true),
             ],
           ),
           if (_pendingParaConfirm != null)
@@ -1072,7 +1112,11 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     );
   }
 
-  Widget _buildReviewQuickFormatBar(ArchiveDocument doc, AppSettingsModel s) {
+  Widget _buildReviewQuickFormatBar(
+    ArchiveDocument doc,
+    AppSettingsModel s, {
+    bool keyboardDocked = false,
+  }) {
     final c = widget.controller;
     final openCount =
         doc.annotations.where((a) => a.status == AnnotationStatus.open).length;
@@ -1083,6 +1127,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
       scrollController: widget.quickFormatScrollController,
       isZh: s.locale.isZh,
       inReviewMode: true,
+      keyboardDocked: keyboardDocked,
       cornerMode: s.displayCornerMode,
       readOnly: doc.isSealed,
       activeFormat: doc.activeFormat,
@@ -1179,10 +1224,9 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
                               )
                               .trim()
                               .isNotEmpty;
-                      final paraTextStyle = TextStyle(
-                        fontSize: s.typography.editorFontSize,
-                        height: s.typography.editorLineHeight,
-                        color: t.textPrimary,
+                      final paraTextStyle = ArcTypography.resolveEditorTextStyle(
+                        s.typography,
+                        baseStyle: TextStyle(color: t.textPrimary),
                       );
 
                       return Column(
@@ -1923,166 +1967,207 @@ class _EditorWorkspaceState extends State<EditorWorkspace> {
     ArcStrings d,
     ArcThemeTokens t,
   ) {
-    final fontSize = s.typography.editorFontSize;
-    final lineHeight = s.typography.editorLineHeight;
-    final fontFamily = s.typography.editorFontPreset == EditorFontPreset.mono
-        ? 'monospace'
-        : s.typography.editorFontPreset == EditorFontPreset.academicSerif
-            ? 'serif'
-            : null;
+    final editorStyle = ArcTypography.resolveEditorTextStyle(
+      s.typography,
+      baseStyle: TextStyle(color: t.textPrimary),
+    );
 
-    return Stack(
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(right: 20),
-          child: SingleChildScrollView(
-            controller: _editorScroll,
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
-            child: TextField(
-              controller: _textController,
-              readOnly: doc.isSealed,
-              maxLines: null,
-              keyboardType: TextInputType.multiline,
-              onTap: _checkSelectionForAnnotation,
-              onChanged: (val) => widget.controller.updateActiveDocumentText(val),
-              contextMenuBuilder: (context, editableTextState) {
-                final items = <ContextMenuButtonItem>[
-                  if (widget.onSetReviewMode != null)
-                    ContextMenuButtonItem(
-                      label: d.enterReviewMode,
-                      onPressed: () {
-                        final sel = _textController.selection;
-                        if (sel.isValid) {
-                          final annId = _findAnnotationAtOffset(doc, sel.baseOffset);
-                          if (annId != null) {
-                            widget.controller.selectAnnotation(annId);
-                          }
-                        }
-                        editableTextState.hideToolbar();
-                        widget.controller.triggerHaptic(HapticPattern.medium);
-                        widget.onSetReviewMode?.call(true);
-                      },
-                    ),
-                  ...editableTextState.contextMenuButtonItems,
-                ];
-                return AdaptiveTextSelectionToolbar.buttonItems(
-                  anchors: editableTextState.contextMenuAnchors,
-                  buttonItems: items,
-                );
-              },
-              style: TextStyle(
-                fontSize: fontSize,
-                height: lineHeight,
-                fontFamily: fontFamily,
-                color: t.textPrimary,
-              ),
-              decoration: InputDecoration(
-                border: InputBorder.none,
-                hintText: s.locale.isZh
-                    ? '在此开始学术写作或导入 .docx...'
-                    : 'Start writing or import a .docx file...',
-                hintStyle: TextStyle(color: t.textMuted),
-              ),
-            ),
+    return TouchScrollScrubberOverlay(
+      scrollController: _editorScroll,
+      documentText: doc.activeText,
+      fallbackTitle: doc.title,
+      scrubberSettings: s.scrollScrubber,
+      onHaptic: widget.controller.triggerHaptic,
+      isZh: s.locale.isZh,
+      child: SingleChildScrollView(
+        controller: _editorScroll,
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
+        child: TextField(
+          controller: _textController,
+          readOnly: doc.isSealed,
+          maxLines: null,
+          keyboardType: TextInputType.multiline,
+          onTap: _checkSelectionForAnnotation,
+          onChanged: (val) => widget.controller.updateActiveDocumentText(val),
+          contextMenuBuilder: (context, editableTextState) {
+            final items = <ContextMenuButtonItem>[
+              if (widget.onSetReviewMode != null)
+                ContextMenuButtonItem(
+                  label: d.enterReviewMode,
+                  onPressed: () {
+                    final sel = _textController.selection;
+                    if (sel.isValid) {
+                      final annId = _findAnnotationAtOffset(doc, sel.baseOffset);
+                      if (annId != null) {
+                        widget.controller.selectAnnotation(annId);
+                      }
+                    }
+                    editableTextState.hideToolbar();
+                    widget.controller.triggerHaptic(HapticPattern.medium);
+                    widget.onSetReviewMode?.call(true);
+                  },
+                ),
+              ...editableTextState.contextMenuButtonItems,
+            ];
+            return AdaptiveTextSelectionToolbar.buttonItems(
+              anchors: editableTextState.contextMenuAnchors,
+              buttonItems: items,
+            );
+          },
+          style: editorStyle,
+          decoration: InputDecoration(
+            border: InputBorder.none,
+            hintText: s.locale.isZh
+                ? '在此开始学术写作或导入 .docx...'
+                : 'Start writing or import a .docx file...',
+            hintStyle: TextStyle(color: t.textMuted),
           ),
         ),
-        Positioned(
-          right: 2,
-          top: 8,
-          bottom: 8,
-          child: TouchScrollScrubber(
-            scrollController: _editorScroll,
-            documentText: doc.activeText,
-            scrubberSettings: s.scrollScrubber,
-            onHaptic: widget.controller.triggerHaptic,
-          ),
-        ),
-      ],
+      ),
     );
   }
 
   Widget _buildPreviewPane(
       ArchiveDocument doc, AppSettingsModel s, ArcThemeTokens t) {
     final raw = doc.markdownText;
-    final mathSegments = _extractDisplayMathBlocks(raw);
+    final previewSegments = _extractPreviewSegments(raw);
 
-    return Stack(
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(right: 20),
-          child: ListView.builder(
-            controller: _previewScroll,
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
-            itemCount: mathSegments.length,
-            itemBuilder: (context, index) {
-              final seg = mathSegments[index];
-              if (seg.isMath) {
-                return Container(
-                  margin: const EdgeInsets.symmetric(vertical: 10),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: t.bgSubtle.withValues(alpha: 0.6),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Math.tex(
-                      seg.content,
-                      textStyle: TextStyle(fontSize: 16, color: t.textPrimary),
-                      onErrorFallback: (err) => Text(
-                        '\$\$${seg.content}\$\$',
-                        style: TextStyle(
-                            fontFamily: 'monospace', color: t.revisionColor),
-                      ),
-                    ),
-                  ),
-                );
-              }
-              return MarkdownBody(
-                data: seg.content,
-                selectable: true,
-                styleSheet: MarkdownStyleSheet(
-                  p: TextStyle(
-                    fontSize: s.typography.editorFontSize,
-                    height: s.typography.editorLineHeight,
-                    color: t.textPrimary,
-                  ),
-                  h1: TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.w800,
-                    color: t.textPrimary,
-                  ),
-                  h2: TextStyle(
-                    fontSize: 17.5,
-                    fontWeight: FontWeight.w700,
-                    color: t.textPrimary,
-                  ),
-                  tableHead: TextStyle(
-                      fontWeight: FontWeight.w700, color: t.textPrimary),
-                  tableBody: TextStyle(color: t.textPrimary),
-                  tableBorder: TableBorder.all(color: t.borderSubtle),
-                  blockquoteDecoration: BoxDecoration(
-                    color: t.accentSoft,
-                    border: Border(left: BorderSide(color: t.accent, width: 3)),
+    return TouchScrollScrubberOverlay(
+      scrollController: _previewScroll,
+      documentText: raw,
+      fallbackTitle: doc.title,
+      scrubberSettings: s.scrollScrubber,
+      onHaptic: widget.controller.triggerHaptic,
+      isZh: s.locale.isZh,
+      child: ListView.builder(
+        controller: _previewScroll,
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
+        itemCount: previewSegments.length,
+        itemBuilder: (context, index) {
+          final seg = previewSegments[index];
+          if (seg.isMath) {
+            return Container(
+              margin: const EdgeInsets.symmetric(vertical: 10),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: t.bgSubtle.withValues(alpha: 0.6),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Math.tex(
+                  seg.content,
+                  textStyle: TextStyle(fontSize: 16, color: t.textPrimary),
+                  onErrorFallback: (err) => Text(
+                    '\$\$${seg.content}\$\$',
+                    style: TextStyle(
+                        fontFamily: 'monospace', color: t.revisionColor),
                   ),
                 ),
-              );
-            },
-          ),
-        ),
-        Positioned(
-          right: 2,
-          top: 8,
-          bottom: 8,
-          child: TouchScrollScrubber(
-            scrollController: _previewScroll,
-            documentText: doc.activeText,
-            scrubberSettings: s.scrollScrubber,
-            onHaptic: widget.controller.triggerHaptic,
-          ),
-        ),
-      ],
+              ),
+            );
+          }
+
+          final previewBase = ArcTypography.resolveEditorTextStyle(
+            s.typography,
+            baseStyle: TextStyle(color: t.textPrimary),
+          );
+          final body = MarkdownBody(
+            data: seg.content,
+            selectable: true,
+            styleSheet: MarkdownStyleSheet(
+              p: previewBase,
+              h1: previewBase.copyWith(
+                fontSize: 21,
+                fontWeight: FontWeight.w800,
+                height: 1.35,
+              ),
+              h2: previewBase.copyWith(
+                fontSize: 17.5,
+                fontWeight: FontWeight.w700,
+                height: 1.4,
+              ),
+              h3: previewBase.copyWith(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+                height: 1.45,
+              ),
+              tableHead: previewBase.copyWith(fontWeight: FontWeight.w700),
+              tableBody: previewBase,
+              listBullet: previewBase,
+              tableBorder: TableBorder.all(color: t.borderSubtle),
+              blockquoteDecoration: BoxDecoration(
+                color: t.accentSoft,
+                border: Border(left: BorderSide(color: t.accent, width: 3)),
+              ),
+            ),
+          );
+
+          if (seg.headingTitle != null) {
+            return ScrubberSectionAnchor(
+              title: seg.headingTitle!,
+              child: body,
+            );
+          }
+          return body;
+        },
+      ),
     );
+  }
+
+  List<({bool isMath, String content, String? headingTitle})>
+      _extractPreviewSegments(String text) {
+    final mathBlocks = _extractDisplayMathBlocks(text);
+    final out = <({bool isMath, String content, String? headingTitle})>[];
+    for (final block in mathBlocks) {
+      if (block.isMath) {
+        out.add((isMath: true, content: block.content, headingTitle: null));
+      } else {
+        out.addAll(_splitMarkdownChunkByHeadings(block.content));
+      }
+    }
+    if (out.isEmpty) {
+      out.add((isMath: false, content: text, headingTitle: null));
+    }
+    return out;
+  }
+
+  List<({bool isMath, String content, String? headingTitle})>
+      _splitMarkdownChunkByHeadings(String chunk) {
+    if (chunk.isEmpty) return const [];
+    final lines = chunk.split(RegExp(r'\r?\n'));
+    final out = <({bool isMath, String content, String? headingTitle})>[];
+    final buffer = <String>[];
+    String? activeHeading;
+    var inCodeFence = false;
+
+    void flush() {
+      if (buffer.isEmpty) return;
+      final joined = buffer.join('\n');
+      if (joined.trim().isNotEmpty || activeHeading != null) {
+        out.add((isMath: false, content: joined, headingTitle: activeHeading));
+      }
+      buffer.clear();
+    }
+
+    for (final line in lines) {
+      final trimmed = line.trim();
+      if (trimmed.startsWith('```')) {
+        inCodeFence = !inCodeFence;
+        buffer.add(line);
+        continue;
+      }
+      if (!inCodeFence && trimmed.isNotEmpty) {
+        final headings = TouchScrollScrubber.extractHeadings(trimmed);
+        if (headings.isNotEmpty) {
+          flush();
+          activeHeading = headings.first.title;
+        }
+      }
+      buffer.add(line);
+    }
+    flush();
+    return out;
   }
 
   List<({bool isMath, String content})> _extractDisplayMathBlocks(String text) {

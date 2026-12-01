@@ -183,6 +183,7 @@ class DeviceLayoutInfo {
     double maxRadius = 36.0,
   }) {
     if (!hasLargeCorners) return minRadius;
+    if (minRadius >= maxRadius) return minRadius;
     return (cornerRadii.maxAll - inset).clamp(minRadius, maxRadius);
   }
 
@@ -264,16 +265,17 @@ class DeviceLayoutInfo {
         cornerRadii.bottomLeft >= 24.0 ? cornerRadii.bottomLeft * 0.32 : 8.0,
       );
 
-  double drawerCornerRadius(double preferred) => hasLargeCorners
-      ? math.max(
-          preferred,
-          concentricRadiusForInset(
-            drawerLeftInset,
-            minRadius: preferred,
-            maxRadius: 34.0,
-          ),
-        )
-      : preferred;
+  double drawerCornerRadius(double preferred) {
+    if (!hasLargeCorners) return preferred;
+    return math.max(
+      preferred,
+      concentricRadiusForInset(
+        drawerLeftInset,
+        minRadius: preferred,
+        maxRadius: math.max(34.0, preferred),
+      ),
+    );
+  }
 
   // Glass Modals / Bottom Sheets adaptive geometry
   double get modalLeftInset => math.max(10.0, bottomBarLeftInset);

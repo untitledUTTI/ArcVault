@@ -13,6 +13,7 @@ class MobileQuickFormatBar extends StatefulWidget {
     this.scrollController,
     required this.isZh,
     this.inReviewMode = false,
+    this.keyboardDocked = false,
     this.cornerMode = DisplayCornerAdaptationMode.auto,
     required this.readOnly,
     required this.activeFormat,
@@ -40,6 +41,7 @@ class MobileQuickFormatBar extends StatefulWidget {
   final ScrollController? scrollController;
   final bool isZh;
   final bool inReviewMode;
+  final bool keyboardDocked;
   final DisplayCornerAdaptationMode cornerMode;
   final bool readOnly;
   final EditorFormat activeFormat;
@@ -83,9 +85,13 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
             border: Border(top: BorderSide(color: t.borderSubtle)),
           ),
           padding: EdgeInsets.fromLTRB(
-            math.max(8.0, layout.bottomBarLeftInset - 2),
+            widget.keyboardDocked
+                ? math.max(8.0, layout.leftPadding)
+                : math.max(8.0, layout.bottomBarLeftInset - 2),
             5,
-            math.max(8.0, layout.bottomBarRightInset - 2),
+            widget.keyboardDocked
+                ? math.max(8.0, layout.rightPadding)
+                : math.max(8.0, layout.bottomBarRightInset - 2),
             5,
           ),
           child: _buildButtonsScroll(t),

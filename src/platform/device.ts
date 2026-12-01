@@ -1,10 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   DeviceFormFactor,
   DevicePreviewOverride,
   DisplayCornerMode,
   PlatformOS,
 } from '../types/archive';
+
+export interface NativeViewportInsets {
+  imeBottom: number;
+  imeVisible: boolean;
+  systemTop: number;
+  systemBottom: number;
+  systemLeft: number;
+  systemRight: number;
+  webViewHeight: number;
+  alreadyShrunkBottom: number;
+}
+
+export interface KeyboardMetrics {
+  keyboardOffset: number;
+  keyboardOpen: boolean;
+}
 
 export interface DisplayCornerRadii {
   topLeft: number;
@@ -35,6 +51,7 @@ export interface DeviceEnvironment {
   isMacLike: boolean;
   prefersReducedMotion: boolean;
   keyboardOffset: number;
+  keyboardOpen: boolean;
   viewportWidth: number;
   viewportHeight: number;
   isSimulatedPreview: boolean;
@@ -272,55 +289,198 @@ export function resolveDisplayCornerMetrics(params: {
   };
 }
 
-function readNativeDisplayCorners(): Partial<DisplayCornerRadii> | null {
-  if (typeof window === 'undefined') return null;
-  const raw = (window as unknown as { __ARC_NATIVE_DISPLAY_CORNERS__?: Partial<DisplayCornerRadii> })
-    .__ARC_NATIVE_DISPLAY_CORNERS__;
-  return raw ?? null;
+export function resolveKeyboardMetrics(params: {
+  innerHeight: number;
+  visualViewportHeight: number;
+  visualViewportOffsetTop: number;
+  baseViewportHeight: number;
+  nativeInsets?: Partial<NativeViewportInsets> | null;
+}): KeyboardMetrics {
+  const {
+    innerHeight,
+    visualViewportHeight,
+    visualViewportOffsetTop,
+    baseViewportHeight,
+    nativeInsets,
+  } = params;
+
+  const vvOffset = Math.max(
+    0,
+    Math.round(innerHeight - visualViewportHeight - visualViewportOffsetTop),
+  );
+  const vvShrink = Math.max(0, Math.round(baseViewportHeight - visualViewportHeight));
+
+  if (nativeInsets) {
+    const imeBottom = Math.max(0, Number(nativeInsets.imeBottom) || 0);
+    const keyboardOpen = Boolean(nativeInsets.imeVisible) || imeBottom > 60;
+    if (!keyboardOpen) {
+      return { keyboardOpen: false, keyboardOffset: 0 };
+    }
+    const alreadyShrunk = Math.max(0, Number(nativeInsets.alreadyShrunkBottom) || 0);
+    const webViewH = Math.max(0, Number(nativeInsets.webViewHeight) || 0);
+    const internalLayoutShrink = webViewH > 0 ? Math.max(0, webViewH - innerHeight) : 0;
+    const nativeRemaining = Math.max(
+      0,
+      Math.round(imeBottom - alreadyShrunk - internalLayoutShrink),
+    );
+    return {
+      keyboardOpen: true,
+      keyboardOffset: Math.max(vvOffset, nativeRemaining),
+    };
+  }
+
+  const keyboardOpen = Math.max(vvOffset, vvShrink) > 120;
+  return {
+    keyboardOpen,
+    keyboardOffset: vvOffset,
+  };
 }
 
-function readViewportMetrics() {
+export function shouldHideRevisionPaneForKeyboard(params: {
+  revisionMode: boolean;
+  isLandscapeSplit: boolean;
+  keyboardOpen: boolean;
+  keyboardFocusZone: 'original' | 'revision' | null;
+}): boolean {
+  return (
+    params.revisionMode &&
+    !params.isLandscapeSplit &&
+    params.keyboardOpen &&
+    params.keyboardFocusZone !== 'revision'
+  );
+}
+
+interface AndroidMetricsWindow extends Window {
+  __ARC_NATIVE_DISPLAY_CORNERS__?: Partial<DisplayCornerRadii>;
+  __ARC_NATIVE_INSETS__?: Partial<NativeViewportInsets>;
+  __ARC_ANDROID_METRICS__?: {
+    getCornersJson?: () => string;
+    getInsetsJson?: () => string;
+  };
+}
+
+function readNativeDisplayCorners(): Partial<DisplayCornerRadii> | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as AndroidMetricsWindow;
+  if (win.__ARC_NATIVE_DISPLAY_CORNERS__) {
+    return win.__ARC_NATIVE_DISPLAY_CORNERS__;
+  }
+  try {
+    const raw = win.__ARC_ANDROID_METRICS__?.getCornersJson?.();
+    if (raw) {
+      return JSON.parse(raw) as Partial<DisplayCornerRadii>;
+    }
+  } catch {
+    // ignore malformed bridge JSON
+  }
+  return null;
+}
+
+function readNativeViewportInsets(): Partial<NativeViewportInsets> | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as AndroidMetricsWindow;
+  if (win.__ARC_NATIVE_INSETS__) {
+    return win.__ARC_NATIVE_INSETS__;
+  }
+  try {
+    const raw = win.__ARC_ANDROID_METRICS__?.getInsetsJson?.();
+    if (raw) {
+      return JSON.parse(raw) as Partial<NativeViewportInsets>;
+    }
+  } catch {
+    // ignore malformed bridge JSON
+  }
+  return null;
+}
+
+function readViewportMetrics(baseViewportHeight?: number) {
   if (typeof window === 'undefined') {
     return {
       width: 1360,
       height: 860,
+      visualViewportHeight: 860,
+      visualViewportOffsetTop: 0,
+      baseViewportHeight: 860,
       isTouch: false,
       prefersReducedMotion: false,
-      keyboardOffset: 0,
     };
   }
   const vv = window.visualViewport;
   const width = window.innerWidth;
   const height = window.innerHeight;
+  const visualViewportHeight = vv ? vv.height : height;
+  const visualViewportOffsetTop = vv ? vv.offsetTop : 0;
   const isTouch =
     (typeof navigator !== 'undefined' && (navigator.maxTouchPoints ?? 0) > 0) ||
     window.matchMedia?.('(pointer: coarse)').matches === true;
   const prefersReducedMotion =
     window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-  const keyboardOffset = vv
-    ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop))
-    : 0;
-  return { width, height, isTouch, prefersReducedMotion, keyboardOffset };
+  return {
+    width,
+    height,
+    visualViewportHeight,
+    visualViewportOffsetTop,
+    baseViewportHeight: baseViewportHeight ?? visualViewportHeight,
+    isTouch,
+    prefersReducedMotion,
+  };
 }
 
 export function useDeviceEnvironment(
   override: DevicePreviewOverride = 'auto',
   cornerMode: DisplayCornerMode = 'auto',
 ): DeviceEnvironment {
-  const [metrics, setMetrics] = useState(readViewportMetrics);
+  const baseViewportHeightRef = useRef<number>(
+    typeof window !== 'undefined'
+      ? (window.visualViewport?.height ?? window.innerHeight)
+      : 860,
+  );
+  const baseViewportWidthRef = useRef<number>(
+    typeof window !== 'undefined'
+      ? (window.visualViewport?.width ?? window.innerWidth)
+      : 1360,
+  );
+
+  const [metrics, setMetrics] = useState(() =>
+    readViewportMetrics(baseViewportHeightRef.current),
+  );
   const [nativeCorners, setNativeCorners] = useState<Partial<DisplayCornerRadii> | null>(
     readNativeDisplayCorners,
   );
+  const [nativeInsets, setNativeInsets] = useState<Partial<NativeViewportInsets> | null>(
+    readNativeViewportInsets,
+  );
 
   useEffect(() => {
-    const update = () => setMetrics(readViewportMetrics());
+    const update = () => {
+      const vv = window.visualViewport;
+      const curH = vv ? vv.height : window.innerHeight;
+      const curW = vv ? vv.width : window.innerWidth;
+      if (Math.abs(curW - baseViewportWidthRef.current) > 40) {
+        baseViewportWidthRef.current = curW;
+        baseViewportHeightRef.current = curH;
+      } else if (curH > baseViewportHeightRef.current) {
+        baseViewportHeightRef.current = curH;
+      }
+      setMetrics(readViewportMetrics(baseViewportHeightRef.current));
+    };
     const updateCorners = (ev: Event) => {
       const detail = (ev as CustomEvent<Partial<DisplayCornerRadii>>).detail;
       setNativeCorners(detail ?? readNativeDisplayCorners());
     };
+    const updateInsets = (ev: Event) => {
+      const detail = (ev as CustomEvent<Partial<NativeViewportInsets>>).detail;
+      const next = detail ?? readNativeViewportInsets();
+      if (next && !next.imeVisible) {
+        baseViewportHeightRef.current = window.visualViewport?.height ?? window.innerHeight;
+        setMetrics(readViewportMetrics(baseViewportHeightRef.current));
+      }
+      setNativeInsets(next);
+    };
     window.addEventListener('resize', update);
     window.addEventListener('orientationchange', update);
     window.addEventListener('arc-display-corners', updateCorners);
+    window.addEventListener('arc-native-insets', updateInsets);
     const vv = window.visualViewport;
     vv?.addEventListener('resize', update);
     vv?.addEventListener('scroll', update);
@@ -334,6 +494,7 @@ export function useDeviceEnvironment(
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
       window.removeEventListener('arc-display-corners', updateCorners);
+      window.removeEventListener('arc-native-insets', updateInsets);
       vv?.removeEventListener('resize', update);
       vv?.removeEventListener('scroll', update);
       motionMq?.removeEventListener?.('change', update);
@@ -372,6 +533,13 @@ export function useDeviceEnvironment(
       mode: cornerMode,
       nativeCorners,
     });
+    const keyboard = resolveKeyboardMetrics({
+      innerHeight: metrics.height,
+      visualViewportHeight: metrics.visualViewportHeight,
+      visualViewportOffsetTop: metrics.visualViewportOffsetTop,
+      baseViewportHeight: metrics.baseViewportHeight,
+      nativeInsets,
+    });
 
     return {
       os,
@@ -385,14 +553,15 @@ export function useDeviceEnvironment(
       isTouch: effectiveTouch,
       isMacLike: isAppleShortcutPlatform(os),
       prefersReducedMotion: metrics.prefersReducedMotion,
-      keyboardOffset: metrics.keyboardOffset,
+      keyboardOffset: keyboard.keyboardOffset,
+      keyboardOpen: keyboard.keyboardOpen,
       viewportWidth: simDims ? simDims.width : metrics.width,
       viewportHeight: simDims ? simDims.height : metrics.height,
       isSimulatedPreview,
       cornerMode,
       cornerMetrics,
     };
-  }, [metrics, os, override, isSimulatedPreview, cornerMode, nativeCorners]);
+  }, [metrics, os, override, isSimulatedPreview, cornerMode, nativeCorners, nativeInsets]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -401,7 +570,24 @@ export function useDeviceEnvironment(
     root.dataset.touch = env.isTouch ? 'true' : 'false';
     root.dataset.simulatedPreview = env.isSimulatedPreview ? 'true' : 'false';
     root.dataset.cornerMode = env.cornerMode;
+    root.dataset.keyboardOpen = env.keyboardOpen ? 'true' : 'false';
     root.style.setProperty('--arc-keyboard-offset', `${env.keyboardOffset}px`);
+    root.style.setProperty(
+      '--arc-native-safe-top',
+      `${Math.max(0, Number(nativeInsets?.systemTop ?? 0) || 0)}px`,
+    );
+    root.style.setProperty(
+      '--arc-native-safe-bottom',
+      `${Math.max(0, Number(nativeInsets?.systemBottom ?? 0) || 0)}px`,
+    );
+    root.style.setProperty(
+      '--arc-native-safe-left',
+      `${Math.max(0, Number(nativeInsets?.systemLeft ?? 0) || 0)}px`,
+    );
+    root.style.setProperty(
+      '--arc-native-safe-right',
+      `${Math.max(0, Number(nativeInsets?.systemRight ?? 0) || 0)}px`,
+    );
     root.style.setProperty('--arc-corner-tl', `${env.cornerMetrics.radii.topLeft}px`);
     root.style.setProperty('--arc-corner-tr', `${env.cornerMetrics.radii.topRight}px`);
     root.style.setProperty('--arc-corner-bl', `${env.cornerMetrics.radii.bottomLeft}px`);
@@ -414,7 +600,7 @@ export function useDeviceEnvironment(
       '--arc-corner-concentric-radius',
       `${env.cornerMetrics.concentricRadius}px`,
     );
-  }, [env]);
+  }, [env, nativeInsets]);
 
   return env;
 }

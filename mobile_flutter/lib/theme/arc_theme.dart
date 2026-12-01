@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../core/arc_typography.dart';
 import '../models/archive_models.dart';
 import 'monet_engine.dart';
 
@@ -26,6 +27,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
     this.surfaceRadius = 24,
     required this.commentColor,
     required this.revisionColor,
+    this.typography = const TypographySettingsModel(),
   });
 
   final MobileThemeId themeId;
@@ -49,6 +51,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
   final double surfaceRadius;
   final Color commentColor;
   final Color revisionColor;
+  final TypographySettingsModel typography;
 
   bool get isM3 => themeId == MobileThemeId.m3Expressive;
 
@@ -103,6 +106,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
           surfaceRadius: settings.cardCornerRadius,
           commentColor: commentColor,
           revisionColor: revisionColor,
+          typography: settings.typography,
         );
 
       case MobileThemeId.dark:
@@ -128,6 +132,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
           surfaceRadius: settings.cardCornerRadius,
           commentColor: commentColor,
           revisionColor: revisionColor,
+          typography: settings.typography,
         );
 
       case MobileThemeId.paper:
@@ -153,6 +158,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
           surfaceRadius: settings.cardCornerRadius,
           commentColor: commentColor,
           revisionColor: revisionColor,
+          typography: settings.typography,
         );
 
       case MobileThemeId.m3Expressive:
@@ -179,6 +185,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
           surfaceRadius: settings.cardCornerRadius,
           commentColor: commentColor,
           revisionColor: revisionColor,
+          typography: settings.typography,
         );
     }
   }
@@ -194,7 +201,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
       onSurface: textPrimary,
     );
 
-    return ThemeData(
+    final base = ThemeData(
       useMaterial3: true,
       brightness: isDark ? Brightness.dark : Brightness.light,
       colorScheme: scheme,
@@ -202,6 +209,18 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
       cardColor: bgSurface,
       dividerColor: borderSubtle,
       extensions: [this],
+    );
+    final uiTextTheme = ArcTypography.resolveUiTextTheme(
+      base.textTheme,
+      typography,
+    );
+    final uiPrimaryTextTheme = ArcTypography.resolveUiTextTheme(
+      base.primaryTextTheme,
+      typography,
+    );
+    return base.copyWith(
+      textTheme: uiTextTheme,
+      primaryTextTheme: uiPrimaryTextTheme,
     );
   }
 
@@ -228,6 +247,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
     double? surfaceRadius,
     Color? commentColor,
     Color? revisionColor,
+    TypographySettingsModel? typography,
   }) {
     return ArcThemeTokens(
       themeId: themeId ?? this.themeId,
@@ -251,6 +271,7 @@ class ArcThemeTokens extends ThemeExtension<ArcThemeTokens> {
       surfaceRadius: surfaceRadius ?? this.surfaceRadius,
       commentColor: commentColor ?? this.commentColor,
       revisionColor: revisionColor ?? this.revisionColor,
+      typography: typography ?? this.typography,
     );
   }
 

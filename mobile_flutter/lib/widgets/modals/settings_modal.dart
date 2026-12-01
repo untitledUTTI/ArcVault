@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../core/academic_engines.dart';
+import '../../core/arc_typography.dart';
 import '../../core/device_layout.dart';
 import '../../core/open_source_licenses.dart';
 import '../../core/tutorial_flow.dart';
@@ -16,6 +17,7 @@ import '../../state/app_controller.dart';
 import '../../theme/arc_theme.dart';
 import '../../theme/monet_engine.dart';
 import '../arc_vault_logo.dart';
+import '../touch_scroll_scrubber.dart';
 
 enum SettingsTab { appearance, typography, archive, device, ai, about }
 
@@ -39,6 +41,7 @@ class SettingsModal extends StatefulWidget {
 
 class _SettingsModalState extends State<SettingsModal> {
   late SettingsTab _tab = widget.initialTab;
+  final ScrollController _bodyScroll = ScrollController();
   bool _testingAi = false;
   String? _aiTestResult;
 
@@ -46,6 +49,8 @@ class _SettingsModalState extends State<SettingsModal> {
   late final TextEditingController _aiModelCtrl;
   late final TextEditingController _aiApiKeyCtrl;
   late final TextEditingController _aiLocalPathCtrl;
+  late final TextEditingController _uiFontCustomCtrl;
+  late final TextEditingController _editorFontCustomCtrl;
 
   @override
   void initState() {
@@ -55,14 +60,19 @@ class _SettingsModalState extends State<SettingsModal> {
     _aiModelCtrl = TextEditingController(text: s.aiModel);
     _aiApiKeyCtrl = TextEditingController(text: s.aiApiKey);
     _aiLocalPathCtrl = TextEditingController(text: s.aiLocalModelPath);
+    _uiFontCustomCtrl = TextEditingController(text: s.typography.uiFontCustom);
+    _editorFontCustomCtrl = TextEditingController(text: s.typography.editorFontCustom);
   }
 
   @override
   void dispose() {
+    _bodyScroll.dispose();
     _aiEndpointCtrl.dispose();
     _aiModelCtrl.dispose();
     _aiApiKeyCtrl.dispose();
     _aiLocalPathCtrl.dispose();
+    _uiFontCustomCtrl.dispose();
+    _editorFontCustomCtrl.dispose();
     super.dispose();
   }
 
@@ -79,6 +89,12 @@ class _SettingsModalState extends State<SettingsModal> {
     if (_aiLocalPathCtrl.text != s.aiLocalModelPath) {
       _aiLocalPathCtrl.text = s.aiLocalModelPath;
     }
+    if (_uiFontCustomCtrl.text != s.typography.uiFontCustom) {
+      _uiFontCustomCtrl.text = s.typography.uiFontCustom;
+    }
+    if (_editorFontCustomCtrl.text != s.typography.editorFontCustom) {
+      _editorFontCustomCtrl.text = s.typography.editorFontCustom;
+    }
   }
 
   @override
@@ -86,6 +102,7 @@ class _SettingsModalState extends State<SettingsModal> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
       _tab = widget.initialTab;
+      if (_bodyScroll.hasClients) _bodyScroll.jumpTo(0);
     }
     _syncAiControllers(widget.controller.settings);
   }
@@ -164,21 +181,30 @@ class _SettingsModalState extends State<SettingsModal> {
 
           // Body Content
           Expanded(
-            child: ListView(
-              padding: EdgeInsets.fromLTRB(
-                layout.horizontalContentInset,
-                14,
-                layout.horizontalContentInset,
-                24 + layout.bottomContentClearance,
+            child: TouchScrollScrubberOverlay(
+              scrollController: _bodyScroll,
+              scrubberSettings: s.scrollScrubber,
+              onHaptic: c.triggerHaptic,
+              fallbackTitle: d.settingsTitle,
+              isZh: isZh,
+              resetToken: _tab,
+              child: ListView(
+                controller: _bodyScroll,
+                padding: EdgeInsets.fromLTRB(
+                  layout.horizontalContentInset,
+                  14,
+                  layout.horizontalContentInset,
+                  24 + layout.bottomContentClearance,
+                ),
+                children: [
+                  if (_tab == SettingsTab.appearance) ..._buildAppearanceTab(c, s, d, t, isZh),
+                  if (_tab == SettingsTab.typography) ..._buildTypographyTab(c, s, t, isZh),
+                  if (_tab == SettingsTab.archive) ..._buildArchiveTab(c, s, t, isZh),
+                  if (_tab == SettingsTab.device) ..._buildDeviceTab(c, s, t, isZh, layout),
+                  if (_tab == SettingsTab.ai) ..._buildAiTab(c, s, t, isZh),
+                  if (_tab == SettingsTab.about) ..._buildAboutTab(t, isZh),
+                ],
               ),
-              children: [
-                if (_tab == SettingsTab.appearance) ..._buildAppearanceTab(c, s, d, t, isZh),
-                if (_tab == SettingsTab.typography) ..._buildTypographyTab(c, s, t, isZh),
-                if (_tab == SettingsTab.archive) ..._buildArchiveTab(c, s, t, isZh),
-                if (_tab == SettingsTab.device) ..._buildDeviceTab(c, s, t, isZh, layout),
-                if (_tab == SettingsTab.ai) ..._buildAiTab(c, s, t, isZh),
-                if (_tab == SettingsTab.about) ..._buildAboutTab(t, isZh),
-              ],
             ),
           ),
         ],
@@ -195,6 +221,7 @@ class _SettingsModalState extends State<SettingsModal> {
         onTap: () {
           widget.controller.triggerHaptic(HapticPattern.selection);
           setState(() => _tab = tab);
+          if (_bodyScroll.hasClients) _bodyScroll.jumpTo(0);
         },
         borderRadius: BorderRadius.circular(14),
         child: Container(
@@ -239,10 +266,12 @@ class _SettingsModalState extends State<SettingsModal> {
     ];
 
     return [
-      ArcCardSurface(
-        key: c.tourTargets.keyFor(TutorialTargetId.settingsThemesCard),
-        padding: const EdgeInsets.all(14),
-        child: Column(
+      ScrubberSectionAnchor(
+        title: isZh ? '预设界面主题（4 套移动引擎）' : 'Mobile Interface Themes (4)',
+        child: ArcCardSurface(
+          key: c.tourTargets.keyFor(TutorialTargetId.settingsThemesCard),
+          padding: const EdgeInsets.all(14),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -317,13 +346,16 @@ class _SettingsModalState extends State<SettingsModal> {
           ],
         ),
       ),
+      ),
 
       // Monet Console for M3 Expressive
       if (s.theme == MobileThemeId.m3Expressive) ...[
         const SizedBox(height: 12),
-        ArcCardSurface(
-          padding: const EdgeInsets.all(14),
-          child: Column(
+        ScrubberSectionAnchor(
+          title: isZh ? 'M3 Expressive · 莫奈动态取色引擎' : 'Monet Dynamic Color Engine',
+          child: ArcCardSurface(
+            padding: const EdgeInsets.all(14),
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
@@ -396,11 +428,14 @@ class _SettingsModalState extends State<SettingsModal> {
             ],
           ),
         ),
+        ),
       ],
       const SizedBox(height: 12),
-      ArcCardSurface(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+      ScrubberSectionAnchor(
+        title: isZh ? '界面圆角自定义' : 'Custom Corner Radius',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -435,7 +470,7 @@ class _SettingsModalState extends State<SettingsModal> {
               valueLabel: '${s.sidebarCornerRadius.round()} px',
               value: s.sidebarCornerRadius,
               min: 0,
-              max: 36,
+              max: 100,
               onChanged: (v) => c.updateSettings(
                 s.copyWith(sidebarCornerRadius: v.roundToDouble()),
               ),
@@ -445,13 +480,14 @@ class _SettingsModalState extends State<SettingsModal> {
               valueLabel: '${s.cardCornerRadius.round()} px',
               value: s.cardCornerRadius,
               min: 0,
-              max: 36,
+              max: 100,
               onChanged: (v) => c.updateSettings(
                 s.copyWith(cardCornerRadius: v.roundToDouble()),
               ),
             ),
           ],
         ),
+      ),
       ),
     ];
   }
@@ -483,60 +519,354 @@ class _SettingsModalState extends State<SettingsModal> {
   }
 
   List<Widget> _buildTypographyTab(AppController c, AppSettingsModel s, ArcThemeTokens t, bool isZh) {
+    final typo = s.typography;
+    final uiPreviewStyle = ArcTypography.resolveUiTextStyle(
+      typo,
+      baseStyle: TextStyle(fontSize: 13.5, color: t.textPrimary, height: 1.45),
+    );
+    final editorPreviewStyle = ArcTypography.resolveEditorTextStyle(
+      typo,
+      baseStyle: TextStyle(color: t.textPrimary),
+    );
+
     return [
-      ArcCardSurface(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(isZh ? '正文编辑器排版' : 'Editor Typography',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final fp in EditorFontPreset.values)
-                  ChoiceChip(
-                    label: Text(fp.wire, style: const TextStyle(fontSize: 12)),
-                    selected: s.typography.editorFontPreset == fp,
-                    onSelected: (_) => c.updateSettings(
-                      s.copyWith(typography: s.typography.copyWith(editorFontPreset: fp)),
+      ScrubberSectionAnchor(
+        title: isZh ? '界面 UI 字体' : 'Interface UI Font',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(LucideIcons.layoutTemplate, size: 16, color: t.accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      isZh ? '界面 UI 字体' : 'Interface UI Font',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary),
                     ),
                   ),
+                  TextButton(
+                    onPressed: () {
+                      c.triggerHaptic(HapticPattern.selection);
+                      _uiFontCustomCtrl.clear();
+                      _editorFontCustomCtrl.clear();
+                      c.updateSettings(s.copyWith(typography: const TypographySettingsModel()));
+                    },
+                    style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                    child: Text(
+                      isZh ? '恢复默认' : 'Reset',
+                      style: TextStyle(fontSize: 11.5, color: t.accent),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final preset in UiFontPreset.values)
+                    _buildFontOptionChip(
+                      label: ArcTypography.uiPresetLabel(preset, isZh: isZh),
+                      subtitle: ArcTypography.uiPresetSubtitle(preset, isZh: isZh),
+                      selected: typo.uiFontPreset == preset,
+                      isGoogleFont: ArcTypography.googleFontForUiPreset(preset) != null,
+                      t: t,
+                      onTap: () {
+                        c.triggerHaptic(HapticPattern.selection);
+                        c.updateSettings(
+                          s.copyWith(typography: typo.copyWith(uiFontPreset: preset)),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              if (typo.uiFontPreset == UiFontPreset.custom) ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _uiFontCustomCtrl,
+                  style: TextStyle(fontSize: 13, color: t.textPrimary),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: isZh ? '本机 UI 字体名称' : 'Local UI Font Name',
+                    hintText: isZh ? '例如：PingFang SC, HarmonyOS Sans SC' : 'e.g. Inter, SF Pro',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onChanged: (v) => c.updateSettings(
+                    s.copyWith(typography: typo.copyWith(uiFontCustom: v)),
+                  ),
+                ),
               ],
-            ),
-            const SizedBox(height: 10),
-            _sliderRow(
-              label: isZh ? '正文字号 (px)' : 'Font Size',
-              valueLabel: s.typography.editorFontSize.toStringAsFixed(1),
-              value: s.typography.editorFontSize,
-              min: 12,
-              max: 22,
-              onChanged: (v) => c.updateSettings(
-                s.copyWith(typography: s.typography.copyWith(editorFontSize: v)),
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: t.bgApp,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isZh ? '界面字体实时预览' : 'UI Font Live Preview',
+                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: t.textMuted),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      isZh
+                          ? 'ArcVault 穹档 · 学术版本管理与审阅工作台 12345'
+                          : 'ArcVault · Academic Archive & Review Workspace 12345',
+                      style: uiPreviewStyle,
+                    ),
+                  ],
+                ),
               ),
-            ),
-            _sliderRow(
-              label: isZh ? '行高 (Line Height)' : 'Line Height',
-              valueLabel: s.typography.editorLineHeight.toStringAsFixed(2),
-              value: s.typography.editorLineHeight,
-              min: 1.3,
-              max: 2.3,
-              onChanged: (v) => c.updateSettings(
-                s.copyWith(typography: s.typography.copyWith(editorLineHeight: v)),
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      ScrubberSectionAnchor(
+        title: isZh ? '正文编辑器字体与排版' : 'Editor Font & Typography',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(LucideIcons.type, size: 16, color: t.accent),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      isZh ? '正文编辑器字体与排版' : 'Editor Font & Typography',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: t.accentSoft,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      isZh ? 'Google Fonts 已内置' : 'Google Fonts Built-in',
+                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: t.accent),
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final preset in EditorFontPreset.values)
+                    _buildFontOptionChip(
+                      label: ArcTypography.editorPresetLabel(preset, isZh: isZh),
+                      subtitle: ArcTypography.editorPresetSubtitle(preset, isZh: isZh),
+                      selected: typo.editorFontPreset == preset,
+                      isGoogleFont: ArcTypography.googleFontForEditorPreset(preset) != null,
+                      t: t,
+                      onTap: () {
+                        c.triggerHaptic(HapticPattern.selection);
+                        c.updateSettings(
+                          s.copyWith(typography: typo.copyWith(editorFontPreset: preset)),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              if (typo.editorFontPreset == EditorFontPreset.custom) ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _editorFontCustomCtrl,
+                  style: TextStyle(fontSize: 13, color: t.textPrimary),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    labelText: isZh ? '本机正文字体名称' : 'Local Editor Font Name',
+                    hintText: isZh ? '例如：LXGW WenKai, KaiTi' : 'e.g. Georgia, Merriweather',
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onChanged: (v) => c.updateSettings(
+                    s.copyWith(typography: typo.copyWith(editorFontCustom: v)),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: t.bgApp,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isZh ? '正文与 Markdown 预览效果' : 'Live Editor & Preview Sample',
+                      style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: t.textMuted),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      isZh
+                          ? '本研究提出一种面向端到端加密学术文档库的语义演进模型；Empirical evaluations confirm consistent gains across heterogeneous corpora.'
+                          : 'This study introduces a semantic evolution model for E2EE academic archives; 研究表明该方法在多语种语料中具有稳定增益。',
+                      style: editorPreviewStyle,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              _sliderRow(
+                label: isZh ? '正文字号 (px)' : 'Font Size (px)',
+                valueLabel: '${typo.editorFontSize.toStringAsFixed(1)} px',
+                value: typo.editorFontSize,
+                min: 12,
+                max: 24,
+                onChanged: (v) => c.updateSettings(
+                  s.copyWith(typography: typo.copyWith(editorFontSize: v)),
+                ),
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final sz in [13.0, 15.0, 17.0, 19.0])
+                    ChoiceChip(
+                      label: Text('${sz.toInt()}px', style: const TextStyle(fontSize: 11)),
+                      selected: (typo.editorFontSize - sz).abs() < 0.25,
+                      onSelected: (_) {
+                        c.triggerHaptic(HapticPattern.selection);
+                        c.updateSettings(s.copyWith(typography: typo.copyWith(editorFontSize: sz)));
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              _sliderRow(
+                label: isZh ? '行高 (Line Height)' : 'Line Height',
+                valueLabel: typo.editorLineHeight.toStringAsFixed(2),
+                value: typo.editorLineHeight,
+                min: 1.2,
+                max: 2.4,
+                onChanged: (v) => c.updateSettings(
+                  s.copyWith(typography: typo.copyWith(editorLineHeight: v)),
+                ),
+              ),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final lh in [1.45, 1.75, 2.05])
+                    ChoiceChip(
+                      label: Text(lh.toStringAsFixed(2), style: const TextStyle(fontSize: 11)),
+                      selected: (typo.editorLineHeight - lh).abs() < 0.03,
+                      onSelected: (_) {
+                        c.triggerHaptic(HapticPattern.selection);
+                        c.updateSettings(s.copyWith(typography: typo.copyWith(editorLineHeight: lh)));
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                isZh
+                    ? '内置 Google Fonts（Noto Sans SC、Noto Serif SC、LXGW WenKai TC、ZCOOL XiaoWei）按需拉取并自动缓存至本地，离线时自动复用或回退系统字体。'
+                    : 'Built-in Google Fonts (Noto Sans SC, Noto Serif SC, LXGW WenKai TC, ZCOOL XiaoWei) download on demand and cache locally for offline reuse.',
+                style: TextStyle(fontSize: 11, color: t.textMuted, height: 1.4),
+              ),
+            ],
+          ),
         ),
       ),
     ];
   }
 
+  Widget _buildFontOptionChip({
+    required String label,
+    required String subtitle,
+    required bool selected,
+    required bool isGoogleFont,
+    required ArcThemeTokens t,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(11),
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 148),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? t.accentSoft : t.bgSubtle.withValues(alpha: 0.45),
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: selected ? t.accent : t.borderSubtle,
+            width: selected ? 1.4 : 1.0,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      color: selected ? t.accent : t.textPrimary,
+                    ),
+                  ),
+                ),
+                if (isGoogleFont) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: selected ? t.accent : t.bgSurface,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: selected ? t.accent : t.borderSubtle),
+                    ),
+                    child: Text(
+                      'GF',
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: selected ? t.accentText : t.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              style: TextStyle(fontSize: 10.5, color: t.textMuted),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   List<Widget> _buildArchiveTab(AppController c, AppSettingsModel s, ArcThemeTokens t, bool isZh) {
     return [
-      ArcCardSurface(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+      ScrubberSectionAnchor(
+        title: isZh ? '自定义缓存目录与备份目录' : 'Custom Cache & Backup Directories',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(isZh ? '自定义缓存目录与备份目录' : 'Custom Cache & Backup Directories',
@@ -578,6 +908,7 @@ class _SettingsModalState extends State<SettingsModal> {
           ],
         ),
       ),
+      ),
     ];
   }
 
@@ -601,113 +932,249 @@ class _SettingsModalState extends State<SettingsModal> {
       }
     }
 
+    String scrubberShapeLabel(ScrollScrubberShape sh) {
+      switch (sh) {
+        case ScrollScrubberShape.auto:
+          return isZh ? '跟随主题' : 'Follow Theme';
+        case ScrollScrubberShape.orb:
+          return isZh ? '圆球' : 'Orb';
+        case ScrollScrubberShape.squircle:
+          return isZh ? '圆角矩形' : 'Squircle';
+        case ScrollScrubberShape.m3Burst:
+          return isZh ? 'M3E 花瓣' : 'M3E Burst';
+        case ScrollScrubberShape.m3Clover:
+          return isZh ? 'M3E 四叶' : 'M3E Clover';
+      }
+    }
+
+    final resolvedScrubberShape =
+        TouchScrollScrubber.resolveShape(t.themeId, s.scrollScrubber.shape);
+
     return [
       ArcCardSurface(
         padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    isZh ? '大 R 角屏幕避让适配' : 'Display R-Corner Adaptation',
-                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary),
+            ScrubberSectionAnchor(
+              title: isZh ? '大 R 角屏幕避让适配' : 'Display R-Corner Adaptation',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          isZh ? '大 R 角屏幕避让适配' : 'Display R-Corner Adaptation',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary),
+                        ),
+                      ),
+                      Text(
+                        isZh
+                            ? '当前生效 ${layout.cornerRadii.maxAll.round()}dp'
+                            : 'Active ${layout.cornerRadii.maxAll.round()}dp',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.accent),
+                      ),
+                    ],
                   ),
-                ),
-                Text(
-                  isZh
-                      ? '当前生效 ${layout.cornerRadii.maxAll.round()}dp'
-                      : 'Active ${layout.cornerRadii.maxAll.round()}dp',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.accent),
-                ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            Text(
-              isZh
-                  ? '自动读取 Android 12+ 屏幕硬件圆角半径与 iPhone/iPad 安全区，自适应缩进顶栏、底栏、悬浮抽屉与弹窗边角。'
-                  : 'Reads Android 12+ hardware display corner radii and iOS/iPadOS safe areas to keep bars, drawers, and sheets clear of large rounded corners.',
-              style: TextStyle(fontSize: 11.5, color: t.textSecondary, height: 1.45),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final cm in DisplayCornerAdaptationMode.values)
-                  ChoiceChip(
-                    label: Text(cornerModeLabel(cm), style: const TextStyle(fontSize: 11.5)),
-                    selected: s.displayCornerMode == cm,
-                    onSelected: (_) {
-                      c.triggerHaptic(HapticPattern.selection);
-                      c.updateSettings(s.copyWith(displayCornerMode: cm));
-                    },
+                  const SizedBox(height: 4),
+                  Text(
+                    isZh
+                        ? '自动读取 Android 12+ 屏幕硬件圆角半径与 iPhone/iPad 安全区，自适应缩进顶栏、底栏、悬浮抽屉与弹窗边角。'
+                        : 'Reads Android 12+ hardware display corner radii and iOS/iPadOS safe areas to keep bars, drawers, and sheets clear of large rounded corners.',
+                    style: TextStyle(fontSize: 11.5, color: t.textSecondary, height: 1.45),
                   ),
-              ],
-            ),
-            const Divider(height: 22),
-            Text(isZh ? '底部快捷功能栏' : 'Bottom Quick Format Bar',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
-            _sliderRow(
-              label: isZh ? '功能栏宽度比例（也可直接拖拽栏边缘调节）' : 'Bar Width Ratio (or drag bar edges)',
-              valueLabel: '${(s.quickBarWidthFraction * 100).round()}%',
-              value: s.quickBarWidthFraction,
-              min: 0.55,
-              max: 1.0,
-              onChanged: (v) => c.updateSettings(
-                s.copyWith(quickBarWidthFraction: v),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final cm in DisplayCornerAdaptationMode.values)
+                        ChoiceChip(
+                          label: Text(cornerModeLabel(cm), style: const TextStyle(fontSize: 11.5)),
+                          selected: s.displayCornerMode == cm,
+                          onSelected: (_) {
+                            c.triggerHaptic(HapticPattern.selection);
+                            c.updateSettings(s.copyWith(displayCornerMode: cm));
+                          },
+                        ),
+                    ],
+                  ),
+                ],
               ),
             ),
             const Divider(height: 22),
-            Text(isZh ? 'TouchScrollScrubber 触控滚动手柄' : 'TouchScrollScrubber Handle',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
-            _sliderRow(
-              label: isZh ? '手柄尺寸 (px)' : 'Handle Size',
-              valueLabel: '${s.scrollScrubber.size}px',
-              value: s.scrollScrubber.size.toDouble(),
-              min: 28,
-              max: 60,
-              onChanged: (v) => c.updateSettings(
-                s.copyWith(scrollScrubber: s.scrollScrubber.copyWith(size: v.round())),
-              ),
-            ),
-            Wrap(
-              spacing: 6,
-              children: [
-                for (final sh in ScrollScrubberShape.values)
-                  ChoiceChip(
-                    label: Text(sh.wire, style: const TextStyle(fontSize: 11.5)),
-                    selected: s.scrollScrubber.shape == sh,
-                    onSelected: (_) => c.updateSettings(
-                      s.copyWith(scrollScrubber: s.scrollScrubber.copyWith(shape: sh)),
+            ScrubberSectionAnchor(
+              title: isZh ? '底部快捷功能栏' : 'Bottom Quick Format Bar',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(isZh ? '底部快捷功能栏' : 'Bottom Quick Format Bar',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
+                  _sliderRow(
+                    label: isZh ? '功能栏宽度比例（也可直接拖拽栏边缘调节）' : 'Bar Width Ratio (or drag bar edges)',
+                    valueLabel: '${(s.quickBarWidthFraction * 100).round()}%',
+                    value: s.quickBarWidthFraction,
+                    min: 0.55,
+                    max: 1.0,
+                    onChanged: (v) => c.updateSettings(
+                      s.copyWith(quickBarWidthFraction: v),
                     ),
                   ),
-              ],
+                ],
+              ),
             ),
             const Divider(height: 22),
-            Text(isZh ? '触感震动反馈' : 'Haptic Feedback',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final hi in HapticIntensity.values)
-                  ChoiceChip(
-                    label: Text(hi.wire, style: const TextStyle(fontSize: 12)),
-                    selected: s.haptics.intensity == hi,
-                    onSelected: (_) {
-                      c.updateSettings(s.copyWith(
-                        haptics: s.haptics.copyWith(intensity: hi, enabled: hi != HapticIntensity.off),
-                      ));
-                      c.triggerHaptic(HapticPattern.selection);
-                    },
+            ScrubberSectionAnchor(
+              title: isZh ? '侧边滑动组件外观与尺寸' : 'Touch Scroll Scrubber Appearance',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          isZh ? '侧边滑动组件外观与尺寸' : 'Touch Scroll Scrubber Appearance',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary),
+                        ),
+                      ),
+                      Text(
+                        '${s.scrollScrubber.size}px',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: t.accent),
+                      ),
+                    ],
                   ),
-              ],
+                  const SizedBox(height: 4),
+                  Text(
+                    isZh
+                        ? '隐藏原生轨道与滚动条，仅保留右侧悬浮可拖动手柄；上下滑动时淡入并同步显示左侧章节胶囊，停滑 2 秒或点击其他区域提前淡出。'
+                        : 'Native scrollbars and full-height tracks are hidden. Scrolling reveals a floating draggable handle on the right with a section pill on the left (fades after 2s idle or tap outside).',
+                    style: TextStyle(fontSize: 11.5, color: t.textSecondary, height: 1.45),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    constraints: const BoxConstraints(minHeight: 74),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    decoration: BoxDecoration(
+                      color: t.bgApp,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: t.borderStrong.withValues(alpha: 0.7)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Flexible(
+                          child: ScrubberLabelPill(
+                            title: isZh ? '第一章 研究背景与动机' : 'Ch.1 Background & Motivation',
+                            percent: 38,
+                            theme: t,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        ScrubberHandleGlyph(
+                          shape: resolvedScrubberShape,
+                          size: s.scrollScrubber.size.toDouble(),
+                          theme: t,
+                          rotationDeg: 34,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _sliderRow(
+                    label: isZh ? '滑动组件大小 (px)' : 'Scrubber Handle Size',
+                    valueLabel: '${s.scrollScrubber.size}px',
+                    value: s.scrollScrubber.size.toDouble(),
+                    min: 28,
+                    max: 60,
+                    onChanged: (v) => c.updateSettings(
+                      s.copyWith(scrollScrubber: s.scrollScrubber.copyWith(size: v.round())),
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final preset in [
+                        (label: isZh ? '紧凑 32px' : 'Compact 32px', size: 32),
+                        (label: isZh ? '标准 40px' : 'Standard 40px', size: 40),
+                        (label: isZh ? '大号 50px' : 'Large 50px', size: 50),
+                      ])
+                        ChoiceChip(
+                          label: Text(preset.label, style: const TextStyle(fontSize: 11.5)),
+                          selected: s.scrollScrubber.size == preset.size,
+                          onSelected: (_) {
+                            c.triggerHaptic(HapticPattern.selection);
+                            c.updateSettings(
+                              s.copyWith(scrollScrubber: s.scrollScrubber.copyWith(size: preset.size)),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    isZh ? '滑块几何图形' : 'Scrubber Shape',
+                    style: TextStyle(fontSize: 12, color: t.textSecondary),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final sh in ScrollScrubberShape.values)
+                        ChoiceChip(
+                          label: Text(scrubberShapeLabel(sh), style: const TextStyle(fontSize: 11.5)),
+                          selected: s.scrollScrubber.shape == sh,
+                          onSelected: (_) {
+                            c.triggerHaptic(HapticPattern.selection);
+                            c.updateSettings(
+                              s.copyWith(scrollScrubber: s.scrollScrubber.copyWith(shape: sh)),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
             const Divider(height: 22),
-            Text(isZh ? '审阅模式原文编辑防误触策略' : 'Review Mode Inline Editing Strategy',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
+            ScrubberSectionAnchor(
+              title: isZh ? '触感震动反馈' : 'Haptic Feedback',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(isZh ? '触感震动反馈' : 'Haptic Feedback',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final hi in HapticIntensity.values)
+                        ChoiceChip(
+                          label: Text(hi.wire, style: const TextStyle(fontSize: 12)),
+                          selected: s.haptics.intensity == hi,
+                          onSelected: (_) {
+                            c.updateSettings(s.copyWith(
+                              haptics: s.haptics.copyWith(intensity: hi, enabled: hi != HapticIntensity.off),
+                            ));
+                            c.triggerHaptic(HapticPattern.selection);
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 22),
+            ScrubberSectionAnchor(
+              title: isZh ? '审阅模式原文编辑防误触策略' : 'Review Mode Inline Editing Strategy',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(isZh ? '审阅模式原文编辑防误触策略' : 'Review Mode Inline Editing Strategy',
+                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
             const SizedBox(height: 4),
             Text(
               isZh
@@ -796,6 +1263,9 @@ class _SettingsModalState extends State<SettingsModal> {
                 ),
               ],
             ),
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -807,9 +1277,11 @@ class _SettingsModalState extends State<SettingsModal> {
     final isCloudMode = s.aiProvider == 'openai-compatible';
     final effort = s.aiThinkingEffort;
     return [
-      ArcCardSurface(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+      ScrubberSectionAnchor(
+        title: isZh ? 'AI 模型接入与网关' : 'AI Provider & Gateway',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(isZh ? 'AI 模型接入与网关' : 'AI Provider & Gateway',
@@ -1118,10 +1590,13 @@ class _SettingsModalState extends State<SettingsModal> {
           ],
         ),
       ),
+      ),
       const SizedBox(height: 12),
-      ArcCardSurface(
-        padding: const EdgeInsets.all(14),
-        child: Builder(
+      ScrubberSectionAnchor(
+        title: isZh ? '内置学术与降 AI Skills' : 'Built-in Academic & De-AI Skills',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Builder(
           builder: (context) {
             final mergedSkills = SkillRegistry.resolveMerged(s.skills);
             return Column(
@@ -1176,14 +1651,17 @@ class _SettingsModalState extends State<SettingsModal> {
           },
         ),
       ),
+      ),
     ];
   }
 
   List<Widget> _buildAboutTab(ArcThemeTokens t, bool isZh) {
     return [
-      ArcCardSurface(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+      ScrubberSectionAnchor(
+        title: isZh ? '关于穹档' : 'About ArcVault',
+        child: ArcCardSurface(
+          padding: const EdgeInsets.all(14),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
@@ -1229,6 +1707,7 @@ class _SettingsModalState extends State<SettingsModal> {
                 )),
           ],
         ),
+      ),
       ),
     ];
   }

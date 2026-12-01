@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -6,30 +7,257 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../core/device_layout.dart';
 import '../core/phrasebank_data.dart';
 import '../core/tutorial_flow.dart';
 import '../models/archive_models.dart';
 import '../state/app_controller.dart';
 import '../theme/arc_theme.dart';
 
+enum CapsuleDockedEdge { left, right }
+
+class PhrasebankCapsuleLayout {
+  PhrasebankCapsuleLayout._();
+
+  static const double edgeSnapThreshold = 36.0;
+  static const double defaultNormX = 1.0;
+  static const double defaultNormY = 0.62;
+
+  static ({double minX, double maxX, double minY, double maxY}) computeBounds({
+    required double areaWidth,
+    required double areaHeight,
+    required double capsuleWidth,
+    required double capsuleHeight,
+    double leftSafeInset = 0.0,
+    double rightSafeInset = 0.0,
+    double bottomSafeInset = 0.0,
+  }) {
+    final minX = leftSafeInset;
+    final maxX = math.max(minX, areaWidth - capsuleWidth - rightSafeInset);
+    const minY = 0.0;
+    final maxY = math.max(minY, areaHeight - capsuleHeight - bottomSafeInset);
+    return (minX: minX, maxX: maxX, minY: minY, maxY: maxY);
+  }
+
+  static CapsuleDockedEdge? dockedEdgeForNormX(double normX) {
+    if (normX <= 0.001) return CapsuleDockedEdge.left;
+    if (normX >= 0.999) return CapsuleDockedEdge.right;
+    return null;
+  }
+
+  static ({
+    double baseLeft,
+    double baseTop,
+    double visualLeft,
+    CapsuleDockedEdge? dockedEdge,
+  }) resolveLayout({
+    required double normX,
+    required double normY,
+    required double minX,
+    required double maxX,
+    required double minY,
+    required double maxY,
+    required double capsuleWidth,
+    required bool isTucked,
+  }) {
+    final spanX = math.max(0.0, maxX - minX);
+    final spanY = math.max(0.0, maxY - minY);
+    final clampedNormX = normX.clamp(0.0, 1.0);
+    final clampedNormY = normY.clamp(0.0, 1.0);
+    final baseLeft = (minX + clampedNormX * spanX).clamp(minX, maxX);
+    final baseTop = (minY + clampedNormY * spanY).clamp(minY, maxY);
+    final dockedEdge = dockedEdgeForNormX(clampedNormX);
+    final visualLeft = switch ((isTucked, dockedEdge)) {
+      (true, CapsuleDockedEdge.left) => minX - capsuleWidth * 0.5,
+      (true, CapsuleDockedEdge.right) => maxX + capsuleWidth * 0.5,
+      _ => baseLeft,
+    };
+    return (
+      baseLeft: baseLeft,
+      baseTop: baseTop,
+      visualLeft: visualLeft,
+      dockedEdge: dockedEdge,
+    );
+  }
+
+  static ({
+    double left,
+    double top,
+    double normX,
+    double normY,
+    CapsuleDockedEdge? dockedEdge,
+  }) snapOnDrop({
+    required double rawLeft,
+    required double rawTop,
+    required double minX,
+    required double maxX,
+    required double minY,
+    required double maxY,
+  }) {
+    final clampedLeft = rawLeft.clamp(minX, maxX);
+    final clampedTop = rawTop.clamp(minY, maxY);
+    final spanX = maxX - minX;
+    final spanY = maxY - minY;
+
+    final double snappedLeft;
+    final double normX;
+    final CapsuleDockedEdge? dockedEdge;
+
+    if (clampedLeft - minX <= edgeSnapThreshold) {
+      snappedLeft = minX;
+      normX = 0.0;
+      dockedEdge = CapsuleDockedEdge.left;
+    } else if (maxX - clampedLeft <= edgeSnapThreshold) {
+      snappedLeft = maxX;
+      normX = 1.0;
+      dockedEdge = CapsuleDockedEdge.right;
+    } else {
+      snappedLeft = clampedLeft;
+      normX = spanX > 0 ? ((clampedLeft - minX) / spanX).clamp(0.0, 1.0) : defaultNormX;
+      dockedEdge = null;
+    }
+
+    final normY = spanY > 0 ? ((clampedTop - minY) / spanY).clamp(0.0, 1.0) : defaultNormY;
+    return (
+      left: snappedLeft,
+      top: clampedTop,
+      normX: normX,
+      normY: normY,
+      dockedEdge: dockedEdge,
+    );
+  }
+}
+
 class PhrasebankFloatingCapsule extends StatefulWidget {
   const PhrasebankFloatingCapsule({
     super.key,
     required this.controller,
     required this.onOpenModal,
+    this.leftSafeInset = 0.0,
+    this.rightSafeInset = 0.0,
+    this.bottomSafeInset = 0.0,
+    this.autoTuckDelay = const Duration(milliseconds: 2000),
   });
 
   final AppController controller;
   final VoidCallback onOpenModal;
+  final double leftSafeInset;
+  final double rightSafeInset;
+  final double bottomSafeInset;
+  final Duration autoTuckDelay;
 
   @override
   State<PhrasebankFloatingCapsule> createState() => _PhrasebankFloatingCapsuleState();
 }
 
 class _PhrasebankFloatingCapsuleState extends State<PhrasebankFloatingCapsule> {
-  double _normX = 0.92;
-  double _normY = 0.62;
+  final GlobalKey _capsuleKey = GlobalKey();
+  double _capsuleWidth = 82.0;
+  double _capsuleHeight = 38.0;
+
+  late double _normX;
+  late double _normY;
+  double? _lastPersistedNormX;
+  double? _lastPersistedNormY;
+
+  bool _isDragging = false;
+  double? _dragLeft;
+  double? _dragTop;
+  bool _isTucked = false;
+  bool _measuredOnce = false;
+  Timer? _tuckTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncFromController(scheduleInitialTuck: true);
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant PhrasebankFloatingCapsule oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerChanged);
+      widget.controller.addListener(_onControllerChanged);
+    }
+    if (!_isDragging) {
+      _syncFromControllerIfPersistedChanged();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    _tuckTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (!mounted || _isDragging) return;
+    final changed = _syncFromControllerIfPersistedChanged();
+    if (!changed) {
+      setState(() {});
+    }
+  }
+
+  void _syncFromController({bool scheduleInitialTuck = false}) {
+    final pb = widget.controller.settings.phrasebank;
+    _lastPersistedNormX = pb.capsuleNormX;
+    _lastPersistedNormY = pb.capsuleNormY;
+    _normX = (pb.capsuleNormX ?? PhrasebankCapsuleLayout.defaultNormX).clamp(0.0, 1.0);
+    _normY = (pb.capsuleNormY ?? PhrasebankCapsuleLayout.defaultNormY).clamp(0.0, 1.0);
+    _isTucked = false;
+    if (scheduleInitialTuck) {
+      _scheduleAutoTuckIfDocked();
+    }
+  }
+
+  bool _syncFromControllerIfPersistedChanged() {
+    final pb = widget.controller.settings.phrasebank;
+    if (pb.capsuleNormX == _lastPersistedNormX &&
+        pb.capsuleNormY == _lastPersistedNormY) {
+      return false;
+    }
+    setState(() {
+      _syncFromController(scheduleInitialTuck: true);
+    });
+    return true;
+  }
+
+  void _scheduleAutoTuckIfDocked() {
+    _tuckTimer?.cancel();
+    final docked = PhrasebankCapsuleLayout.dockedEdgeForNormX(_normX);
+    if (docked == null) {
+      if (_isTucked) {
+        setState(() => _isTucked = false);
+      }
+      return;
+    }
+    _tuckTimer = Timer(widget.autoTuckDelay, () {
+      if (!mounted || _isDragging) return;
+      if (PhrasebankCapsuleLayout.dockedEdgeForNormX(_normX) == null) return;
+      setState(() => _isTucked = true);
+    });
+  }
+
+  void _measureCapsuleSize() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ro = _capsuleKey.currentContext?.findRenderObject();
+      if (ro is RenderBox && ro.hasSize) {
+        final w = ro.size.width;
+        final h = ro.size.height;
+        if ((w - _capsuleWidth).abs() > 0.5 || (h - _capsuleHeight).abs() > 0.5) {
+          setState(() {
+            _capsuleWidth = w;
+            _capsuleHeight = h;
+          });
+        } else if (!_measuredOnce) {
+          _measuredOnce = true;
+        }
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,55 +265,148 @@ class _PhrasebankFloatingCapsuleState extends State<PhrasebankFloatingCapsule> {
     final pb = widget.controller.settings.phrasebank;
     if (!pb.enabled || pb.dismissed) return const SizedBox.shrink();
 
-    final layout = DeviceLayoutInfo.fromContext(
-      context,
-      cornerMode: widget.controller.settings.displayCornerMode,
-    );
-    final size = MediaQuery.sizeOf(context);
-    final minLeft = layout.bottomBarLeftInset;
-    final maxLeft = math.max(minLeft, size.width - 84.0 - layout.bottomBarRightInset);
-    final minTop = layout.topBarTopPadding + 56.0;
-    final maxTop = math.max(minTop, size.height - layout.bottomContentClearance - 104.0);
-    final spanX = math.max(1.0, maxLeft - minLeft);
-    final spanY = math.max(1.0, maxTop - minTop);
-    final left = (minLeft + _normX * spanX).clamp(minLeft, maxLeft);
-    final top = (minTop + _normY * spanY).clamp(minTop, maxTop);
+    _measureCapsuleSize();
 
-    return Positioned(
-      left: left,
-      top: top,
-      child: GestureDetector(
-        onPanUpdate: (d) {
-          setState(() {
-            _normX = ((left + d.delta.dx - minLeft) / spanX).clamp(0.0, 1.0);
-            _normY = ((top + d.delta.dy - minTop) / spanY).clamp(0.0, 1.0);
-          });
-        },
-        onPanEnd: (_) {
-          setState(() {
-            _normX = _normX < 0.5 ? 0.02 : 0.96;
-          });
-          widget.controller.triggerHaptic(HapticPattern.selection);
-        },
-        onTap: () {
-          widget.controller.triggerHaptic(HapticPattern.light);
-          widget.onOpenModal();
-        },
-        child: ArcSurface(
-          borderRadius: 24,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
+    return Positioned.fill(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final bounds = PhrasebankCapsuleLayout.computeBounds(
+            areaWidth: constraints.maxWidth,
+            areaHeight: constraints.maxHeight,
+            capsuleWidth: _capsuleWidth,
+            capsuleHeight: _capsuleHeight,
+            leftSafeInset: widget.leftSafeInset,
+            rightSafeInset: widget.rightSafeInset,
+            bottomSafeInset: widget.bottomSafeInset,
+          );
+          final resolved = PhrasebankCapsuleLayout.resolveLayout(
+            normX: _normX,
+            normY: _normY,
+            minX: bounds.minX,
+            maxX: bounds.maxX,
+            minY: bounds.minY,
+            maxY: bounds.maxY,
+            capsuleWidth: _capsuleWidth,
+            isTucked: _isTucked && !_isDragging,
+          );
+
+          final activeLeft = _isDragging
+              ? (_dragLeft ?? resolved.baseLeft)
+              : resolved.visualLeft;
+          final activeTop = _isDragging
+              ? (_dragTop ?? resolved.baseTop)
+              : resolved.baseTop;
+
+          void finishDrag() {
+            if (!_isDragging) return;
+            final snapped = PhrasebankCapsuleLayout.snapOnDrop(
+              rawLeft: _dragLeft ?? resolved.baseLeft,
+              rawTop: _dragTop ?? resolved.baseTop,
+              minX: bounds.minX,
+              maxX: bounds.maxX,
+              minY: bounds.minY,
+              maxY: bounds.maxY,
+            );
+            setState(() {
+              _isDragging = false;
+              _dragLeft = null;
+              _dragTop = null;
+              _isTucked = false;
+              _normX = snapped.normX;
+              _normY = snapped.normY;
+              _lastPersistedNormX = snapped.normX;
+              _lastPersistedNormY = snapped.normY;
+            });
+            widget.controller.triggerHaptic(
+              snapped.dockedEdge != null
+                  ? HapticPattern.selection
+                  : HapticPattern.light,
+            );
+            widget.controller.updatePhrasebankCapsulePosition(
+              snapped.normX,
+              snapped.normY,
+            );
+            _scheduleAutoTuckIfDocked();
+          }
+
+          final iconWidget = Icon(
+            LucideIcons.graduationCap,
+            size: 17,
+            color: t.accent,
+          );
+          final labelWidget = Text(
+            widget.controller.settings.locale.isZh ? '句库' : 'Phrases',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: t.textPrimary,
+            ),
+          );
+
+          return Stack(
+            clipBehavior: Clip.none,
             children: [
-              Icon(LucideIcons.graduationCap, size: 17, color: t.accent),
-              const SizedBox(width: 5),
-              Text(
-                widget.controller.settings.locale.isZh ? '句库' : 'Phrases',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: t.textPrimary),
+              AnimatedPositioned(
+                duration: (_isDragging || !_measuredOnce)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 260),
+                curve: Curves.easeOutCubic,
+                left: activeLeft,
+                top: activeTop,
+                child: GestureDetector(
+                  onPanStart: (_) {
+                    _tuckTimer?.cancel();
+                    setState(() {
+                      _isDragging = true;
+                      _isTucked = false;
+                      _dragLeft = resolved.baseLeft;
+                      _dragTop = resolved.baseTop;
+                    });
+                  },
+                  onPanUpdate: (d) {
+                    setState(() {
+                      _dragLeft = ((_dragLeft ?? resolved.baseLeft) + d.delta.dx)
+                          .clamp(bounds.minX, bounds.maxX);
+                      _dragTop = ((_dragTop ?? resolved.baseTop) + d.delta.dy)
+                          .clamp(bounds.minY, bounds.maxY);
+                    });
+                  },
+                  onPanEnd: (_) => finishDrag(),
+                  onPanCancel: finishDrag,
+                  onTap: () {
+                    widget.controller.triggerHaptic(HapticPattern.light);
+                    if (_isTucked) {
+                      setState(() => _isTucked = false);
+                      _scheduleAutoTuckIfDocked();
+                      return;
+                    }
+                    widget.onOpenModal();
+                    _scheduleAutoTuckIfDocked();
+                  },
+                  child: AnimatedOpacity(
+                    opacity: (_isTucked && !_isDragging) ? 0.78 : 1.0,
+                    duration: const Duration(milliseconds: 220),
+                    child: ArcSurface(
+                      key: _capsuleKey,
+                      borderRadius: 24,
+                      borderColor: _isDragging ? t.accent : null,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: resolved.dockedEdge == CapsuleDockedEdge.left
+                            ? [labelWidget, const SizedBox(width: 5), iconWidget]
+                            : [iconWidget, const SizedBox(width: 5), labelWidget],
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ],
-          ),
-        ),
+          );
+        },
       ),
     );
   }

@@ -5,6 +5,7 @@ import '../i18n/dictionaries.dart';
 import '../models/archive_models.dart';
 import '../state/app_controller.dart';
 import '../theme/arc_theme.dart';
+import 'touch_scroll_scrubber.dart';
 
 class SidebarPanel extends StatelessWidget {
   const SidebarPanel({
@@ -258,91 +259,13 @@ class SidebarPanel extends StatelessWidget {
                     ),
                   ),
                 )
-              : ListView.separated(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  itemCount: docs.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 6),
-                  itemBuilder: (context, idx) {
-                    final doc = docs[idx];
-                    final active = doc.id == controller.activeDoc?.id;
-                    final openAnns =
-                        doc.annotations.where((a) => a.status == AnnotationStatus.open).length;
-                    final snapCount = controller.snapshotsForDoc(doc.id).length;
-
-                    return InkWell(
-                      onTap: () {
-                        controller.selectDocument(doc.id);
-                        onCloseDrawer?.call();
-                      },
-                      borderRadius: BorderRadius.circular(t.radiusSm),
-                      child: ArcCardSurface(
-                        isActive: active,
-                        padding: const EdgeInsets.all(10),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    doc.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                                      color: t.textPrimary,
-                                    ),
-                                  ),
-                                ),
-                                if (doc.isSealed)
-                                  Padding(
-                                    padding: const EdgeInsets.only(right: 4),
-                                    child: Icon(LucideIcons.lock, size: 12, color: t.accent),
-                                  ),
-                                InkWell(
-                                  onTap: () => controller.moveToTrash(doc.id),
-                                  borderRadius: BorderRadius.circular(6),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(3),
-                                    child: Icon(
-                                      LucideIcons.trash2,
-                                      size: 13.5,
-                                      color: controller.canMoveToTrash(doc)
-                                          ? t.textMuted
-                                          : t.textMuted.withValues(alpha: 0.35),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Row(
-                              children: [
-                                _TagChip(label: doc.sourceExt, color: t.accent),
-                                const SizedBox(width: 6),
-                                Text(
-                                  '$snapCount ${d.snapUnit}',
-                                  style: TextStyle(fontSize: 11, color: t.textMuted),
-                                ),
-                                if (openAnns > 0) ...[
-                                  const SizedBox(width: 8),
-                                  Text(
-                                    '$openAnns ${d.openAnnotations}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: t.revisionColor,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
+              : _SidebarDocumentList(
+                  controller: controller,
+                  docs: docs,
+                  d: d,
+                  s: s,
+                  t: t,
+                  onCloseDrawer: onCloseDrawer,
                 ),
         ),
 
@@ -454,6 +377,145 @@ class SidebarPanel extends StatelessWidget {
       case SpaceKind.vault:
         return LucideIcons.shieldCheck;
     }
+  }
+}
+
+class _SidebarDocumentList extends StatefulWidget {
+  const _SidebarDocumentList({
+    required this.controller,
+    required this.docs,
+    required this.d,
+    required this.s,
+    required this.t,
+    this.onCloseDrawer,
+  });
+
+  final AppController controller;
+  final List<ArchiveDocument> docs;
+  final ArcStrings d;
+  final AppSettingsModel s;
+  final ArcThemeTokens t;
+  final VoidCallback? onCloseDrawer;
+
+  @override
+  State<_SidebarDocumentList> createState() => _SidebarDocumentListState();
+}
+
+class _SidebarDocumentListState extends State<_SidebarDocumentList> {
+  final ScrollController _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.controller;
+    final t = widget.t;
+    final d = widget.d;
+    final s = widget.s;
+    final docs = widget.docs;
+
+    return TouchScrollScrubberOverlay(
+      scrollController: _scrollController,
+      scrubberSettings: s.scrollScrubber,
+      onHaptic: c.triggerHaptic,
+      fallbackTitle: d.sidebarHeader,
+      isZh: s.locale.isZh,
+      resetToken: c.activeSpaceId,
+      child: ListView.separated(
+        controller: _scrollController,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        itemCount: docs.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 6),
+        itemBuilder: (context, idx) {
+          final doc = docs[idx];
+          final active = doc.id == c.activeDoc?.id;
+          final openAnns =
+              doc.annotations.where((a) => a.status == AnnotationStatus.open).length;
+          final snapCount = c.snapshotsForDoc(doc.id).length;
+
+          return ScrubberSectionAnchor(
+            title: doc.title,
+            child: InkWell(
+              onTap: () {
+                c.selectDocument(doc.id);
+                widget.onCloseDrawer?.call();
+              },
+              borderRadius: BorderRadius.circular(t.radiusSm),
+              child: ArcCardSurface(
+                isActive: active,
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            doc.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                        ),
+                        if (doc.isSealed)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Icon(LucideIcons.lock, size: 12, color: t.accent),
+                          ),
+                        InkWell(
+                          onTap: () => c.moveToTrash(doc.id),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.all(3),
+                            child: Icon(
+                              LucideIcons.trash2,
+                              size: 13.5,
+                              color: c.canMoveToTrash(doc)
+                                  ? t.textMuted
+                                  : t.textMuted.withValues(alpha: 0.35),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        _TagChip(label: doc.sourceExt, color: t.accent),
+                        const SizedBox(width: 6),
+                        Text(
+                          '$snapCount ${d.snapUnit}',
+                          style: TextStyle(fontSize: 11, color: t.textMuted),
+                        ),
+                        if (openAnns > 0) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            '$openAnns ${d.openAnnotations}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: t.revisionColor,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 }
 

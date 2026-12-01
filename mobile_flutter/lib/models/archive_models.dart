@@ -1110,28 +1110,47 @@ class WritingActivityDay {
 
 enum UiFontPreset {
   systemSans('system-sans'),
-  pingfang('pingfang'),
+  notoSansSc('noto-sans-sc'),
   serif('serif'),
+  wenkai('wenkai'),
+  xiaowei('xiaowei'),
+  pingfang('pingfang'),
   rounded('rounded'),
   custom('custom');
 
   const UiFontPreset(this.wire);
   final String wire;
-  static UiFontPreset fromWire(String? raw) =>
-      UiFontPreset.values.firstWhere((e) => e.wire == raw, orElse: () => UiFontPreset.systemSans);
+  static UiFontPreset fromWire(String? raw) {
+    if (raw == 'noto-serif-sc') return UiFontPreset.serif;
+    if (raw == 'lxgw-wenkai-tc') return UiFontPreset.wenkai;
+    if (raw == 'zcool-xiaowei') return UiFontPreset.xiaowei;
+    return UiFontPreset.values.firstWhere(
+      (e) => e.wire == raw,
+      orElse: () => UiFontPreset.systemSans,
+    );
+  }
 }
 
 enum EditorFontPreset {
   sans('sans'),
+  notoSansSc('noto-sans-sc'),
   academicSerif('academic-serif'),
   wenkai('wenkai'),
+  xiaowei('xiaowei'),
   mono('mono'),
   custom('custom');
 
   const EditorFontPreset(this.wire);
   final String wire;
-  static EditorFontPreset fromWire(String? raw) =>
-      EditorFontPreset.values.firstWhere((e) => e.wire == raw, orElse: () => EditorFontPreset.sans);
+  static EditorFontPreset fromWire(String? raw) {
+    if (raw == 'noto-serif-sc') return EditorFontPreset.academicSerif;
+    if (raw == 'lxgw-wenkai-tc') return EditorFontPreset.wenkai;
+    if (raw == 'zcool-xiaowei') return EditorFontPreset.xiaowei;
+    return EditorFontPreset.values.firstWhere(
+      (e) => e.wire == raw,
+      orElse: () => EditorFontPreset.sans,
+    );
+  }
 }
 
 class TypographySettingsModel {
@@ -1184,7 +1203,7 @@ class TypographySettingsModel {
       uiFontCustom: json['uiFontCustom']?.toString() ?? '',
       editorFontPreset: EditorFontPreset.fromWire(json['editorFontPreset'] as String?),
       editorFontCustom: json['editorFontCustom']?.toString() ?? '',
-      editorFontSize: (json['editorFontSize'] as num?)?.toDouble().clamp(12.0, 22.0) ?? 15.0,
+      editorFontSize: (json['editorFontSize'] as num?)?.toDouble().clamp(12.0, 24.0) ?? 15.0,
       editorLineHeight: (json['editorLineHeight'] as num?)?.toDouble().clamp(1.2, 2.4) ?? 1.75,
     );
   }
@@ -1649,6 +1668,23 @@ class PhrasebankSettingsModel {
   factory PhrasebankSettingsModel.fromJson(Map<String, dynamic>? json) {
     if (json == null) return const PhrasebankSettingsModel();
     final pos = json['position'];
+    double? normX;
+    double? normY;
+    if (pos is Map) {
+      final rawX = (pos['x'] as num?)?.toDouble();
+      final rawY = (pos['y'] as num?)?.toDouble();
+      if (rawX != null &&
+          rawY != null &&
+          rawX.isFinite &&
+          rawY.isFinite &&
+          rawX >= 0.0 &&
+          rawX <= 1.0 &&
+          rawY >= 0.0 &&
+          rawY <= 1.0) {
+        normX = rawX;
+        normY = rawY;
+      }
+    }
     return PhrasebankSettingsModel(
       enabled: json['enabled'] != false,
       dismissed: json['dismissed'] == true,
@@ -1666,8 +1702,8 @@ class PhrasebankSettingsModel {
             'skeleton',
           ],
       collapsed: json['collapsed'] != false,
-      capsuleNormX: pos is Map ? (pos['x'] as num?)?.toDouble() : null,
-      capsuleNormY: pos is Map ? (pos['y'] as num?)?.toDouble() : null,
+      capsuleNormX: normX,
+      capsuleNormY: normY,
     );
   }
 }
@@ -1886,8 +1922,8 @@ class AppSettingsModel {
       reviewEditStrategy: reviewEditStrategy ?? this.reviewEditStrategy,
       displayCornerMode: displayCornerMode ?? this.displayCornerMode,
       quickBarWidthFraction: (quickBarWidthFraction ?? this.quickBarWidthFraction).clamp(0.55, 1.0),
-      sidebarCornerRadius: (sidebarCornerRadius ?? this.sidebarCornerRadius).clamp(0.0, 36.0),
-      cardCornerRadius: (cardCornerRadius ?? this.cardCornerRadius).clamp(0.0, 36.0),
+      sidebarCornerRadius: (sidebarCornerRadius ?? this.sidebarCornerRadius).clamp(0.0, 100.0),
+      cardCornerRadius: (cardCornerRadius ?? this.cardCornerRadius).clamp(0.0, 100.0),
       sync: sync ?? this.sync,
       biometricEnabled: biometricEnabled ?? this.biometricEnabled,
       customVaultDir: customVaultDir ?? this.customVaultDir,
@@ -1970,9 +2006,9 @@ class AppSettingsModel {
       quickBarWidthFraction:
           (json['quickBarWidthFraction'] as num?)?.toDouble().clamp(0.55, 1.0) ?? 1.0,
       sidebarCornerRadius:
-          (json['sidebarCornerRadius'] as num?)?.toDouble().clamp(0.0, 36.0) ?? 22.0,
+          (json['sidebarCornerRadius'] as num?)?.toDouble().clamp(0.0, 100.0) ?? 22.0,
       cardCornerRadius:
-          (json['cardCornerRadius'] as num?)?.toDouble().clamp(0.0, 36.0) ?? 24.0,
+          (json['cardCornerRadius'] as num?)?.toDouble().clamp(0.0, 100.0) ?? 24.0,
       sync: SyncSettingsModel.fromJson(
         json['sync'] is Map ? Map<String, dynamic>.from(json['sync'] as Map) : null,
       ),

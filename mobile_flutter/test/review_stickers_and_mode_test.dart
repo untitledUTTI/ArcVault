@@ -385,10 +385,80 @@ void main() {
       await tester.pumpAndSettle();
 
       final openBarRect = tester.getRect(find.byType(MobileQuickFormatBar));
-      final reviewPaneRect = tester.getRect(find.byType(ReviewSplitWorkspace));
+      final openOrigRect = tester.getRect(
+        find.byKey(controller.tourTargets.keyFor(TutorialTargetId.revisionOriginalPane)),
+      );
+      expect(find.byType(ReviewSplitWorkspace), findsNothing);
       expect(openBarRect.width, 390);
       expect(openBarRect.bottom, closeTo(544, 0.5));
-      expect(reviewPaneRect.bottom, lessThanOrEqualTo(openBarRect.top + 0.5));
+      expect(openOrigRect.bottom, closeTo(openBarRect.top, 0.5));
+
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(find.byType(ReviewSplitWorkspace), findsOneWidget);
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        null,
+      );
+    });
+
+    testWidgets('Tablet portrait Review Mode hides ReviewSplitWorkspace and docks quick bar flush above keyboard',
+        (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('arcvault_tablet_review_bar_test_');
+      tester.view.physicalSize = const Size(820, 1180);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+        tester.view.resetViewInsets();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      SharedPreferences.setMockInitialValues({
+        'arcvault_onboarding_completed': true,
+      });
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'),
+        (call) async => tempDir.path,
+      );
+
+      final controller = AppController();
+      for (var i = 0; i < 40 && !controller.isReady; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(controller.isReady, isTrue);
+      expect(controller.activeDoc, isNotNull);
+
+      await tester.pumpWidget(ArcVaultMobileApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('批注与修订'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ReviewSplitWorkspace), findsOneWidget);
+
+      tester.view.viewInsets = const FakeViewPadding(bottom: 340);
+      await tester.pumpAndSettle();
+
+      final openBarRect = tester.getRect(find.byType(MobileQuickFormatBar));
+      final openOrigRect = tester.getRect(
+        find.byKey(controller.tourTargets.keyFor(TutorialTargetId.revisionOriginalPane)),
+      );
+      expect(find.byType(ReviewSplitWorkspace), findsNothing);
+      expect(openBarRect.width, 820);
+      expect(openBarRect.bottom, closeTo(840, 0.5));
+      expect(openOrigRect.bottom, closeTo(openBarRect.top, 0.5));
+
+      tester.view.viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(find.byType(ReviewSplitWorkspace), findsOneWidget);
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(

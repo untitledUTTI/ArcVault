@@ -82,6 +82,16 @@ const List<OpenSourceProjectItem> kOpenSourceProjects = [
     url: 'https://lucide.dev/',
   ),
   OpenSourceProjectItem(
+    id: 'google_fonts',
+    name: 'google_fonts & Built-in Google Fonts CJK Families',
+    author: 'Material Foundation / Google Fonts / LXGW / ZCOOL',
+    license: 'Apache-2.0 / SIL OFL 1.1',
+    category: 'flutter',
+    descriptionZh: '内置 Noto Sans SC、Noto Serif SC、LXGW WenKai TC 与 ZCOOL XiaoWei 学术与正文排版字体支持。',
+    descriptionEn: 'Integrates Google Fonts Noto Sans SC, Noto Serif SC, LXGW WenKai TC, and ZCOOL XiaoWei for UI and editor typography.',
+    url: 'https://pub.dev/packages/google_fonts',
+  ),
+  OpenSourceProjectItem(
     id: 'blader_humanizer',
     name: 'blader/humanizer & Humanizer-zh',
     author: 'Siqi Chen (blader), op7418, AIScientists-Dev, Adkid-Zephyr',

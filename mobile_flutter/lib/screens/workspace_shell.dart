@@ -513,9 +513,28 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
 
                   // Main Content Area
                   Expanded(
-                    child: layout.isCompact
-                        ? _buildCompactBody(c, layout, t)
-                        : _buildTabletLandscapeBody(c, layout, t),
+                    child: Stack(
+                      clipBehavior: Clip.hardEdge,
+                      children: [
+                        layout.isCompact
+                            ? _buildCompactBody(c, layout, t)
+                            : _buildTabletLandscapeBody(c, layout, t),
+                        if (!_reviewMode)
+                          PhrasebankFloatingCapsule(
+                            controller: c,
+                            leftSafeInset: layout.leftPadding,
+                            rightSafeInset: layout.rightPadding,
+                            bottomSafeInset: (layout.isCompact && doc != null)
+                                ? 0.0
+                                : layout.bottomContentClearance,
+                            onOpenModal: () => _openModalAware(
+                              context,
+                              _InlineModalType.phrasebank,
+                              PhrasebankModalSheet(controller: c),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
 
                   // Compact Bottom Quick Format Bar (with bottom safe area inset)
@@ -565,17 +584,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                     ),
                 ],
               ),
-
-              // Draggable Edge-Snapping Phrasebank Capsule
-              if (!_reviewMode)
-                PhrasebankFloatingCapsule(
-                  controller: c,
-                  onOpenModal: () => _openModalAware(
-                    context,
-                    _InlineModalType.phrasebank,
-                    PhrasebankModalSheet(controller: c),
-                  ),
-                ),
 
               // Floating Review Mode Top-Right Orb & Menu
               if (_reviewMode) ...[
@@ -1090,7 +1098,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
       controller: c,
       isCompact: true,
       reviewMode: _reviewMode,
-      keyboardOpen: layout.keyboardInset > 100,
+      keyboardOpen: layout.keyboardInset > 60,
       onSetReviewMode: _setReviewMode,
       onRegisterReviewBackHandler: (fn) => _reviewBackHandler = fn,
       onRegisterExitReviewGuard: (fn) => _exitReviewGuard = fn,
@@ -1118,7 +1126,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
         controller: c,
         isCompact: false,
         reviewMode: true,
-        keyboardOpen: layout.keyboardInset > 100,
+        keyboardOpen: layout.keyboardInset > 60,
         onSetReviewMode: _setReviewMode,
         onRegisterReviewBackHandler: (fn) => _reviewBackHandler = fn,
         onRegisterExitReviewGuard: (fn) => _exitReviewGuard = fn,

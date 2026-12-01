@@ -41,7 +41,11 @@ import { StickerVisual } from './StickerVisual';
 import { normalizePhrasebankSettings } from '../core/phrasebank/phrasebankStorage';
 import { computeAlignedScrollTargets } from '../core/annotationLayout';
 import type { DocumentScrollState } from '../core/workspaceLayout';
-import { formatShortcut, type DeviceEnvironment } from '../platform/device';
+import {
+  formatShortcut,
+  shouldHideRevisionPaneForKeyboard,
+  type DeviceEnvironment,
+} from '../platform/device';
 import { registerBackHandler } from '../platform/backProtection';
 import { startResizeDrag } from '../platform/resizeDrag';
 import { getEnabledSkills } from '../core/skillRegistry';
@@ -294,7 +298,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     y: number;
     annotationId: string | null;
   } | null>(null);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [fallbackKeyboardOpen, setFallbackKeyboardOpen] = useState(false);
   const [keyboardFocusZone, setKeyboardFocusZone] = useState<'original' | 'revision' | null>(null);
   const revisionSplitRef = useRef<HTMLDivElement>(null);
   const revisionParaScrollRef = useRef<HTMLDivElement>(null);
@@ -352,11 +356,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const suppressBlurConfirmRef = useRef(false);
   const prevKeyboardOpenRef = useRef(false);
 
-  // Detect soft keyboard open/close via visualViewport so portrait split-screen
-  // adapts dynamically to whichever pane currently holds input focus.
+  // Detect soft keyboard open/close via deviceEnv (with local visualViewport fallback)
   useEffect(() => {
-    if (!revisionMode || typeof window === 'undefined') {
-      setKeyboardOpen(false);
+    if (deviceEnv !== undefined || typeof window === 'undefined') {
+      setFallbackKeyboardOpen(false);
       return;
     }
     const baseHeightRef = { current: window.visualViewport?.height ?? window.innerHeight };
@@ -373,7 +376,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       }
       const layoutDelta = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
       const delta = Math.max(baseHeightRef.current - currentH, layoutDelta);
-      setKeyboardOpen(delta > 120);
+      setFallbackKeyboardOpen(delta > 120);
     };
     checkViewport();
     const vv = window.visualViewport;
@@ -387,7 +390,15 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       window.removeEventListener('resize', checkViewport);
       window.removeEventListener('orientationchange', checkViewport);
     };
-  }, [revisionMode]);
+  }, [deviceEnv]);
+
+  const keyboardOpen = deviceEnv ? deviceEnv.keyboardOpen : fallbackKeyboardOpen;
+
+  useEffect(() => {
+    if (!keyboardOpen) {
+      setKeyboardFocusZone(null);
+    }
+  }, [keyboardOpen]);
   const [anchors, setAnchors] = useState<Record<string, AnchorGeometry>>({});
   const [cardRects, setCardRects] = useState<Record<string, { top: number; height: number }>>({});
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -799,6 +810,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   );
 
   const isLandscapeSplit = deviceEnv?.isTabletLandscape ?? false;
+  const hideRevisionPane = shouldHideRevisionPaneForKeyboard({
+    revisionMode,
+    isLandscapeSplit,
+    keyboardOpen,
+    keyboardFocusZone,
+  });
   const effectiveSplitRatio = useMemo(() => {
     if (!revisionMode || isLandscapeSplit || !keyboardOpen) return splitRatio;
     if (keyboardFocusZone === 'original') return Math.max(splitRatio, 0.72);
@@ -953,6 +970,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
   const focusParaEditor = useCallback((paraStart: number, cursorOffset?: number) => {
     setEditingParaStart(paraStart);
+    setKeyboardFocusZone('original');
     const ta = paraTextareaMapRef.current.get(paraStart) ?? activeParaTextareaRef.current;
     if (ta) {
       ta.readOnly = false;
@@ -1188,7 +1206,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   );
 
   const splitContainerClass = revisionMode
-    ? `arc-revision-split ${isLandscapeSplit ? 'is-landscape' : 'is-portrait'} ${keyboardOpen ? 'is-keyboard-open' : ''}`
+    ? `arc-revision-split ${isLandscapeSplit ? 'is-landscape' : 'is-portrait'} ${keyboardOpen ? 'is-keyboard-open' : ''} ${hideRevisionPane ? 'is-hide-revision' : ''}`
     : '';
 
   const renderAnnotatedParagraphContent = (p: {
@@ -1270,11 +1288,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       const isZh = settings.locale === 'zh-CN';
       return (
         <div
+          key="revision-original-pane"
           data-tour="revision-original-pane"
           className="arc-revision-original-pane"
           onFocusCapture={() => setKeyboardFocusZone('original')}
           style={{
-            flex: `0 0 ${(effectiveSplitRatio * 100).toFixed(2)}%`,
+            flex: hideRevisionPane ? '1 1 0%' : `0 0 ${(effectiveSplitRatio * 100).toFixed(2)}%`,
             minHeight: 0,
             minWidth: 0,
             position: 'relative',
@@ -1522,7 +1541,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             <MobileQuickFormatBar
               isZh={settings.locale === 'zh-CN'}
               inRevisionMode
-              keyboardDocked={keyboardOpen}
+              keyboardDocked={keyboardOpen && !isLandscapeSplit}
               readOnly={doc.isSealed}
               activeFormat={activeFormat}
               splitPreview={splitPreview}
@@ -1717,27 +1736,36 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       {revisionMode ? (
         <div ref={revisionSplitRef} className={splitContainerClass}>
           {renderOriginalEditorPane()}
-          <ResizeSash
-            orientation={isLandscapeSplit ? 'vertical' : 'horizontal'}
-            title={settings.locale === 'zh-CN' ? '拖动调整分屏比例' : 'Drag to resize split'}
-            onPointerDown={(e) => {
-              const box = revisionSplitRef.current?.getBoundingClientRect();
-              const total = isLandscapeSplit ? (box?.width ?? window.innerWidth) : (box?.height ?? window.innerHeight);
-              const initialPx = splitRatio * total;
-              startResizeDrag({
-                event: e,
-                axis: isLandscapeSplit ? 'x' : 'y',
-                initialSize: initialPx,
-                min: total * 0.24,
-                max: total * 0.76,
-                onResize: (nextPx) => {
-                  setSplitRatio(Math.max(0.24, Math.min(0.76, nextPx / Math.max(1, total))));
-                },
-              });
-            }}
-          />
+          {!hideRevisionPane && (
+            <ResizeSash
+              orientation={isLandscapeSplit ? 'vertical' : 'horizontal'}
+              title={settings.locale === 'zh-CN' ? '拖动调整分屏比例' : 'Drag to resize split'}
+              onPointerDown={(e) => {
+                const box = revisionSplitRef.current?.getBoundingClientRect();
+                const total = isLandscapeSplit ? (box?.width ?? window.innerWidth) : (box?.height ?? window.innerHeight);
+                const initialPx = splitRatio * total;
+                startResizeDrag({
+                  event: e,
+                  axis: isLandscapeSplit ? 'x' : 'y',
+                  initialSize: initialPx,
+                  min: total * 0.24,
+                  max: total * 0.76,
+                  onResize: (nextPx) => {
+                    setSplitRatio(Math.max(0.24, Math.min(0.76, nextPx / Math.max(1, total))));
+                  },
+                });
+              }}
+            />
+          )}
           <div
-            style={{ flex: '1 1 0%', minHeight: 0, minWidth: 0, display: 'flex', flexDirection: 'column' }}
+            key="revision-pane-wrap"
+            style={{
+              flex: '1 1 0%',
+              minHeight: 0,
+              minWidth: 0,
+              display: hideRevisionPane ? 'none' : 'flex',
+              flexDirection: 'column',
+            }}
             onFocusCapture={(e) => {
               setKeyboardFocusZone('revision');
               const target = e.target as HTMLElement | null;
@@ -1745,6 +1773,11 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 window.setTimeout(() => {
                   target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
                 }, 120);
+              }
+            }}
+            onBlurCapture={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                setKeyboardFocusZone((prev) => (prev === 'revision' ? null : prev));
               }
             }}
           >
@@ -2388,6 +2421,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       {isPhone && !revisionMode && !isFullscreen && !doc.officePreview && (
         <MobileQuickFormatBar
           isZh={settings.locale === 'zh-CN'}
+          keyboardDocked={keyboardOpen}
           readOnly={doc.isSealed}
           activeFormat={activeFormat}
           splitPreview={splitPreview}

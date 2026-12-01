@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:arcvault_mobile/core/device_layout.dart';
+import 'package:arcvault_mobile/core/workspace_storage.dart';
 import 'package:arcvault_mobile/models/archive_models.dart';
+import 'package:arcvault_mobile/screens/workspace_shell.dart';
 import 'package:arcvault_mobile/state/app_controller.dart';
 import 'package:arcvault_mobile/theme/arc_theme.dart';
 import 'package:arcvault_mobile/widgets/mobile_quick_format_bar.dart';
@@ -242,5 +246,106 @@ void main() {
       );
       await tester.pump();
     });
+
+    test('concentricRadiusForInset and drawerCornerRadius never throw when preferred exceeds 34', () {
+      const layout = DeviceLayoutInfo(
+        formFactor: DeviceFormFactor.phone,
+        width: 390,
+        height: 844,
+        topPadding: 36,
+        bottomPadding: 20,
+        keyboardInset: 0,
+        cornerRadii: DisplayCornerRadii.uniform(52),
+      );
+
+      expect(layout.concentricRadiusForInset(14, minRadius: 36, maxRadius: 34), 36.0);
+      expect(layout.drawerCornerRadius(22.0), inInclusiveRange(22.0, 34.0));
+      expect(layout.drawerCornerRadius(34.0), 34.0);
+      expect(layout.drawerCornerRadius(35.0), 35.0);
+      expect(layout.drawerCornerRadius(36.0), 36.0);
+      expect(layout.drawerCornerRadius(100.0), 100.0);
+      final zeroPreferred = layout.drawerCornerRadius(0.0);
+      expect(zeroPreferred.isFinite, isTrue);
+      expect(zeroPreferred, greaterThanOrEqualTo(0.0));
+    });
+
+    testWidgets(
+      'WorkspaceShell renders cleanly with sidebarCornerRadius and cardCornerRadius at max 36 on large-R phone',
+      (tester) async {
+        final tempDir = Directory.systemTemp.createTempSync('arcvault_corners_test_');
+        SharedPreferences.setMockInitialValues({
+          WorkspaceStorage.onboardingKey: true,
+        });
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          const MethodChannel('plugins.flutter.io/path_provider'),
+          (call) async => tempDir.path,
+        );
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.padding = const FakeViewPadding(top: 36, bottom: 20);
+        DisplayCornerMetricsStore.instance.update(const DisplayCornerRadii.uniform(52));
+
+        late final AppController controller;
+        addTearDown(() {
+          controller.dispose();
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+          tester.view.resetPadding();
+          DisplayCornerMetricsStore.instance.reset();
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(
+            const MethodChannel('plugins.flutter.io/path_provider'),
+            null,
+          );
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        });
+
+        await tester.runAsync(() async {
+          controller = AppController();
+          while (!controller.isReady) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          await controller.updateSettings(
+            controller.settings.copyWith(
+              sidebarCornerRadius: 36.0,
+              cardCornerRadius: 36.0,
+            ),
+          );
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: controller.themeTokens.toMaterialTheme(),
+            home: WorkspaceShell(controller: controller),
+          ),
+        );
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
+
+        await tester.runAsync(() async {
+          await controller.updateSettings(
+            controller.settings.copyWith(
+              sidebarCornerRadius: 100.0,
+              cardCornerRadius: 100.0,
+            ),
+          );
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: controller.themeTokens.toMaterialTheme(),
+            home: WorkspaceShell(controller: controller),
+          ),
+        );
+        await tester.pump();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(ErrorWidget), findsNothing);
+      },
+    );
   });
 }
