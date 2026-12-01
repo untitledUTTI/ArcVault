@@ -27,17 +27,31 @@ class WordTemplateWizardModal extends StatefulWidget {
 
 class _WordTemplateWizardModalState extends State<WordTemplateWizardModal> {
   static const _roles = <({String key, String zh, String en})>[
-    (key: 'h1', zh: 'H1', en: 'H1'),
-    (key: 'h2', zh: 'H2', en: 'H2'),
-    (key: 'h3', zh: 'H3', en: 'H3'),
-    (key: 'h4', zh: 'H4', en: 'H4'),
-    (key: 'h5', zh: 'H5', en: 'H5'),
-    (key: 'h6', zh: 'H6', en: 'H6'),
+    (key: 'h1', zh: '一级标题 H1', en: 'H1'),
+    (key: 'h2', zh: '二级标题 H2', en: 'H2'),
+    (key: 'h3', zh: '三级标题 H3', en: 'H3'),
+    (key: 'h4', zh: '四级标题 H4', en: 'H4'),
+    (key: 'h5', zh: '五级标题 H5', en: 'H5'),
     (key: 'body', zh: '正文', en: 'Body'),
     (key: 'bodyIndent', zh: '首行缩进', en: 'Indent'),
+    (key: 'zhAbstractTitle', zh: '中文摘要标题', en: 'ZH Abs Title'),
+    (key: 'zhAbstractBody', zh: '中文摘要正文', en: 'ZH Abs Body'),
+    (key: 'zhAbstractKeywords', zh: '中文摘要关键词', en: 'ZH Keywords'),
+    (key: 'enAbstractTitle', zh: '英文摘要标题', en: 'EN Abs Title'),
+    (key: 'enAbstractBody', zh: '英文摘要正文', en: 'EN Abs Body'),
+    (key: 'enAbstractKeywords', zh: '英文摘要关键词', en: 'EN Keywords'),
+    (key: 'refAckTitle', zh: '参考文献/致谢标题', en: 'Ref/Ack Title'),
+    (key: 'refBody', zh: '参考文献正文', en: 'Ref Body'),
     (key: 'longQuote', zh: '长引用', en: 'Quote'),
     (key: 'table', zh: '表格', en: 'Table'),
   ];
+
+  String _roleLabel(String key, bool isZh) {
+    for (final r in _roles) {
+      if (r.key == key) return isZh ? r.zh : r.en;
+    }
+    return key.toUpperCase();
+  }
 
   late TextEditingController _nameCtrl;
   late TextEditingController _descCtrl;
@@ -260,7 +274,7 @@ class _WordTemplateWizardModalState extends State<WordTemplateWizardModal> {
                         final isSelected = _assignments[_activeRole] == cand.blockIndex;
                         final assignedRoles = _assignments.entries
                             .where((e) => e.value == cand.blockIndex)
-                            .map((e) => e.key.toUpperCase())
+                            .map((e) => _roleLabel(e.key, isZh))
                             .toList();
                         final spec = cand.resolvedSpec;
                         final subtitleParts = <String>[
@@ -440,7 +454,7 @@ class _WordTemplateWizardModalState extends State<WordTemplateWizardModal> {
       padding: const EdgeInsets.all(14),
       children: [
         Text(
-          '${isZh ? "正在编辑角色：" : "Editing role: "}${_activeRole.toUpperCase()}',
+          '${isZh ? "正在编辑角色：" : "Editing role: "}${_roleLabel(_activeRole, isZh)}',
           style: TextStyle(fontWeight: FontWeight.w700, color: t.accent),
         ),
         const SizedBox(height: 10),

@@ -44,9 +44,16 @@ const ROLE_META: Array<{
   { key: 'h3', zh: '三级标题 H3', en: 'Heading 3' },
   { key: 'h4', zh: '四级标题 H4', en: 'Heading 4' },
   { key: 'h5', zh: '五级标题 H5', en: 'Heading 5' },
-  { key: 'h6', zh: '六级标题 H6', en: 'Heading 6' },
   { key: 'body', zh: '正文段落', en: 'Body Text' },
   { key: 'bodyIndent', zh: '首行缩进正文', en: 'Indented Body' },
+  { key: 'zhAbstractTitle', zh: '中文摘要标题', en: 'ZH Abstract Title' },
+  { key: 'zhAbstractBody', zh: '中文摘要正文', en: 'ZH Abstract Body' },
+  { key: 'zhAbstractKeywords', zh: '中文摘要关键词', en: 'ZH Keywords' },
+  { key: 'enAbstractTitle', zh: '英文摘要标题', en: 'EN Abstract Title' },
+  { key: 'enAbstractBody', zh: '英文摘要正文', en: 'EN Abstract Body' },
+  { key: 'enAbstractKeywords', zh: '英文摘要关键词', en: 'EN Keywords' },
+  { key: 'refAckTitle', zh: '参考文献/致谢标题', en: 'Ref / Ack Title' },
+  { key: 'refBody', zh: '参考文献正文', en: 'Reference Body' },
   { key: 'longQuote', zh: '长引用块', en: 'Long Quote' },
   { key: 'table', zh: '表格范例', en: 'Table Sample', isTable: true },
 ];
@@ -329,19 +336,22 @@ export const WordTemplateWizardModal: React.FC<WordTemplateWizardModalProps> = (
                             {isZh ? '封面区' : 'Cover'}
                           </span>
                         )}
-                        {assignedRoles.map((rk) => (
-                          <span
-                            key={rk}
-                            className="arc-badge"
-                            style={{
-                              fontSize: 10,
-                              background: 'var(--accent-soft)',
-                              color: 'var(--accent)',
-                            }}
-                          >
-                            {rk.toUpperCase()}
-                          </span>
-                        ))}
+                        {assignedRoles.map((rk) => {
+                          const meta = ROLE_META.find((r) => r.key === rk);
+                          return (
+                            <span
+                              key={rk}
+                              className="arc-badge"
+                              style={{
+                                fontSize: 10,
+                                background: 'var(--accent-soft)',
+                                color: 'var(--accent)',
+                              }}
+                            >
+                              {meta ? (isZh ? meta.zh : meta.en) : rk.toUpperCase()}
+                            </span>
+                          );
+                        })}
                       </div>
                     </div>
                     {(cand.pStyleId || specText) && (

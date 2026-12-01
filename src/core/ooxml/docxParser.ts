@@ -1553,7 +1553,7 @@ export function extractBodyWithCoverIndex(
         pPrXml: block.pPrXml ?? `<w:pPr><w:pStyle w:val="Heading${block.headingLevel}"/></w:pPr>`,
         rPrXml: block.dominantRPrXml,
       };
-    } else if (entryKind === 'paragraph') {
+    } else if (entryKind === 'paragraph' && !/<(?:w:)?numPr\b/.test(block.pPrXml ?? '')) {
       const key = `${block.pStyleId ?? ''}::${block.pPrXml ?? ''}::${block.dominantRPrXml ?? ''}`;
       const existing = bodyCandidateCounts.get(key);
       if (existing) existing.count += 1;

@@ -7,10 +7,12 @@ import {
   type Node as XmlNode,
 } from '@xmldom/xmldom';
 import { latexToOmmlXml } from './ommlToLatex';
-import { base64ToUint8, sliceBodyChildXmls } from './docxParser';
+import { base64ToUint8, extractBodyWithCoverIndex, parseDocxBytes, sliceBodyChildXmls } from './docxParser';
 import {
   applyCorePropertiesToZip,
   migrateCoverResourcesAcrossPackages,
+  migratePackageXmlNodes,
+  resolveExportSemanticRoles,
   synthesizePPrXml,
   synthesizeRPrXml,
   upsertTemplateStylesInZip,
@@ -746,6 +748,9 @@ function buildBlockXml(params: {
   preferTemplateQuoteStyle: boolean;
   customLongQuoteStyle?: LongQuoteStyleSpec;
   onUsedCustomLongQuoteStyle?: () => void;
+  semanticRole?: WordParagraphRoleKey;
+  sourceRefTemplate?: DocxBlockStyleEntry;
+  onPreservedSourceRef?: () => void;
 }): string {
   const {
     block,
@@ -775,6 +780,9 @@ function buildBlockXml(params: {
     preferTemplateQuoteStyle,
     customLongQuoteStyle,
     onUsedCustomLongQuoteStyle,
+    semanticRole,
+    sourceRefTemplate,
+    onPreservedSourceRef,
   } = params;
 
   const wordTpl = exportTemplate?.kind === 'word' ? exportTemplate.word : undefined;
@@ -904,10 +912,15 @@ function buildBlockXml(params: {
     return `<w:tbl><w:tblPr>${tblStyleXml}<w:tblW w:w="5000" w:type="pct"/></w:tblPr>${tblGrid}${trs}</w:tbl>`;
   }
 
+  const preserveSourceRef =
+    semanticRole === 'refBody' &&
+    block.kind === 'paragraph' &&
+    (matched?.kind === 'paragraph' || Boolean(sourceRefTemplate));
+
   // 3. Verbatim lossless return for unmodified clean paragraphs/headings without review markup
-  // Disabled when a custom Word ExportTemplate is active or long-quote state was altered.
+  // Disabled when a custom Word ExportTemplate is active, EXCEPT preserved imported reference entries.
   if (
-    !hasWordTemplate &&
+    (!hasWordTemplate || preserveSourceRef) &&
     !isEffectiveLongQuote &&
     !isExcludedExplicitQuote &&
     mode === 'clean' &&
@@ -916,6 +929,7 @@ function buildBlockXml(params: {
     matched.kind === block.kind &&
     matched.originalBlockText === block.trimmed
   ) {
+    if (preserveSourceRef) onPreservedSourceRef?.();
     return matched.rawXml;
   }
 
@@ -923,7 +937,23 @@ function buildBlockXml(params: {
   let pPr = '';
   let defaultRPr: string | undefined;
 
-  if (block.kind === 'paragraph' && isEffectiveLongQuote) {
+  const pickTemplateRoleSpec = (
+    roleStyles: NonNullable<typeof wordTpl>['roleStyles'],
+    candidates: WordParagraphRoleKey[],
+  ): WordParagraphStyleSpec | undefined => {
+    for (const key of candidates) {
+      const spec = roleStyles[key];
+      if (spec) return spec;
+    }
+    return undefined;
+  };
+
+  if (preserveSourceRef) {
+    onPreservedSourceRef?.();
+    const refProto = matched?.kind === 'paragraph' ? matched : sourceRefTemplate;
+    pPr = refProto?.pPrXml ?? '';
+    defaultRPr = refProto?.dominantRPrXml;
+  } else if (block.kind === 'paragraph' && isEffectiveLongQuote) {
     const tplQuoteSpec =
       preferTemplateQuoteStyle && wordTpl?.roleStyles.longQuote
         ? wordTpl.roleStyles.longQuote
@@ -943,8 +973,31 @@ function buildBlockXml(params: {
       defaultRPr = resolved.rPr;
     }
   } else if (hasWordTemplate && wordTpl) {
-    if (block.kind === 'heading' && block.headingLevel) {
-      const roleKey = `h${Math.min(6, Math.max(1, block.headingLevel))}` as WordParagraphRoleKey;
+    if (
+      semanticRole === 'zhAbstractTitle' ||
+      semanticRole === 'enAbstractTitle' ||
+      semanticRole === 'refAckTitle'
+    ) {
+      const candidates: WordParagraphRoleKey[] =
+        block.kind === 'heading' && block.headingLevel
+          ? [semanticRole, `h${Math.min(5, Math.max(1, block.headingLevel))}` as WordParagraphRoleKey]
+          : [semanticRole, 'bodyIndent', 'body'];
+      const spec = pickTemplateRoleSpec(wordTpl.roleStyles, candidates);
+      if (spec) {
+        const resolved = resolveSpecXml(spec);
+        pPr =
+          resolved.pPr ||
+          (block.kind === 'heading' && block.headingLevel
+            ? `<w:pPr><w:pStyle w:val="Heading${block.headingLevel}"/></w:pPr>`
+            : '');
+        defaultRPr = resolved.rPr;
+      } else if (block.kind === 'heading' && block.headingLevel) {
+        const tpl = styleSidecar?.headingTemplates[block.headingLevel];
+        pPr = tpl?.pPrXml ?? `<w:pPr><w:pStyle w:val="Heading${block.headingLevel}"/></w:pPr>`;
+        defaultRPr = tpl?.rPrXml;
+      }
+    } else if (block.kind === 'heading' && block.headingLevel) {
+      const roleKey = `h${Math.min(5, Math.max(1, block.headingLevel))}` as WordParagraphRoleKey;
       const spec = wordTpl.roleStyles[roleKey];
       if (spec) {
         const resolved = resolveSpecXml(spec);
@@ -956,7 +1009,19 @@ function buildBlockXml(params: {
         defaultRPr = tpl?.rPrXml;
       }
     } else {
-      const spec = wordTpl.roleStyles.bodyIndent ?? wordTpl.roleStyles.body;
+      const semanticFallback: WordParagraphRoleKey[] =
+        semanticRole === 'zhAbstractKeywords'
+          ? ['zhAbstractKeywords', 'zhAbstractBody', 'bodyIndent', 'body']
+          : semanticRole === 'enAbstractKeywords'
+            ? ['enAbstractKeywords', 'enAbstractBody', 'bodyIndent', 'body']
+            : semanticRole === 'zhAbstractBody'
+              ? ['zhAbstractBody', 'bodyIndent', 'body']
+              : semanticRole === 'enAbstractBody'
+                ? ['enAbstractBody', 'bodyIndent', 'body']
+                : semanticRole === 'refBody'
+                  ? ['refBody', 'body', 'bodyIndent']
+                  : ['bodyIndent', 'body'];
+      const spec = pickTemplateRoleSpec(wordTpl.roleStyles, semanticFallback);
       const resolved = resolveSpecXml(spec);
       pPr = resolved.pPr;
       defaultRPr = resolved.rPr;
@@ -981,8 +1046,9 @@ function buildBlockXml(params: {
   }
 
   // When a Word template or long-quote override is active, do not carry over source run fonts/sizes
+  // EXCEPT for preserved imported reference paragraphs whose style/numbering is retained intact.
   const originalRuns =
-    hasWordTemplate || isEffectiveLongQuote || isExcludedExplicitQuote
+    (hasWordTemplate && !preserveSourceRef) || isEffectiveLongQuote || isExcludedExplicitQuote
       ? []
       : (matched?.runs ?? []);
 
@@ -1258,6 +1324,7 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
         : 'none');
 
   let effectiveCoverNodes: string[] = [];
+  let cachedSourceZip: JSZip | null = null;
   if (effectiveCoverPolicy === 'source-cover') {
     effectiveCoverNodes = [...coverXmlNodes];
     if (
@@ -1266,9 +1333,9 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       templateBaseDocxBase64 !== baseDocxBase64 &&
       effectiveCoverNodes.length > 0
     ) {
-      const sourceZip = await JSZip.loadAsync(base64ToUint8(baseDocxBase64));
+      cachedSourceZip = await JSZip.loadAsync(base64ToUint8(baseDocxBase64));
       const migrated = await migrateCoverResourcesAcrossPackages(
-        sourceZip,
+        cachedSourceZip,
         zip,
         effectiveCoverNodes,
       );
@@ -1299,9 +1366,45 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     if (pb) parsedBlocks.push(pb);
   }
 
-  const alignedSidecar = styleSidecar
-    ? alignBlocksToSidecar(parsedBlocks, styleSidecar.blocks)
+  const semanticRoles = resolveExportSemanticRoles(parsedBlocks);
+  let effectiveStyleSidecar = styleSidecar;
+  if (!effectiveStyleSidecar && baseDocxBase64 && semanticRoles.includes('refBody')) {
+    try {
+      const srcBundle = await parseDocxBytes(base64ToUint8(baseDocxBase64));
+      effectiveStyleSidecar = extractBodyWithCoverIndex(
+        srcBundle,
+        srcBundle.detectedCoverEndIndex,
+        format,
+      ).styleSidecar;
+    } catch {
+      // ignore fallback parse error
+    }
+  }
+
+  const alignedSidecar = effectiveStyleSidecar
+    ? alignBlocksToSidecar(parsedBlocks, effectiveStyleSidecar.blocks)
     : [];
+
+  let sourceRefTemplate: DocxBlockStyleEntry | undefined;
+  if (effectiveStyleSidecar?.blocks.length) {
+    const srcBlockRoles = resolveExportSemanticRoles(
+      effectiveStyleSidecar.blocks.map((b) => ({
+        kind: b.kind === 'heading' ? 'heading' : b.kind === 'table' ? 'table' : 'paragraph',
+        content: b.plainText || b.originalBlockText,
+        headingLevel: b.headingLevel,
+      })),
+    );
+    for (let k = 0; k < effectiveStyleSidecar.blocks.length; k++) {
+      if (srcBlockRoles[k] !== 'refBody') continue;
+      const entry = effectiveStyleSidecar.blocks[k];
+      if (entry.kind !== 'paragraph') continue;
+      if (!sourceRefTemplate) sourceRefTemplate = entry;
+      if (/<(?:w:)?numPr\b/.test(entry.pPrXml ?? '')) {
+        sourceRefTemplate = entry;
+        break;
+      }
+    }
+  }
 
   const ensuredLayout = ensureDocumentLayoutSidecar(layoutSidecar, bodyText);
   const useCustomLayoutSections = hasCustomizedLayoutSections(ensuredLayout);
@@ -1417,10 +1520,14 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
   let usedCustomLongQuoteStyle = false;
   let tableCounter = 0;
 
+  const preservedRefPartIndices: number[] = [];
+
   parsedBlocks.forEach((blk, idx) => {
     const matched = alignedSidecar[idx];
     const baseBlk = mode === 'redline' ? (baseBlocks[idx] ?? '') : undefined;
     const tableKey = blk.kind === 'table' ? `tbl-${tableCounter++}` : undefined;
+    const semanticRole = semanticRoles[idx];
+    let didPreserveRef = false;
     const isEffectiveLongQuote = longQuoteAnalysis
       ? longQuoteAnalysis.effectiveBlockIndices.has(idx)
       : effectiveLongQuoteConfig?.enabled === false
@@ -1432,7 +1539,7 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     const xml = buildBlockXml({
       block: blk,
       matched,
-      styleSidecar,
+      styleSidecar: effectiveStyleSidecar,
       exportTemplate,
       sectionBreaksMap,
       bodySectPrXml: sectPrXml,
@@ -1441,6 +1548,11 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       headingsForToc,
       onUsedToc: () => {
         needsUpdateFields = true;
+      },
+      semanticRole,
+      sourceRefTemplate,
+      onPreservedSourceRef: () => {
+        didPreserveRef = true;
       },
       format,
       citationMap,
@@ -1462,8 +1574,33 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
         usedCustomLongQuoteStyle = true;
       },
     });
-    if (xml) bodyXmlParts.push(xml);
+    if (xml) {
+      if (didPreserveRef) preservedRefPartIndices.push(bodyXmlParts.length);
+      bodyXmlParts.push(xml);
+    }
   });
+
+  if (
+    usingTemplateBase &&
+    baseDocxBase64 &&
+    templateBaseDocxBase64 !== baseDocxBase64 &&
+    preservedRefPartIndices.length > 0
+  ) {
+    cachedSourceZip ??= await JSZip.loadAsync(base64ToUint8(baseDocxBase64));
+    const refXmlNodes = preservedRefPartIndices.map((i) => bodyXmlParts[i]);
+    const migratedRefs = await migratePackageXmlNodes(cachedSourceZip, zip, refXmlNodes, {
+      stylePrefix: 'ArcRef_',
+      preserveNormalStyle: true,
+    });
+    migratedRefs.xmlNodes.forEach((nodeXml, k) => {
+      bodyXmlParts[preservedRefPartIndices[k]] = nodeXml;
+    });
+    docOpenTag = mergeDocumentRootAttrs(
+      docOpenTag,
+      migratedRefs.extraDocNamespaces,
+      migratedRefs.extraIgnorable,
+    );
+  }
 
   for (const preset of usedTablePresets.values()) {
     await upsertTableStyleInZip(zip, preset);

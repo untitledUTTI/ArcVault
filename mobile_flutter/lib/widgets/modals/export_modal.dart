@@ -15,11 +15,13 @@ class ExportModal extends StatefulWidget {
     super.key,
     required this.controller,
     this.initialMode = 'clean',
+    this.onExportSuccess,
     this.onClose,
   });
 
   final AppController controller;
   final String initialMode; // 'clean' | 'redline' | 'md' | 'tex'
+  final void Function(String exportedFileName)? onExportSuccess;
   final VoidCallback? onClose;
 
   @override
@@ -239,7 +241,9 @@ class _ExportModalState extends State<ExportModal> {
         longQuoteOverrides: needsQuotes ? _quoteOverrides : null,
       );
       if (ok && mounted) {
+        final exportedName = _fullFileName;
         _close();
+        widget.onExportSuccess?.call(exportedName);
       }
     } finally {
       if (mounted) setState(() => _exporting = false);

@@ -44,6 +44,7 @@ import { WordTemplateWizardModal } from './components/WordTemplateWizardModal';
 import { TablePresetManagerModal } from './components/TablePresetManagerModal';
 import { LongQuoteConfigModal } from './components/LongQuoteConfigModal';
 import { DocumentLayoutModal, type DocumentLayoutTab } from './components/DocumentLayoutModal';
+import { PostExportChecklistModal } from './components/PostExportChecklistModal';
 import { SettingsModal } from './components/SettingsModal';
 import { BranchModal } from './components/BranchModal';
 import { ContextAssetsModal } from './components/ContextAssetsModal';
@@ -356,6 +357,10 @@ export function App() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exportModalMode, setExportModalMode] = useState<ExportFormatMode | null>(null);
+  const [postExportChecklist, setPostExportChecklist] = useState<{
+    filename: string;
+    savedPath?: string;
+  } | null>(null);
   const [exportTemplates, setExportTemplates] = useState<ExportTemplate[]>([]);
   const [tableStylePresets, setTableStylePresets] = useState<TableStylePreset[]>([]);
   const [longQuoteConfig, setLongQuoteConfig] = useState<LongQuoteConfig>(DEFAULT_LONG_QUOTE_CONFIG);
@@ -1331,7 +1336,8 @@ export function App() {
         }
       } else if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
-        if (tablePresetManagerOpen) setTablePresetManagerOpen(false);
+        if (postExportChecklist) setPostExportChecklist(null);
+        else if (tablePresetManagerOpen) setTablePresetManagerOpen(false);
         else if (longQuoteConfigOpen) setLongQuoteConfigOpen(false);
         else if (wordWizardState) setWordWizardState(null);
         else if (templateManagerOpen) setTemplateManagerOpen(false);
@@ -1354,6 +1360,7 @@ export function App() {
     handleUndo,
     handleRedo,
     isFullscreen,
+    postExportChecklist,
     tablePresetManagerOpen,
     longQuoteConfigOpen,
     wordWizardState,
@@ -2336,6 +2343,10 @@ export function App() {
         ? `已生成并导出：${opts.filename}`
         : `已导出至：${res.savedPath ?? opts.filename}`,
     );
+    setPostExportChecklist({
+      filename: opts.filename,
+      savedPath: res.savedPath,
+    });
   };
 
   const handleImportWordTemplateFile = useCallback(
@@ -2932,6 +2943,7 @@ export function App() {
     coverModalData,
     diffModalData,
     exportModalMode,
+    postExportChecklist,
     templateManagerOpen,
     tablePresetManagerOpen,
     longQuoteConfigOpen,
@@ -2959,6 +2971,7 @@ export function App() {
     coverModalData,
     diffModalData,
     exportModalMode,
+    postExportChecklist,
     templateManagerOpen,
     tablePresetManagerOpen,
     longQuoteConfigOpen,
@@ -2995,6 +3008,10 @@ export function App() {
         return 'handled';
       }
 
+      if (st.postExportChecklist) {
+        setPostExportChecklist(null);
+        return 'handled';
+      }
       if (st.tablePresetManagerOpen) {
         setTablePresetManagerOpen(false);
         return 'handled';
@@ -3913,6 +3930,15 @@ export function App() {
           onUpdateDocExportOverrides={handleUpdateDocExportOverrides}
           onConfirmExport={handleExecuteExport}
           onClose={() => setExportModalMode(null)}
+        />
+      )}
+
+      {postExportChecklist && (
+        <PostExportChecklistModal
+          isZh={settings.locale === 'zh-CN'}
+          filename={postExportChecklist.filename}
+          savedPath={postExportChecklist.savedPath}
+          onClose={() => setPostExportChecklist(null)}
         />
       )}
 

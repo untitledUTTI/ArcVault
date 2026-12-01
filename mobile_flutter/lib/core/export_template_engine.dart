@@ -9,6 +9,7 @@ import '../models/archive_models.dart';
 import 'cas_store.dart';
 import 'document_layout_engine.dart';
 import 'ooxml_engine.dart';
+import 'table_quote_engine.dart';
 
 class TemplateExemplarCandidate {
   const TemplateExemplarCandidate({
@@ -336,6 +337,123 @@ class ExportTemplateEngine {
     return bundle.blocks.sublist(0, safeCutoff).map((b) => b.rawXml).toList();
   }
 
+  static const List<String> wordParagraphRoleKeys = [
+    'h1',
+    'h2',
+    'h3',
+    'h4',
+    'h5',
+    'body',
+    'bodyIndent',
+    'longQuote',
+    'zhAbstractTitle',
+    'zhAbstractBody',
+    'zhAbstractKeywords',
+    'enAbstractTitle',
+    'enAbstractBody',
+    'enAbstractKeywords',
+    'refAckTitle',
+    'refBody',
+  ];
+
+  static String _cleanRoleMatchText(String raw) => raw
+      .replaceAll(RegExp(r'[*_`~]'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  static ({String? role, String nextContext, bool handled}) _classifyAcademicBlockRole(
+    String kind,
+    String rawText,
+    String context, {
+    int? headingLevel,
+    String? styleLabel,
+  }) {
+    final cleaned = _cleanRoleMatchText(rawText);
+    if (cleaned.isEmpty) {
+      if (kind == 'section-break' || kind == 'toc') {
+        return (role: null, nextContext: 'none', handled: true);
+      }
+      return (role: null, nextContext: context, handled: false);
+    }
+
+    final compact = cleaned.replaceAll(RegExp(r'\s+'), '');
+    final lowerStyle = (styleLabel ?? '').toLowerCase();
+    final normalizedHeadingCompact = kind == 'heading'
+        ? compact.replaceFirst(RegExp(r'^(?:\d+(?:\.\d+)*|第[一二三四五六七八九十百]+[章节条])\s*'), '')
+        : compact;
+
+    final isShortTitleCandidate = kind == 'heading' || compact.length <= 24;
+    if (isShortTitleCandidate) {
+      if (RegExp(r'^(?:中文)?摘要$').hasMatch(normalizedHeadingCompact) ||
+          RegExp(r'摘要标题|zh.*abstract.*title|abstract.*zh.*title').hasMatch(lowerStyle)) {
+        return (role: 'zhAbstractTitle', nextContext: 'zhAbstract', handled: true);
+      }
+      if (RegExp(r'^abstract$', caseSensitive: false).hasMatch(cleaned) ||
+          RegExp(r'en.*abstract.*title|abstract.*en.*title').hasMatch(lowerStyle)) {
+        return (role: 'enAbstractTitle', nextContext: 'enAbstract', handled: true);
+      }
+      if (RegExp(
+        r'^(?:参考文献|致谢|鸣谢|谢辞|references|bibliography|acknowledg(?:e)?ments?)$',
+        caseSensitive: false,
+      ).hasMatch(normalizedHeadingCompact)) {
+        final nextCtx = RegExp(r'^(?:致谢|鸣谢|谢辞|acknowledg)', caseSensitive: false)
+                .hasMatch(normalizedHeadingCompact)
+            ? 'ack'
+            : 'ref';
+        return (role: 'refAckTitle', nextContext: nextCtx, handled: true);
+      }
+    }
+
+    if (kind == 'heading') {
+      final role = (headingLevel != null && headingLevel >= 1 && headingLevel <= 5)
+          ? 'h$headingLevel'
+          : null;
+      return (role: role, nextContext: 'none', handled: true);
+    }
+
+    if (kind == 'section-break' || kind == 'toc') {
+      return (role: null, nextContext: 'none', handled: true);
+    }
+
+    if (kind == 'paragraph') {
+      if (RegExp(r'^(?:【\s*)?关键词(?:\s*】)?\s*[:：]').hasMatch(cleaned) ||
+          (context == 'zhAbstract' && RegExp(r'^(?:【\s*)?关键词').hasMatch(compact))) {
+        return (role: 'zhAbstractKeywords', nextContext: context, handled: true);
+      }
+      if (RegExp(r'^key\s*words?\s*[:：]', caseSensitive: false).hasMatch(cleaned) ||
+          (context == 'enAbstract' && RegExp(r'^key\s*words?\b', caseSensitive: false).hasMatch(cleaned))) {
+        return (role: 'enAbstractKeywords', nextContext: context, handled: true);
+      }
+      if (context == 'zhAbstract' || RegExp(r'摘要正文|zh.*abstract.*body').hasMatch(lowerStyle)) {
+        return (role: 'zhAbstractBody', nextContext: 'zhAbstract', handled: true);
+      }
+      if (context == 'enAbstract' || RegExp(r'en.*abstract.*body').hasMatch(lowerStyle)) {
+        return (role: 'enAbstractBody', nextContext: 'enAbstract', handled: true);
+      }
+      if (context == 'ref' ||
+          RegExp(r'^\[\d+\]\s+\S').hasMatch(cleaned) ||
+          RegExp(r'reference|bibliography|参考文献').hasMatch(lowerStyle)) {
+        return (role: 'refBody', nextContext: context, handled: true);
+      }
+    }
+
+    return (role: null, nextContext: context, handled: false);
+  }
+
+  static List<String?> resolveExportSemanticRoles(List<ParsedEditBlock> blocks) {
+    var sectionContext = 'none';
+    return blocks.map((blk) {
+      final res = _classifyAcademicBlockRole(
+        blk.kind,
+        blk.content,
+        sectionContext,
+        headingLevel: blk.headingLevel,
+      );
+      sectionContext = res.nextContext;
+      return res.role;
+    }).toList();
+  }
+
   static Map<String, int> autoDetectTemplateRoles(
     List<TemplateExemplarCandidate> candidates,
     int coverEndIndex,
@@ -345,19 +463,31 @@ class ExportTemplateEngine {
     final pools = bodyPool.isNotEmpty ? [bodyPool, candidates] : [candidates];
 
     for (final pool in pools) {
+      var sectionContext = 'none';
       for (final c in pool) {
-        if (c.kind == 'heading' &&
-            c.headingLevel != null &&
-            c.headingLevel! >= 1 &&
-            c.headingLevel! <= 6) {
-          final key = 'h${c.headingLevel}';
-          assignments.putIfAbsent(key, () => c.blockIndex);
-        }
         if (c.kind == 'table') {
           assignments.putIfAbsent('table', () => c.blockIndex);
+          continue;
         }
+        final styleLabel = '${c.pStyleId ?? ''} ${c.resolvedSpec?.styleName ?? ''}';
+        final semantic = _classifyAcademicBlockRole(
+          c.kind,
+          c.previewText,
+          sectionContext,
+          headingLevel: c.headingLevel,
+          styleLabel: styleLabel,
+        );
+        sectionContext = semantic.nextContext;
+
+        if (semantic.handled) {
+          if (semantic.role != null) {
+            assignments.putIfAbsent(semantic.role!, () => c.blockIndex);
+          }
+          continue;
+        }
+
         if (c.kind == 'paragraph' && c.previewText.trim().isNotEmpty) {
-          final label = '${c.pStyleId ?? ''} ${c.resolvedSpec?.styleName ?? ''}'.toLowerCase();
+          final label = styleLabel.toLowerCase();
           final isQuote = RegExp(r'quote|quotation|引文|引用|摘录|blocktext').hasMatch(label) ||
               ((c.resolvedSpec?.leftIndentTwips ?? 0) >= 400 &&
                   (c.resolvedSpec?.firstLineIndentTwips ?? 0) == 0);
@@ -446,19 +576,8 @@ class ExportTemplateEngine {
     final putRes = cas.putBytes(inspection.rawBytes);
     final candMap = {for (final c in inspection.candidates) c.blockIndex: c};
 
-    const paragraphRoles = [
-      'h1',
-      'h2',
-      'h3',
-      'h4',
-      'h5',
-      'h6',
-      'body',
-      'bodyIndent',
-      'longQuote',
-    ];
     final roleStyles = <String, WordParagraphStyleSpec>{};
-    for (final role in paragraphRoles) {
+    for (final role in wordParagraphRoleKeys) {
       final override = roleStyleOverrides[role];
       final blockIdx = assignments[role];
       final base = blockIdx != null ? candMap[blockIdx]?.resolvedSpec : null;

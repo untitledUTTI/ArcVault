@@ -7,6 +7,7 @@ import 'package:xml/xml.dart';
 
 import '../models/archive_models.dart';
 import 'document_layout_engine.dart';
+import 'export_template_engine.dart';
 import 'table_quote_engine.dart';
 
 class ParsedSegment {
@@ -1437,6 +1438,10 @@ class OoxmlEngine {
   static const String _dctermsNs = 'http://purl.org/dc/terms/';
   static const String _xsiNs = 'http://www.w3.org/2001/XMLSchema-instance';
   static const String _relsNs = 'http://schemas.openxmlformats.org/package/2006/relationships';
+  static const String _numRelType =
+      'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering';
+  static const String _numContentType =
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml';
 
   static const Map<String, String> _imageContentTypes = {
     'png': 'image/png',
@@ -1750,10 +1755,17 @@ $buf</cp:coreProperties>''';
       'h3': 'Heading3',
       'h4': 'Heading4',
       'h5': 'Heading5',
-      'h6': 'Heading6',
       'body': 'Normal',
       'bodyIndent': 'ArcBodyIndent',
       'longQuote': 'ArcLongQuote',
+      'zhAbstractTitle': 'ArcZhAbstractTitle',
+      'zhAbstractBody': 'ArcZhAbstractBody',
+      'zhAbstractKeywords': 'ArcZhAbstractKeywords',
+      'enAbstractTitle': 'ArcEnAbstractTitle',
+      'enAbstractBody': 'ArcEnAbstractBody',
+      'enAbstractKeywords': 'ArcEnAbstractKeywords',
+      'refAckTitle': 'ArcRefAckTitle',
+      'refBody': 'ArcRefBody',
     };
 
     wordCfg.roleStyles.forEach((roleKey, spec) {
@@ -1830,6 +1842,49 @@ $buf</cp:coreProperties>''';
     files['[Content_Types].xml'] = ArchiveFile('[Content_Types].xml', outBytes.length, outBytes);
   }
 
+  static Set<String> _collectNumIdsFromXmlNodes(List<String> xmlNodes) {
+    final ids = <String>{};
+    final joined = xmlNodes.join('\n');
+    for (final m in RegExp(r'<(?:w:)?numId\b[^>]*\b(?:w:)?val="(\d+)"').allMatches(joined)) {
+      if (m.group(1) != '0') ids.add(m.group(1)!);
+    }
+    return ids;
+  }
+
+  static String _replaceNumIdsInXml(String xml, Map<String, String> numIdMap) {
+    if (numIdMap.isEmpty) return xml;
+    return xml.replaceAllMapped(
+      RegExp(r'(<(?:w:)?numId\b[^>]*\b(?:w:)?val=")(\d+)(")'),
+      (m) => '${m.group(1)}${numIdMap[m.group(2)] ?? m.group(2)}${m.group(3)}',
+    );
+  }
+
+  static String _injectDefaultPStyleForBareParagraphs(String xml, String styleId) {
+    final escaped = _escapeXml(styleId);
+    return xml.replaceAllMapped(
+      RegExp(r'<w:p(\b[^>]*)>([\s\S]*?)<\/w:p>'),
+      (m) {
+        final attrs = m.group(1)!;
+        final inner = m.group(2)!;
+        final pPrM = RegExp(r'^(\s*<w:pPr\b[^>]*>)([\s\S]*?)(<\/w:pPr>)').firstMatch(inner);
+        if (pPrM != null) {
+          if (RegExp(r'<(?:w:)?pStyle\b').hasMatch(pPrM.group(2)!)) return m.group(0)!;
+          final patchedInner =
+              '${pPrM.group(1)}<w:pStyle w:val="$escaped"/>${pPrM.group(2)}${pPrM.group(3)}${inner.substring(pPrM.end)}';
+          return '<w:p$attrs>$patchedInner</w:p>';
+        }
+        if (RegExp(r'^\s*<w:pPr\s*\/>').hasMatch(inner)) {
+          final patchedInner = inner.replaceFirst(
+            RegExp(r'^\s*<w:pPr\s*\/>'),
+            '<w:pPr><w:pStyle w:val="$escaped"/></w:pPr>',
+          );
+          return '<w:p$attrs>$patchedInner</w:p>';
+        }
+        return '<w:p$attrs><w:pPr><w:pStyle w:val="$escaped"/></w:pPr>$inner</w:p>';
+      },
+    );
+  }
+
   static ({
     List<String> coverXmlNodes,
     Map<String, String> extraDocNamespaces,
@@ -1838,6 +1893,31 @@ $buf</cp:coreProperties>''';
     required Archive sourceArchive,
     required Map<String, ArchiveFile> targetFiles,
     required List<String> coverXmlNodes,
+  }) {
+    final res = migrateXmlNodesAcrossArchives(
+      sourceArchive: sourceArchive,
+      targetFiles: targetFiles,
+      xmlNodes: coverXmlNodes,
+      stylePrefix: 'ArcCover_',
+      preserveNormalStyle: false,
+    );
+    return (
+      coverXmlNodes: res.xmlNodes,
+      extraDocNamespaces: res.extraDocNamespaces,
+      extraIgnorable: res.extraIgnorable,
+    );
+  }
+
+  static ({
+    List<String> xmlNodes,
+    Map<String, String> extraDocNamespaces,
+    String? extraIgnorable,
+  }) migrateXmlNodesAcrossArchives({
+    required Archive sourceArchive,
+    required Map<String, ArchiveFile> targetFiles,
+    required List<String> xmlNodes,
+    String stylePrefix = 'ArcCover_',
+    bool preserveNormalStyle = false,
   }) {
     final srcFiles = <String, ArchiveFile>{
       for (final f in sourceArchive.files)
@@ -1863,8 +1943,8 @@ $buf</cp:coreProperties>''';
       }
     }
 
-    // 1. Remap rIds used in coverXmlNodes
-    final joined = coverXmlNodes.join('\n');
+    // 1. Remap rIds used in xmlNodes
+    final joined = xmlNodes.join('\n');
     final referencedRIds = <String>{};
     for (final m in RegExp(r'\b(?:r:(?:embed|id|link|blip))="(rId\d+)"').allMatches(joined)) {
       referencedRIds.add(m.group(1)!);
@@ -1984,7 +2064,7 @@ $buf</cp:coreProperties>''';
           ArchiveFile('word/_rels/document.xml.rels', outRelsBytes.length, outRelsBytes);
     }
 
-    var migratedNodes = coverXmlNodes.map((nodeXml) {
+    var migratedNodes = xmlNodes.map((nodeXml) {
       if (rIdMap.isEmpty) return nodeXml;
       return nodeXml.replaceAllMapped(
         RegExp(r'(\b(?:r:(?:embed|id|link|blip))=")(rId\d+)(")'),
@@ -1992,8 +2072,20 @@ $buf</cp:coreProperties>''';
       );
     }).toList();
 
-    // 2. Migrate cover styles and clone colliding non-Normal styles to ArcCover_<styleId>
+    // 2. Migrate referenced styles and clone colliding styles to <stylePrefix><styleId>
     final srcStylesFile = srcFiles['word/styles.xml'];
+    final styleRemap = <String, String>{};
+    final addedStyleXmls = <String>[];
+    XmlDocument? tgtSDocCached;
+
+    String replaceStyleRefs(String xml) {
+      if (styleRemap.isEmpty) return xml;
+      return xml.replaceAllMapped(
+        RegExp(r'(<(?:w:)?(?:pStyle|rStyle|tblStyle|basedOn|link)\b[^>]*\b(?:w:)?val=")([^"]+)(")'),
+        (m) => '${m.group(1)}${styleRemap[m.group(2)] ?? m.group(2)}${m.group(3)}',
+      );
+    }
+
     if (srcStylesFile != null) {
       final srcSDoc = XmlDocument.parse(
         utf8.decode(srcStylesFile.content as List<int>, allowMalformed: true),
@@ -2004,6 +2096,7 @@ $buf</cp:coreProperties>''';
           : '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="$_wNs"></w:styles>''';
       final tgtSDoc = XmlDocument.parse(tgtSStr);
+      tgtSDocCached = tgtSDoc;
 
       final srcStyleEls = <String, XmlElement>{};
       for (final el in srcSDoc.rootElement.childElements) {
@@ -2026,6 +2119,9 @@ $buf</cp:coreProperties>''';
           .allMatches(migratedNodes.join('\n'))) {
         queue.add(m.group(1)!);
       }
+      if (preserveNormalStyle && srcStyleEls.containsKey('Normal')) {
+        queue.add('Normal');
+      }
       while (queue.isNotEmpty) {
         final sid = queue.removeAt(0);
         if (!needed.add(sid)) continue;
@@ -2039,26 +2135,17 @@ $buf</cp:coreProperties>''';
         }
       }
 
-      final styleRemap = <String, String>{};
       for (final sid in needed) {
-        if (sid == 'Normal' || !srcStyleEls.containsKey(sid)) continue;
+        if ((sid == 'Normal' && !preserveNormalStyle) || !srcStyleEls.containsKey(sid)) continue;
         if (tgtStyleIds.contains(sid)) {
-          var cand = 'ArcCover_$sid';
+          var cand = '$stylePrefix$sid';
           var suffix = 2;
           while (tgtStyleIds.contains(cand)) {
-            cand = 'ArcCover_${sid}_${suffix++}';
+            cand = '$stylePrefix${sid}_${suffix++}';
           }
           styleRemap[sid] = cand;
           tgtStyleIds.add(cand);
         }
-      }
-
-      String replaceStyleRefs(String xml) {
-        if (styleRemap.isEmpty) return xml;
-        return xml.replaceAllMapped(
-          RegExp(r'(<(?:w:)?(?:pStyle|rStyle|tblStyle|basedOn|link)\b[^>]*\b(?:w:)?val=")([^"]+)(")'),
-          (m) => '${m.group(1)}${styleRemap[m.group(2)] ?? m.group(2)}${m.group(3)}',
-        );
       }
 
       for (final sid in needed) {
@@ -2072,21 +2159,181 @@ $buf</cp:coreProperties>''';
             RegExp('(\\bw:styleId=")${RegExp.escape(sid)}(")'),
             (m) => '${m.group(1)}$targetId${m.group(2)}',
           );
+          if (sid == 'Normal') {
+            rawStyle = rawStyle.replaceAll(RegExp(r'\s+\bw:default="[^"]*"'), '');
+          }
         }
         rawStyle = replaceStyleRefs(rawStyle);
+        addedStyleXmls.add(rawStyle);
+      }
+
+      migratedNodes = migratedNodes.map(replaceStyleRefs).toList();
+      if (preserveNormalStyle && styleRemap.containsKey('Normal')) {
+        final remappedNormal = styleRemap['Normal']!;
+        migratedNodes = migratedNodes
+            .map((n) => _injectDefaultPStyleForBareParagraphs(n, remappedNormal))
+            .toList();
+      }
+    }
+
+    // 3. Migrate word/numbering.xml definitions & numId references without collisions
+    final referencedNumIds = _collectNumIdsFromXmlNodes([
+      ...migratedNodes,
+      ...addedStyleXmls,
+    ]);
+    final srcNumFile = srcFiles['word/numbering.xml'];
+    if (referencedNumIds.isNotEmpty && srcNumFile != null) {
+      final srcNumDoc = XmlDocument.parse(
+        utf8.decode(srcNumFile.content as List<int>, allowMalformed: true),
+      );
+      final tgtNumFile = targetFiles['word/numbering.xml'];
+      final tgtNumStr = tgtNumFile != null
+          ? utf8.decode(tgtNumFile.content as List<int>, allowMalformed: true)
+          : '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="$_wNs"></w:numbering>''';
+      final tgtNumDoc = XmlDocument.parse(tgtNumStr);
+
+      final srcAbsById = <String, XmlElement>{};
+      final srcNumById = <String, XmlElement>{};
+      for (final el in srcNumDoc.rootElement.childElements) {
+        if (el.localName == 'abstractNum') {
+          final aid = _attr(el, 'abstractNumId');
+          if (aid.isNotEmpty) srcAbsById[aid] = el;
+        } else if (el.localName == 'num') {
+          final nid = _attr(el, 'numId');
+          if (nid.isNotEmpty) srcNumById[nid] = el;
+        }
+      }
+
+      var maxAbsId = 0;
+      var maxNumId = 0;
+      for (final el in tgtNumDoc.rootElement.childElements) {
+        if (el.localName == 'abstractNum') {
+          final v = int.tryParse(_attr(el, 'abstractNumId')) ?? 0;
+          if (v > maxAbsId) maxAbsId = v;
+        } else if (el.localName == 'num') {
+          final v = int.tryParse(_attr(el, 'numId')) ?? 0;
+          if (v > maxNumId) maxNumId = v;
+        }
+      }
+
+      final absRemap = <String, String>{};
+      final numIdMap = <String, String>{};
+      final newAbsXmls = <String>[];
+      final newNumXmls = <String>[];
+
+      for (final srcNumId in referencedNumIds) {
+        final srcNumEl = srcNumById[srcNumId];
+        if (srcNumEl == null) continue;
+        final absRefEl =
+            srcNumEl.childElements.where((c) => c.localName == 'abstractNumId').firstOrNull;
+        final srcAbsId = absRefEl != null ? _attr(absRefEl, 'val') : '';
+        String? nextAbsId;
+        if (srcAbsId.isNotEmpty && srcAbsById.containsKey(srcAbsId)) {
+          nextAbsId = absRemap[srcAbsId];
+          if (nextAbsId == null) {
+            nextAbsId = '${++maxAbsId}';
+            absRemap[srcAbsId] = nextAbsId;
+            var rawAbs = srcAbsById[srcAbsId]!.toXmlString();
+            rawAbs = rawAbs.replaceFirstMapped(
+              RegExp('(\\bw:abstractNumId=")${RegExp.escape(srcAbsId)}(")'),
+              (m) => '${m.group(1)}$nextAbsId${m.group(2)}',
+            );
+            rawAbs = replaceStyleRefs(rawAbs);
+            newAbsXmls.add(rawAbs);
+          }
+        }
+
+        final nextNumId = '${++maxNumId}';
+        numIdMap[srcNumId] = nextNumId;
+        var rawNum = srcNumEl.toXmlString();
+        rawNum = rawNum.replaceFirstMapped(
+          RegExp('(\\bw:numId=")${RegExp.escape(srcNumId)}(")'),
+          (m) => '${m.group(1)}$nextNumId${m.group(2)}',
+        );
+        if (srcAbsId.isNotEmpty && nextAbsId != null) {
+          rawNum = rawNum.replaceFirstMapped(
+            RegExp('(<(?:w:)?abstractNumId\\b[^>]*\\b(?:w:)?val=")${RegExp.escape(srcAbsId)}(")'),
+            (m) => '${m.group(1)}$nextAbsId${m.group(2)}',
+          );
+        }
+        newNumXmls.add(rawNum);
+      }
+
+      final rootChildren = tgtNumDoc.rootElement.children;
+      var insertIdx = rootChildren.indexWhere(
+        (node) => node is XmlElement && node.localName == 'num',
+      );
+      if (insertIdx < 0) insertIdx = rootChildren.length;
+      for (final rawAbs in newAbsXmls) {
+        final wrapped = rawAbs.contains('xmlns:w=')
+            ? rawAbs
+            : rawAbs.replaceFirst(RegExp(r'^<w:abstractNum\b'), '<w:abstractNum xmlns:w="$_wNs"');
+        rootChildren.insert(insertIdx++, XmlDocument.parse(wrapped).rootElement.copy());
+      }
+      for (final rawNum in newNumXmls) {
+        final wrapped = rawNum.contains('xmlns:w=')
+            ? rawNum
+            : rawNum.replaceFirst(RegExp(r'^<w:num\b'), '<w:num xmlns:w="$_wNs"');
+        rootChildren.add(XmlDocument.parse(wrapped).rootElement.copy());
+      }
+
+      final outNumBytes = utf8.encode(tgtNumDoc.toXmlString());
+      targetFiles['word/numbering.xml'] =
+          ArchiveFile('word/numbering.xml', outNumBytes.length, outNumBytes);
+
+      final ctFile = targetFiles['[Content_Types].xml'];
+      if (ctFile != null) {
+        var ctStr = utf8.decode(ctFile.content as List<int>, allowMalformed: true);
+        if (!ctStr.contains('PartName="/word/numbering.xml"') && ctStr.contains('</Types>')) {
+          ctStr = ctStr.replaceFirst(
+            '</Types>',
+            '  <Override PartName="/word/numbering.xml" ContentType="$_numContentType"/>\n</Types>',
+          );
+          final ctBytes = utf8.encode(ctStr);
+          targetFiles['[Content_Types].xml'] =
+              ArchiveFile('[Content_Types].xml', ctBytes.length, ctBytes);
+        }
+      }
+
+      final relsFile = targetFiles['word/_rels/document.xml.rels'];
+      if (relsFile != null) {
+        final relsNow = utf8.decode(relsFile.content as List<int>, allowMalformed: true);
+        if (!relsNow.contains('relationships/numbering') && relsNow.contains('</Relationships>')) {
+          var maxId = 0;
+          for (final m in RegExp(r'\bId="rId(\d+)"').allMatches(relsNow)) {
+            final n = int.tryParse(m.group(1)!) ?? 0;
+            if (n > maxId) maxId = n;
+          }
+          final numRel =
+              '<Relationship Id="rId${maxId + 1}" Type="$_numRelType" Target="numbering.xml"/>';
+          final nextRels = utf8.encode(
+            relsNow.replaceFirst('</Relationships>', '  $numRel\n</Relationships>'),
+          );
+          targetFiles['word/_rels/document.xml.rels'] =
+              ArchiveFile('word/_rels/document.xml.rels', nextRels.length, nextRels);
+        }
+      }
+
+      migratedNodes = migratedNodes.map((n) => _replaceNumIdsInXml(n, numIdMap)).toList();
+      for (var i = 0; i < addedStyleXmls.length; i++) {
+        addedStyleXmls[i] = _replaceNumIdsInXml(addedStyleXmls[i], numIdMap);
+      }
+    }
+
+    if (tgtSDocCached != null && addedStyleXmls.isNotEmpty) {
+      for (final rawStyle in addedStyleXmls) {
         final wrapped = rawStyle.contains('xmlns:w=')
             ? rawStyle
             : rawStyle.replaceFirst(RegExp(r'^<w:style\b'), '<w:style xmlns:w="$_wNs"');
-        tgtSDoc.rootElement.children.add(XmlDocument.parse(wrapped).rootElement.copy());
+        tgtSDocCached.rootElement.children.add(XmlDocument.parse(wrapped).rootElement.copy());
       }
-
-      final outStyleBytes = utf8.encode(tgtSDoc.toXmlString());
+      final outStyleBytes = utf8.encode(tgtSDocCached.toXmlString());
       targetFiles['word/styles.xml'] =
           ArchiveFile('word/styles.xml', outStyleBytes.length, outStyleBytes);
-      migratedNodes = migratedNodes.map(replaceStyleRefs).toList();
     }
 
-    // 3. Copy theme1.xml if target lacks one
+    // 4. Copy theme1.xml if target lacks one
     if (!targetFiles.containsKey('word/theme/theme1.xml') &&
         srcFiles.containsKey('word/theme/theme1.xml')) {
       final themeData = List<int>.from(srcFiles['word/theme/theme1.xml']!.content as List<int>);
@@ -2114,7 +2361,7 @@ $buf</cp:coreProperties>''';
     }
 
     return (
-      coverXmlNodes: migratedNodes,
+      xmlNodes: migratedNodes,
       extraDocNamespaces: extraNamespaces,
       extraIgnorable: extraIgnorable,
     );
@@ -2327,17 +2574,23 @@ $buf</cp:coreProperties>''';
                 ? ExportCoverPolicy.templateCover
                 : ExportCoverPolicy.none);
 
+    Archive? cachedSourceArchive;
+    Uint8List? cachedSourceBytes;
+    if (baseDocxBase64 != null && baseDocxBase64.isNotEmpty) {
+      try {
+        cachedSourceBytes = base64Decode(baseDocxBase64);
+        cachedSourceArchive = ZipDecoder().decodeBytes(cachedSourceBytes);
+      } catch (_) {}
+    }
+
     var effectiveCoverNodes = <String>[];
     if (effectivePolicy == ExportCoverPolicy.sourceCover) {
       effectiveCoverNodes = List<String>.from(coverXmlNodes);
       if (usingTemplateBase &&
-          baseDocxBase64 != null &&
-          baseDocxBase64.isNotEmpty &&
+          cachedSourceArchive != null &&
           effectiveCoverNodes.isNotEmpty) {
-        final srcBytes = base64Decode(baseDocxBase64);
-        final srcArchive = ZipDecoder().decodeBytes(srcBytes);
         final migrated = migrateCoverResourcesAcrossArchives(
-          sourceArchive: srcArchive,
+          sourceArchive: cachedSourceArchive,
           targetFiles: targetFiles,
           coverXmlNodes: effectiveCoverNodes,
         );
@@ -2357,6 +2610,47 @@ $buf</cp:coreProperties>''';
     for (final raw in rawBlocks) {
       final pb = TableQuoteEngine.classifyEditedBlock(raw, format);
       if (pb != null) parsedBlocks.add(pb);
+    }
+
+    final semanticRoles = ExportTemplateEngine.resolveExportSemanticRoles(parsedBlocks);
+    final sourceRefByExactText = <String, ParsedBlock>{};
+    ParsedBlock? sourceRefTemplate;
+    if (cachedSourceBytes != null && semanticRoles.contains('refBody')) {
+      try {
+        final srcBundle = parseDocxBytes(cachedSourceBytes);
+        final bodyBlocks = srcBundle.blocks
+            .where((b) => b.index >= srcBundle.detectedCoverEndIndex)
+            .toList();
+        final srcSemanticRoles = ExportTemplateEngine.resolveExportSemanticRoles(
+          bodyBlocks
+              .map(
+                (b) => ParsedEditBlock(
+                  kind: b.kind,
+                  raw: b.previewText.trim(),
+                  trimmed: b.previewText.trim(),
+                  content: b.previewText.trim(),
+                  headingLevel: b.headingLevel,
+                ),
+              )
+              .toList(),
+        );
+        for (var i = 0; i < bodyBlocks.length; i++) {
+          if (srcSemanticRoles[i] != 'refBody') continue;
+          final b = bodyBlocks[i];
+          if (b.kind != 'paragraph') continue;
+          final key = b.previewText.trim();
+          if (key.isNotEmpty) {
+            sourceRefByExactText.putIfAbsent(key, () => b);
+          }
+          if (sourceRefTemplate == null ||
+              RegExp(r'<(?:w:)?numPr\b').hasMatch(b.pPrXml ?? '')) {
+            sourceRefTemplate ??= b;
+            if (RegExp(r'<(?:w:)?numPr\b').hasMatch(b.pPrXml ?? '')) {
+              sourceRefTemplate = b;
+            }
+          }
+        }
+      } catch (_) {}
     }
 
     final normalizedMd = (format == EditorFormat.latex ? latexToMarkdown(bodyText) : bodyText)
@@ -2425,9 +2719,9 @@ $buf</cp:coreProperties>''';
       }
     }
 
-    final bodyXml = StringBuffer();
+    final bodyParts = <String>[];
     for (final cov in effectiveCoverNodes) {
-      bodyXml.writeln(cov);
+      bodyParts.add(cov);
     }
     if (effectiveCoverNodes.isNotEmpty) {
       final hasBreakAlready = effectiveCoverNodes.any(
@@ -2440,10 +2734,9 @@ $buf</cp:coreProperties>''';
             .where((s) => s.id == DocumentLayoutEngine.defaultSectionId)
             .firstOrNull;
         if (useCustomLayoutSections && (firstSection?.customized ?? false)) {
-          bodyXml.writeln(
-              '<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr></w:p>');
+          bodyParts.add('<w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr></w:p>');
         } else {
-          bodyXml.writeln('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+          bodyParts.add('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
         }
       }
     }
@@ -2474,6 +2767,16 @@ $buf</cp:coreProperties>''';
       return (pPr: pPr, rPr: rPr);
     }
 
+    ({String pPr, String rPr}) specXmlForRoles(List<String> roleKeys) {
+      for (final rk in roleKeys) {
+        final resolved = specXmlForRole(rk);
+        if (resolved.pPr.isNotEmpty || resolved.rPr.isNotEmpty) {
+          return resolved;
+        }
+      }
+      return (pPr: '', rPr: '');
+    }
+
     final allTablePresets = TableQuoteEngine.getAllTableStylePresets(tableStylePresets);
     final tablePresetMap = {for (final p in allTablePresets) p.id: p};
     final usedTablePresets = <String, TableStylePreset>{};
@@ -2496,8 +2799,10 @@ $buf</cp:coreProperties>''';
         : null;
     var usedCustomLongQuoteStyle = false;
     var tableCounter = 0;
+    final preservedRefPartIndices = <int>[];
 
     if (mode == 'redline' && baselineText != null) {
+      final redlineBuf = StringBuffer();
       final baseMd = (format == EditorFormat.latex ? latexToMarkdown(baselineText) : baselineText)
           .replaceAll(insertionAnchorToken, '');
       final dmp = DiffMatchPatch();
@@ -2508,25 +2813,27 @@ $buf</cp:coreProperties>''';
           .toIso8601String()
           .replaceFirst(RegExp(r'\.\d+Z$'), 'Z');
       var revId = 100;
-      bodyXml.write('<w:p>');
+      redlineBuf.write('<w:p>');
       for (final d in diffs) {
         final txt = _escapeXml(d.text.replaceAll('\n', ' '));
         if (d.operation == DIFF_DELETE) {
-          bodyXml.write(
+          redlineBuf.write(
               '<w:del w:id="${revId++}" w:author="${_escapeXml(author)}" w:date="$now"><w:r><w:delText xml:space="preserve">$txt</w:delText></w:r></w:del>');
         } else if (d.operation == DIFF_INSERT) {
-          bodyXml.write(
+          redlineBuf.write(
               '<w:ins w:id="${revId++}" w:author="${_escapeXml(author)}" w:date="$now"><w:r><w:t xml:space="preserve">$txt</w:t></w:r></w:ins>');
         } else {
-          bodyXml.write('<w:r><w:t xml:space="preserve">$txt</w:t></w:r>');
+          redlineBuf.write('<w:r><w:t xml:space="preserve">$txt</w:t></w:r>');
         }
       }
-      bodyXml.writeln('</w:p>');
+      redlineBuf.write('</w:p>');
+      bodyParts.add(redlineBuf.toString());
     } else {
       for (var idx = 0; idx < parsedBlocks.length; idx++) {
         final blk = parsedBlocks[idx];
+        final semanticRole = idx < semanticRoles.length ? semanticRoles[idx] : null;
         if (blk.kind == 'page-break') {
-          bodyXml.writeln('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
+          bodyParts.add('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
           continue;
         }
         if (blk.kind == 'toc') {
@@ -2540,13 +2847,13 @@ $buf</cp:coreProperties>''';
             minLevel: blk.tocMinLevel,
             maxLevel: blk.tocMaxLevel,
           );
-          bodyXml.writeln(DocumentLayoutEngine.buildTocFieldXml(effectiveToc, headingsForToc));
+          bodyParts.add(DocumentLayoutEngine.buildTocFieldXml(effectiveToc, headingsForToc));
           continue;
         }
         if (blk.kind == 'section-break') {
           final overrideSect = sectionSectPrByBreakBlockIdx[idx];
           if (overrideSect != null) {
-            bodyXml.writeln('<w:p><w:pPr>$overrideSect</w:pPr></w:p>');
+            bodyParts.add('<w:p><w:pPr>$overrideSect</w:pPr></w:p>');
             continue;
           }
           final secId = blk.sectionId;
@@ -2555,7 +2862,7 @@ $buf</cp:coreProperties>''';
           final sectXml = (entry != null && entry.sectPrXml.isNotEmpty)
               ? entry.sectPrXml
               : _buildFallbackSectPrXml(breakType, bodySectPrXml);
-          bodyXml.writeln('<w:p><w:pPr>$sectXml</w:pPr></w:p>');
+          bodyParts.add('<w:p><w:pPr>$sectXml</w:pPr></w:p>');
           continue;
         }
         if (blk.kind == 'table' && blk.tableRows != null && blk.tableRows!.isNotEmpty) {
@@ -2570,7 +2877,7 @@ $buf</cp:coreProperties>''';
 
           if (activePreset != null) {
             usedTablePresets[activePreset.id] = activePreset;
-            bodyXml.writeln(TableQuoteEngine.buildStyledTableXml(
+            bodyParts.add(TableQuoteEngine.buildStyledTableXml(
               rows: tableRows,
               preset: activePreset,
               renderCellInline: buildRunsWithDefault,
@@ -2584,7 +2891,7 @@ $buf</cp:coreProperties>''';
             final patched =
                 _patchTemplateTableXml(wordTpl.tableSampleXml!, tableRows, citationMap);
             if (patched != null) {
-              bodyXml.writeln(patched);
+              bodyParts.add(patched);
               continue;
             }
           }
@@ -2598,18 +2905,37 @@ $buf</cp:coreProperties>''';
               .map((row) =>
                   '<w:tr>${row.map((c) => '<w:tc><w:p>${buildRunsWithDefault(c, '')}</w:p></w:tc>').join()}</w:tr>')
               .join();
-          bodyXml.writeln(
+          bodyParts.add(
               '<w:tbl><w:tblPr>$tblStyle<w:tblW w:w="5000" w:type="pct"/></w:tblPr>$tblGrid$trs</w:tbl>');
           continue;
         }
 
         if (blk.kind == 'heading' && blk.headingLevel != null) {
           final lvl = blk.headingLevel!;
-          final resolved = specXmlForRole('h$lvl');
+          final clampedLvl = lvl.clamp(1, 5);
+          final resolved = (semanticRole == 'zhAbstractTitle' ||
+                  semanticRole == 'enAbstractTitle' ||
+                  semanticRole == 'refAckTitle')
+              ? specXmlForRoles([semanticRole!, 'h$clampedLvl'])
+              : specXmlForRole('h$clampedLvl');
           final pPr = resolved.pPr.isNotEmpty
               ? resolved.pPr
               : '<w:pPr><w:pStyle w:val="Heading$lvl"/></w:pPr>';
-          bodyXml.writeln('<w:p>$pPr${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
+          bodyParts.add('<w:p>$pPr${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
+          continue;
+        }
+
+        if (semanticRole == 'refBody' && sourceRefTemplate != null) {
+          final exact = sourceRefByExactText[blk.content.trim()];
+          if (exact != null && exact.rawXml.isNotEmpty) {
+            preservedRefPartIndices.add(bodyParts.length);
+            bodyParts.add(exact.rawXml);
+            continue;
+          }
+          final refPPr = sourceRefTemplate.pPrXml ?? '';
+          final refRPr = sourceRefTemplate.dominantRPrXml ?? '';
+          preservedRefPartIndices.add(bodyParts.length);
+          bodyParts.add('<w:p>$refPPr${buildRunsWithDefault(blk.content, refRPr)}</w:p>');
           continue;
         }
 
@@ -2623,7 +2949,7 @@ $buf</cp:coreProperties>''';
           final preferTpl = effectiveLongQuoteConfig?.preferTemplateStyle ?? true;
           final tplQuote = preferTpl ? specXmlForRole('longQuote') : (pPr: '', rPr: '');
           if (tplQuote.pPr.isNotEmpty || tplQuote.rPr.isNotEmpty) {
-            bodyXml.writeln(
+            bodyParts.add(
                 '<w:p>${tplQuote.pPr}${buildRunsWithDefault(blk.content, tplQuote.rPr)}</w:p>');
           } else if (effectiveLongQuoteConfig != null) {
             usedCustomLongQuoteStyle = true;
@@ -2633,22 +2959,73 @@ $buf</cp:coreProperties>''';
             );
             final qRPr =
                 TableQuoteEngine.synthesizeLongQuoteRPrXml(effectiveLongQuoteConfig.style);
-            bodyXml.writeln('<w:p>$qPPr${buildRunsWithDefault(blk.content, qRPr)}</w:p>');
+            bodyParts.add('<w:p>$qPPr${buildRunsWithDefault(blk.content, qRPr)}</w:p>');
           } else {
-            var resolved = specXmlForRole('bodyIndent');
-            if (resolved.pPr.isEmpty && resolved.rPr.isEmpty) resolved = specXmlForRole('body');
-            bodyXml.writeln(
+            final resolved = specXmlForRoles(['bodyIndent', 'body']);
+            bodyParts.add(
                 '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
           }
           continue;
         }
 
-        var resolved = specXmlForRole('bodyIndent');
-        if (resolved.pPr.isEmpty && resolved.rPr.isEmpty) resolved = specXmlForRole('body');
-        bodyXml.writeln(
+        if (wordTpl != null && semanticRole != null) {
+          final roleChain = switch (semanticRole) {
+            'zhAbstractTitle' || 'enAbstractTitle' || 'refAckTitle' => [
+                semanticRole,
+                'bodyIndent',
+                'body',
+              ],
+            'zhAbstractKeywords' => [
+                'zhAbstractKeywords',
+                'zhAbstractBody',
+                'bodyIndent',
+                'body',
+              ],
+            'enAbstractKeywords' => [
+                'enAbstractKeywords',
+                'enAbstractBody',
+                'bodyIndent',
+                'body',
+              ],
+            'zhAbstractBody' => ['zhAbstractBody', 'bodyIndent', 'body'],
+            'enAbstractBody' => ['enAbstractBody', 'bodyIndent', 'body'],
+            'refBody' => ['refBody', 'body', 'bodyIndent'],
+            _ => ['bodyIndent', 'body'],
+          };
+          final resolved = specXmlForRoles(roleChain);
+          bodyParts.add(
+              '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
+          continue;
+        }
+
+        final resolved = specXmlForRoles(['bodyIndent', 'body']);
+        bodyParts.add(
             '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
       }
     }
+
+    if (usingTemplateBase &&
+        cachedSourceArchive != null &&
+        preservedRefPartIndices.isNotEmpty) {
+      final refNodes = [for (final i in preservedRefPartIndices) bodyParts[i]];
+      final migratedRefs = migrateXmlNodesAcrossArchives(
+        sourceArchive: cachedSourceArchive,
+        targetFiles: targetFiles,
+        xmlNodes: refNodes,
+        stylePrefix: 'ArcRef_',
+        preserveNormalStyle: true,
+      );
+      for (var k = 0; k < preservedRefPartIndices.length; k++) {
+        bodyParts[preservedRefPartIndices[k]] = migratedRefs.xmlNodes[k];
+      }
+      docOpenTag = _mergeDocumentRootAttrs(
+        docOpenTag,
+        migratedRefs.extraDocNamespaces,
+        migratedRefs.extraIgnorable,
+      );
+    }
+
+    final bodyXmlStr = bodyParts.join('\n    ');
 
     for (final preset in usedTablePresets.values) {
       TableQuoteEngine.upsertTableStyleInFileMap(targetFiles, preset);
@@ -2671,7 +3048,7 @@ $buf</cp:coreProperties>''';
     final newDocumentXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 $docOpenTag
   <w:body>
-    $bodyXml
+    $bodyXmlStr
     $bodySectPrXml
   </w:body>
 </w:document>''';

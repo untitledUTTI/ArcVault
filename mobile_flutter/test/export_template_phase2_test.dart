@@ -238,4 +238,299 @@ void main() {
     final restoredCas = CasObjectStore(restored.casObjects);
     expect(restoredCas.getBytes(restored.exportTemplates.first.latex!.bundleZipCasHash!)?.length, zipBytes.length);
   });
+
+  test('auto-detects and applies zh/en abstract, keywords, and ref/ack roles without h6', () {
+    final archive = Archive();
+    void addStr(String name, String s) {
+      final b = utf8.encode(s);
+      archive.addFile(ArchiveFile(name, b.length, b));
+    }
+
+    addStr('[Content_Types].xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>''');
+    addStr('_rels/.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>''');
+    addStr('word/_rels/document.xml.rels', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>''');
+    addStr('word/styles.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading6"><w:name w:val="Heading 6"/><w:pPr><w:outlineLvl w:val="5"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ZhAbsTitleStyle"><w:name w:val="ZH Abstract Title"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ZhAbsBodyStyle"><w:name w:val="ZH Abstract Body"/><w:pPr><w:ind w:firstLine="420"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="ZhAbsKwStyle"><w:name w:val="ZH Abstract Keywords"/><w:rPr><w:b/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="EnAbsTitleStyle"><w:name w:val="EN Abstract Title"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="EnAbsBodyStyle"><w:name w:val="EN Abstract Body"/></w:style>
+  <w:style w:type="paragraph" w:styleId="EnAbsKwStyle"><w:name w:val="EN Abstract Keywords"/><w:rPr><w:b/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="RefAckTitleStyle"><w:name w:val="Ref Ack Title"/><w:pPr><w:jc w:val="center"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="RefBodyStyle"><w:name w:val="Reference Body"/><w:pPr><w:ind w:hanging="420"/></w:pPr></w:style>
+</w:styles>''');
+    addStr('word/document.xml', '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="ZhAbsTitleStyle"/></w:pPr><w:r><w:t>摘要</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="ZhAbsBodyStyle"/></w:pPr><w:r><w:t>中文摘要正文示例内容。</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="ZhAbsKwStyle"/></w:pPr><w:r><w:t>关键词：知识库；版本控制</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="EnAbsTitleStyle"/></w:pPr><w:r><w:t>Abstract</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="EnAbsBodyStyle"/></w:pPr><w:r><w:t>English abstract exemplar paragraph.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="EnAbsKwStyle"/></w:pPr><w:r><w:t>Keywords: Archive; Versioning</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 引言</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading6"/></w:pPr><w:r><w:t>六级小节</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t>正文段落。</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="RefAckTitleStyle"/></w:pPr><w:r><w:t>参考文献</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="RefBodyStyle"/></w:pPr><w:r><w:t>[1] Author A. Title. 2026.</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>''');
+
+    final tplBytes = Uint8List.fromList(ZipEncoder().encode(archive));
+    final inspection = ExportTemplateEngine.inspectDocxForTemplate(tplBytes, sourceFileName: 'academic.docx');
+
+    expect(inspection.initialAssignments['zhAbstractTitle'], isNotNull);
+    expect(inspection.initialAssignments['zhAbstractBody'], isNotNull);
+    expect(inspection.initialAssignments['zhAbstractKeywords'], isNotNull);
+    expect(inspection.initialAssignments['enAbstractTitle'], isNotNull);
+    expect(inspection.initialAssignments['enAbstractBody'], isNotNull);
+    expect(inspection.initialAssignments['enAbstractKeywords'], isNotNull);
+    expect(inspection.initialAssignments['refAckTitle'], isNotNull);
+    expect(inspection.initialAssignments['refBody'], isNotNull);
+    expect(inspection.initialAssignments['h1'], isNotNull);
+    expect(inspection.initialAssignments.containsKey('h6'), isFalse);
+
+    final cas = CasObjectStore();
+    final tpl = ExportTemplateEngine.buildWordTemplateFromInspection(
+      inspection: inspection,
+      cas: cas,
+      name: '学位论文模板',
+      coverEndBlockIndex: inspection.detectedCoverEndIndex,
+      assignments: inspection.initialAssignments,
+    );
+    expect(tpl.word!.roleStyles.containsKey('h6'), isFalse);
+
+    final exported = OoxmlEngine.exportToDocx(
+      coverXmlNodes: const [],
+      bodyText: [
+        '# 摘要',
+        '',
+        '本文设计并实现了局部无损学术写作系统。',
+        '',
+        '关键词：ArcVault；学术写作',
+        '',
+        '# Abstract',
+        '',
+        'This paper presents a localized lossless academic writing workbench.',
+        '',
+        'Keywords: ArcVault; Academic Writing',
+        '',
+        '# 第一章 绪论',
+        '',
+        '引言正文内容。',
+        '',
+        '# 参考文献',
+        '',
+        '[1] Knuth D E. TeXbook. 1984.',
+        '',
+        '# 致谢',
+        '',
+        '感谢所有审稿人。',
+      ].join('\n'),
+      format: EditorFormat.markdown,
+      citationsSidecar: const [],
+      mode: 'clean',
+      exportTemplate: tpl,
+      templateBaseDocxBytes: cas.getBytes(tpl.word!.baseDocxCasHash!),
+    );
+
+    final outArch = ZipDecoder().decodeBytes(exported);
+    final outDocXml = utf8.decode(outArch.findFile('word/document.xml')!.content as List<int>);
+    final outStylesXml = utf8.decode(outArch.findFile('word/styles.xml')!.content as List<int>);
+
+    for (final styleId in const [
+      'ZhAbsTitleStyle',
+      'ZhAbsBodyStyle',
+      'ZhAbsKwStyle',
+      'EnAbsTitleStyle',
+      'EnAbsBodyStyle',
+      'EnAbsKwStyle',
+      'RefAckTitleStyle',
+      'RefBodyStyle',
+    ]) {
+      expect(outDocXml, contains('w:val="$styleId"'));
+      expect(outStylesXml, contains('w:styleId="$styleId"'));
+    }
+    expect(outDocXml.contains('Heading6'), isFalse);
+  });
+
+  test('preserves reference automatic numbering and original styles on direct and templated export', () {
+    Uint8List buildZip(Map<String, String> entries) {
+      final arch = Archive();
+      entries.forEach((k, v) {
+        final bytes = utf8.encode(v);
+        arch.addFile(ArchiveFile(k, bytes.length, bytes));
+      });
+      return Uint8List.fromList(ZipEncoder().encode(arch));
+    }
+
+    final srcBytes = buildZip({
+      '[Content_Types].xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
+</Types>''',
+      '_rels/.rels': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>''',
+      'word/_rels/document.xml.rels': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>
+</Relationships>''',
+      'word/styles.xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
+  <w:style w:type="paragraph" w:styleId="SourceRefStyle">
+    <w:name w:val="Source Ref Style"/>
+    <w:pPr><w:ind w:left="420" w:hanging="420"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr>
+    <w:rPr><w:rFonts w:eastAsia="宋体" w:ascii="Times New Roman"/><w:sz w:val="21"/></w:rPr>
+  </w:style>
+</w:styles>''',
+      'word/numbering.xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="[%1]"/></w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="7"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>''',
+      'word/document.xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 正文</w:t></w:r></w:p>
+    <w:p><w:r><w:t>正文段落。</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>参考文献</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="SourceRefStyle"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>Alice. </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>SourceBook</w:t></w:r><w:r><w:t>. 2024.</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="SourceRefStyle"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>Bob. Original Second Entry. 2025.</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>''',
+    });
+
+    final srcBundle = OoxmlEngine.parseDocxBytes(srcBytes);
+    final extracted = OoxmlEngine.extractBodyWithCoverIndex(
+      srcBundle,
+      srcBundle.detectedCoverEndIndex,
+      EditorFormat.markdown,
+    );
+    final editedBody =
+        '${extracted.text.replaceFirst('Bob. Original Second Entry. 2025.', 'Bob. Edited Second Entry. 2025.')}\n\nCarol. Newly Added Entry. 2026.';
+
+    // 1. Direct export without template
+    final directBytes = OoxmlEngine.exportToDocx(
+      baseDocxBase64: base64Encode(srcBytes),
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: editedBody,
+      format: EditorFormat.markdown,
+      citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      mode: 'clean',
+    );
+    final directArch = ZipDecoder().decodeBytes(directBytes);
+    final directDocXml = utf8.decode(directArch.findFile('word/document.xml')!.content as List<int>);
+    final directNumXml = utf8.decode(directArch.findFile('word/numbering.xml')!.content as List<int>);
+    expect(directNumXml, contains('w:lvlText w:val="[%1]"'));
+    expect(directDocXml, contains('w:val="SourceRefStyle"'));
+    expect(directDocXml, contains('<w:i/>'));
+    expect(RegExp(r'<w:numId w:val="7"\s*/>').allMatches(directDocXml).length, greaterThanOrEqualTo(3));
+
+    // 2. Templated export where template also has numId=7 and TemplateRefBody
+    final tplBytes = buildZip({
+      '[Content_Types].xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>
+</Types>''',
+      '_rels/.rels': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>''',
+      'word/_rels/document.xml.rels': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>
+</Relationships>''',
+      'word/styles.xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="Heading 1"/></w:style>
+  <w:style w:type="paragraph" w:styleId="TemplateRefBody"><w:name w:val="Reference Body"/><w:pPr><w:ind w:left="120"/></w:pPr></w:style>
+</w:styles>''',
+      'word/numbering.xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="7"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>''',
+      'word/document.xml': '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>参考文献</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="TemplateRefBody"/></w:pPr><w:r><w:t>Template Reference Sample</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>''',
+    });
+
+    final cas = CasObjectStore();
+    final insp = ExportTemplateEngine.inspectDocxForTemplate(tplBytes, sourceFileName: 'tpl_num.docx');
+    final tpl = ExportTemplateEngine.buildWordTemplateFromInspection(
+      inspection: insp,
+      cas: cas,
+      name: '带冲突编号模板',
+      coverEndBlockIndex: insp.detectedCoverEndIndex,
+      assignments: insp.initialAssignments,
+    );
+
+    final outBytes = OoxmlEngine.exportToDocx(
+      baseDocxBase64: base64Encode(srcBytes),
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: editedBody,
+      format: EditorFormat.markdown,
+      citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      mode: 'clean',
+      exportTemplate: tpl,
+      templateBaseDocxBytes: cas.getBytes(tpl.word!.baseDocxCasHash!),
+    );
+    final outArch = ZipDecoder().decodeBytes(outBytes);
+    final outDocXml = utf8.decode(outArch.findFile('word/document.xml')!.content as List<int>);
+    final outStylesXml = utf8.decode(outArch.findFile('word/styles.xml')!.content as List<int>);
+    final outNumXml = utf8.decode(outArch.findFile('word/numbering.xml')!.content as List<int>);
+
+    expect(outDocXml, contains('w:val="SourceRefStyle"'));
+    expect(outStylesXml, contains('w:styleId="SourceRefStyle"'));
+    expect(outDocXml, contains('<w:i/>'));
+    expect(outDocXml.contains('w:val="TemplateRefBody"'), isFalse);
+    expect(outNumXml, contains('w:lvlText w:val="[%1]"'));
+    expect(outNumXml, contains('w:numId="8"'));
+    expect(outNumXml.lastIndexOf('<w:abstractNum '), lessThan(outNumXml.indexOf('<w:num ')));
+    expect(RegExp(r'<w:numId w:val="8"\s*/>').allMatches(outDocXml).length, greaterThanOrEqualTo(3));
+  });
 }

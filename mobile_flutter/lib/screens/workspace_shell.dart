@@ -23,6 +23,7 @@ import '../widgets/modals/diff_viewer_modal.dart';
 import '../widgets/modals/evolution_studio_modal.dart';
 import '../widgets/modals/document_layout_modal.dart';
 import '../widgets/modals/export_modal.dart';
+import '../widgets/modals/post_export_checklist_modal.dart';
 import '../widgets/modals/template_manager_modal.dart';
 import '../widgets/modals/paper_studio_modal.dart';
 import '../widgets/modals/settings_modal.dart';
@@ -517,7 +518,20 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                       onOpenShareIntake: () => _showGlassModal(context, ShareIntakeModal(controller: c)),
                       onOpenExport: (mode) => _showGlassModal(
                         context,
-                        ExportModal(controller: c, initialMode: mode),
+                        ExportModal(
+                          controller: c,
+                          initialMode: mode,
+                          onExportSuccess: (exportedFileName) {
+                            if (!context.mounted) return;
+                            _showGlassModal(
+                              context,
+                              PostExportChecklistModal(
+                                controller: c,
+                                exportedFileName: exportedFileName,
+                              ),
+                            );
+                          },
+                        ),
                       ),
                       onOpenTemplateManager: () => _showGlassModal(
                         context,

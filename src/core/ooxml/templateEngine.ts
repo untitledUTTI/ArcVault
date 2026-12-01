@@ -441,6 +441,136 @@ function extractTableStyleIdFromXml(rawTableXml: string): string | undefined {
   return m?.[1];
 }
 
+export const WORD_PARAGRAPH_ROLE_KEYS: WordParagraphRoleKey[] = [
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'body',
+  'bodyIndent',
+  'longQuote',
+  'zhAbstractTitle',
+  'zhAbstractBody',
+  'zhAbstractKeywords',
+  'enAbstractTitle',
+  'enAbstractBody',
+  'enAbstractKeywords',
+  'refAckTitle',
+  'refBody',
+];
+
+type AcademicSectionContext = 'none' | 'zhAbstract' | 'enAbstract' | 'ref' | 'ack';
+
+function cleanRoleMatchText(raw: string): string {
+  return raw
+    .replace(/[*_`~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function classifyAcademicBlockRole(
+  kind: string,
+  rawText: string,
+  context: AcademicSectionContext,
+  options: { headingLevel?: number; styleLabel?: string } = {},
+): { role?: WordParagraphRoleKey; nextContext: AcademicSectionContext; handled: boolean } {
+  const cleaned = cleanRoleMatchText(rawText);
+  if (!cleaned) {
+    if (kind === 'section-break' || kind === 'toc') {
+      return { nextContext: 'none', handled: true };
+    }
+    return { nextContext: context, handled: false };
+  }
+
+  const compact = cleaned.replace(/\s+/g, '');
+  const styleLabel = (options.styleLabel ?? '').toLowerCase();
+  const normalizedHeadingCompact =
+    kind === 'heading' ? compact.replace(/^(?:\d+(?:\.\d+)*|第[一二三四五六七八九十百]+[章节条])\s*/, '') : compact;
+
+  const isShortTitleCandidate = kind === 'heading' || compact.length <= 24;
+  if (isShortTitleCandidate) {
+    if (
+      /^(?:中文)?摘要$/.test(normalizedHeadingCompact) ||
+      /摘要标题|zh.*abstract.*title|abstract.*zh.*title/.test(styleLabel)
+    ) {
+      return { role: 'zhAbstractTitle', nextContext: 'zhAbstract', handled: true };
+    }
+    if (
+      /^abstract$/i.test(cleaned) ||
+      /en.*abstract.*title|abstract.*en.*title/.test(styleLabel)
+    ) {
+      return { role: 'enAbstractTitle', nextContext: 'enAbstract', handled: true };
+    }
+    if (
+      /^(?:参考文献|致谢|鸣谢|谢辞|references|bibliography|acknowledg(?:e)?ments?)$/i.test(
+        normalizedHeadingCompact,
+      )
+    ) {
+      const nextContext: AcademicSectionContext = /^(?:致谢|鸣谢|谢辞|acknowledg)/i.test(
+        normalizedHeadingCompact,
+      )
+        ? 'ack'
+        : 'ref';
+      return { role: 'refAckTitle', nextContext, handled: true };
+    }
+  }
+
+  if (kind === 'heading') {
+    const lvl = options.headingLevel;
+    const role =
+      lvl && lvl >= 1 && lvl <= 5 ? (`h${lvl}` as WordParagraphRoleKey) : undefined;
+    return { role, nextContext: 'none', handled: true };
+  }
+
+  if (kind === 'section-break' || kind === 'toc') {
+    return { nextContext: 'none', handled: true };
+  }
+
+  if (kind === 'paragraph') {
+    if (
+      /^(?:【\s*)?关键词(?:\s*】)?\s*[:：]/.test(cleaned) ||
+      (context === 'zhAbstract' && /^(?:【\s*)?关键词/.test(compact))
+    ) {
+      return { role: 'zhAbstractKeywords', nextContext: context, handled: true };
+    }
+    if (
+      /^key\s*words?\s*[:：]/i.test(cleaned) ||
+      (context === 'enAbstract' && /^key\s*words?\b/i.test(cleaned))
+    ) {
+      return { role: 'enAbstractKeywords', nextContext: context, handled: true };
+    }
+    if (context === 'zhAbstract' || /摘要正文|zh.*abstract.*body/.test(styleLabel)) {
+      return { role: 'zhAbstractBody', nextContext: 'zhAbstract', handled: true };
+    }
+    if (context === 'enAbstract' || /en.*abstract.*body/.test(styleLabel)) {
+      return { role: 'enAbstractBody', nextContext: 'enAbstract', handled: true };
+    }
+    if (
+      context === 'ref' ||
+      /^\[\d+\]\s+\S/.test(cleaned) ||
+      /reference|bibliography|参考文献/.test(styleLabel)
+    ) {
+      return { role: 'refBody', nextContext: context, handled: true };
+    }
+  }
+
+  return { nextContext: context, handled: false };
+}
+
+export function resolveExportSemanticRoles(
+  blocks: Array<{ kind: string; content: string; headingLevel?: number }>,
+): Array<WordParagraphRoleKey | undefined> {
+  let sectionContext: AcademicSectionContext = 'none';
+  return blocks.map((blk) => {
+    const res = classifyAcademicBlockRole(blk.kind, blk.content, sectionContext, {
+      headingLevel: blk.headingLevel,
+    });
+    sectionContext = res.nextContext;
+    return res.role;
+  });
+}
+
 export function autoDetectTemplateRoles(
   candidates: TemplateExemplarCandidate[],
   coverEndIndex: number,
@@ -450,18 +580,31 @@ export function autoDetectTemplateRoles(
   const pools = bodyPool.length > 0 ? [bodyPool, candidates] : [candidates];
 
   for (const pool of pools) {
+    let sectionContext: AcademicSectionContext = 'none';
     for (const c of pool) {
-      if (c.kind === 'heading' && c.headingLevel && c.headingLevel >= 1 && c.headingLevel <= 6) {
-        const key = `h${c.headingLevel}` as TemplateRoleKey;
-        if (assignments[key] === undefined) assignments[key] = c.blockIndex;
-      }
       if (c.kind === 'table' && assignments.table === undefined) {
         assignments.table = c.blockIndex;
+        continue;
       }
+
+      const styleLabel = `${c.pStyleId ?? ''} ${c.resolvedSpec?.styleName ?? ''}`;
+      const semantic = classifyAcademicBlockRole(c.kind, c.previewText, sectionContext, {
+        headingLevel: c.headingLevel,
+        styleLabel,
+      });
+      sectionContext = semantic.nextContext;
+
+      if (semantic.handled) {
+        if (semantic.role && assignments[semantic.role] === undefined) {
+          assignments[semantic.role] = c.blockIndex;
+        }
+        continue;
+      }
+
       if (c.kind === 'paragraph' && c.previewText.trim().length > 0) {
-        const styleLabel = `${c.pStyleId ?? ''} ${c.resolvedSpec?.styleName ?? ''}`.toLowerCase();
+        const lowerStyle = styleLabel.toLowerCase();
         const isQuote =
-          /quote|quotation|引文|引用|摘录|blocktext/.test(styleLabel) ||
+          /quote|quotation|引文|引用|摘录|blocktext/.test(lowerStyle) ||
           ((c.resolvedSpec?.leftIndentTwips ?? 0) >= 400 &&
             (c.resolvedSpec?.firstLineIndentTwips ?? 0) === 0);
 
@@ -583,20 +726,8 @@ export async function buildWordTemplateFromInspection(params: {
   const candidateMap = new Map<number, TemplateExemplarCandidate>();
   for (const c of inspection.candidates) candidateMap.set(c.blockIndex, c);
 
-  const paragraphRoles: WordParagraphRoleKey[] = [
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-    'body',
-    'bodyIndent',
-    'longQuote',
-  ];
-
   const roleStyles: Partial<Record<WordParagraphRoleKey, WordParagraphStyleSpec>> = {};
-  for (const role of paragraphRoles) {
+  for (const role of WORD_PARAGRAPH_ROLE_KEYS) {
     const override = roleStyleOverrides[role];
     const blockIdx = assignments[role];
     const cand = blockIdx !== undefined ? candidateMap.get(blockIdx) : undefined;
@@ -675,10 +806,17 @@ export async function upsertTemplateStylesInZip(
     h3: 'Heading3',
     h4: 'Heading4',
     h5: 'Heading5',
-    h6: 'Heading6',
     body: 'Normal',
     bodyIndent: 'ArcBodyIndent',
     longQuote: 'ArcLongQuote',
+    zhAbstractTitle: 'ArcZhAbstractTitle',
+    zhAbstractBody: 'ArcZhAbstractBody',
+    zhAbstractKeywords: 'ArcZhAbstractKeywords',
+    enAbstractTitle: 'ArcEnAbstractTitle',
+    enAbstractBody: 'ArcEnAbstractBody',
+    enAbstractKeywords: 'ArcEnAbstractKeywords',
+    refAckTitle: 'ArcRefAckTitle',
+    refBody: 'ArcRefBody',
   };
 
   for (const [roleKey, spec] of Object.entries(wordConfig.roleStyles) as Array<
@@ -808,19 +946,67 @@ async function ensureExtensionInContentTypes(zip: JSZip, filePath: string): Prom
   zip.file('[Content_Types].xml', ctXml, { createFolders: false });
 }
 
+const NUM_CONTENT_TYPE =
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml';
+const NUM_REL_TYPE =
+  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering';
+
+function collectNumberingIdsFromXmlNodes(xmlNodes: string[]): Set<string> {
+  const ids = new Set<string>();
+  const joined = xmlNodes.join('\n');
+  for (const m of joined.matchAll(/<(?:w:)?numId\b[^>]*\b(?:w:)?val="(\d+)"/g)) {
+    if (m[1] !== '0') ids.add(m[1]);
+  }
+  return ids;
+}
+
+function replaceNumberingIdsInXml(xml: string, numIdMap: Map<string, string>): string {
+  if (numIdMap.size === 0) return xml;
+  return xml.replace(
+    /(<(?:w:)?numId\b[^>]*\b(?:w:)?val=")(\d+)(")/g,
+    (_full, prefix: string, val: string, suffix: string) =>
+      `${prefix}${numIdMap.get(val) ?? val}${suffix}`,
+  );
+}
+
+function injectDefaultPStyleForBareParagraphs(xml: string, styleId: string): string {
+  const escaped = escapeXml(styleId);
+  return xml.replace(/<w:p(\b[^>]*)>([\s\S]*?)<\/w:p>/g, (full, attrs: string, inner: string) => {
+    const pPrMatch = inner.match(/^(\s*<w:pPr\b[^>]*>)([\s\S]*?)(<\/w:pPr>)/);
+    if (pPrMatch) {
+      if (/<(?:w:)?pStyle\b/.test(pPrMatch[2])) return full;
+      const patchedInner = `${pPrMatch[1]}<w:pStyle w:val="${escaped}"/>${pPrMatch[2]}${pPrMatch[3]}${inner.slice(pPrMatch[0].length)}`;
+      return `<w:p${attrs}>${patchedInner}</w:p>`;
+    }
+    if (/^\s*<w:pPr\s*\/>/.test(inner)) {
+      const patchedInner = inner.replace(
+        /^\s*<w:pPr\s*\/>/,
+        `<w:pPr><w:pStyle w:val="${escaped}"/></w:pPr>`,
+      );
+      return `<w:p${attrs}>${patchedInner}</w:p>`;
+    }
+    return `<w:p${attrs}><w:pPr><w:pStyle w:val="${escaped}"/></w:pPr>${inner}</w:p>`;
+  });
+}
+
 /**
  * Losslessly migrates media, relationships, header/footer fragments, theme, namespaces,
- * and cover-specific styles from `sourceZip` into `targetZip` with zero rId / filename / styleId collisions.
+ * referenced styles, and `word/numbering.xml` definitions from `sourceZip` into `targetZip`
+ * with zero rId / filename / styleId / numId collisions.
  */
-export async function migrateCoverResourcesAcrossPackages(
+export async function migratePackageXmlNodes(
   sourceZip: JSZip,
   targetZip: JSZip,
-  coverXmlNodes: string[],
+  xmlNodes: string[],
+  options: { stylePrefix?: string; preserveNormalStyle?: boolean } = {},
 ): Promise<{
-  coverXmlNodes: string[];
+  xmlNodes: string[];
   extraDocNamespaces: Record<string, string>;
   extraIgnorable?: string;
 }> {
+  const stylePrefix = options.stylePrefix ?? 'ArcCover_';
+  const preserveNormalStyle = Boolean(options.preserveNormalStyle);
+
   const srcDocXml = await sourceZip.file('word/document.xml')?.async('string');
   const { namespaces: extraDocNamespaces, ignorable: extraIgnorable } =
     parseDocumentRootAttrs(srcDocXml);
@@ -828,8 +1014,8 @@ export async function migrateCoverResourcesAcrossPackages(
   const parser = new DOMParser();
   const serializer = new XMLSerializer();
 
-  // 1. Collect all rIds referenced in coverXmlNodes using exact attribute matches
-  const joinedCover = coverXmlNodes.join('\n');
+  // 1. Collect all rIds referenced in xmlNodes using exact attribute matches
+  const joinedCover = xmlNodes.join('\n');
   const referencedRIds = new Set<string>();
   for (const m of joinedCover.matchAll(/\b(?:r:(?:embed|id|link|blip))="(rId\d+)"/g)) {
     referencedRIds.add(m[1]);
@@ -958,8 +1144,8 @@ export async function migrateCoverResourcesAcrossPackages(
     });
   }
 
-  // Rewrite rIds only on exact attributes inside coverXmlNodes
-  let migratedNodes = coverXmlNodes.map((nodeXml) => {
+  // Rewrite rIds only on exact attributes inside xmlNodes
+  let migratedNodes = xmlNodes.map((nodeXml) => {
     if (rIdMap.size === 0) return nodeXml;
     return nodeXml.replace(
       /(\b(?:r:(?:embed|id|link|blip))=")(rId\d+)(")/g,
@@ -968,8 +1154,12 @@ export async function migrateCoverResourcesAcrossPackages(
     );
   });
 
-  // 2. Migrate cover-referenced styles from source word/styles.xml to target word/styles.xml
+  // 2. Migrate referenced styles from source word/styles.xml to target word/styles.xml
   const srcStylesStr = await sourceZip.file('word/styles.xml')?.async('string');
+  const styleRemap = new Map<string, string>();
+  const addedStyleXmls: string[] = [];
+  let tgtSDomCached: ReturnType<DOMParser['parseFromString']> | null = null;
+
   if (srcStylesStr) {
     const tgtStylesStr =
       (await targetZip.file('word/styles.xml')?.async('string')) ??
@@ -978,6 +1168,7 @@ export async function migrateCoverResourcesAcrossPackages(
 
     const srcSDom = parser.parseFromString(srcStylesStr, 'application/xml');
     const tgtSDom = parser.parseFromString(tgtStylesStr, 'application/xml');
+    tgtSDomCached = tgtSDom;
     const tgtRoot = tgtSDom.documentElement;
 
     const srcStyleEls = new Map<string, XmlElement>();
@@ -1000,9 +1191,13 @@ export async function migrateCoverResourcesAcrossPackages(
       }
     }
 
-    // Collect cover style IDs + transitive basedOn/link dependencies
+    // Collect style IDs + transitive basedOn/link dependencies
     const neededStyles = new Set<string>();
-    const queue = Array.from(collectStyleDepsFromXmlNodes(migratedNodes));
+    const refsInNodes = collectStyleDepsFromXmlNodes(migratedNodes);
+    if (preserveNormalStyle && srcStyleEls.has('Normal')) {
+      refsInNodes.add('Normal');
+    }
+    const queue = Array.from(refsInNodes);
     while (queue.length > 0) {
       const sid = queue.shift()!;
       if (neededStyles.has(sid)) continue;
@@ -1018,57 +1213,227 @@ export async function migrateCoverResourcesAcrossPackages(
       }
     }
 
-    const styleRemap = new Map<string, string>();
     for (const sid of neededStyles) {
-      if (sid === 'Normal' || !srcStyleEls.has(sid)) continue;
+      if ((sid === 'Normal' && !preserveNormalStyle) || !srcStyleEls.has(sid)) continue;
       if (tgtStyleIds.has(sid)) {
-        let candidate = `ArcCover_${sid}`;
+        let candidate = `${stylePrefix}${sid}`;
         let suffix = 2;
         while (tgtStyleIds.has(candidate)) {
-          candidate = `ArcCover_${sid}_${suffix++}`;
+          candidate = `${stylePrefix}${sid}_${suffix++}`;
         }
         styleRemap.set(sid, candidate);
         tgtStyleIds.add(candidate);
       }
     }
 
-    if (tgtRoot) {
-      for (const sid of neededStyles) {
-        const srcEl = srcStyleEls.get(sid);
-        if (!srcEl) continue;
-        const targetId = styleRemap.get(sid) ?? sid;
-        if (!styleRemap.has(sid) && tgtStyleIds.has(sid)) {
-          // Non-remapped (e.g., Normal) already exists in target
-          continue;
-        }
-        let rawStyle = serializer.serializeToString(srcEl);
-        if (targetId !== sid) {
-          rawStyle = rawStyle.replace(
-            new RegExp(`(\\bw:styleId=")${sid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(")`),
-            `$1${targetId}$2`,
-          );
-        }
-        rawStyle = replaceStyleIdsInXml(rawStyle, styleRemap);
-        const wrapped = rawStyle.includes('xmlns:w=')
-          ? rawStyle
-          : rawStyle.replace(/^<w:style\b/, `<w:style xmlns:w="${W_NS}"`);
-        const parsedStyleDoc = parser.parseFromString(wrapped, 'application/xml');
-        if (parsedStyleDoc.documentElement) {
-          const imported = tgtSDom.importNode
-            ? tgtSDom.importNode(parsedStyleDoc.documentElement, true)
-            : parsedStyleDoc.documentElement;
-          tgtRoot.appendChild(imported);
+    for (const sid of neededStyles) {
+      const srcEl = srcStyleEls.get(sid);
+      if (!srcEl) continue;
+      const targetId = styleRemap.get(sid) ?? sid;
+      if (!styleRemap.has(sid) && tgtStyleIds.has(sid)) {
+        continue;
+      }
+      let rawStyle = serializer.serializeToString(srcEl);
+      if (targetId !== sid) {
+        rawStyle = rawStyle.replace(
+          new RegExp(`(\\bw:styleId=")${sid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(")`),
+          `$1${targetId}$2`,
+        );
+        if (sid === 'Normal') {
+          rawStyle = rawStyle.replace(/\s+\bw:default="[^"]*"/g, '');
         }
       }
-      targetZip.file('word/styles.xml', serializer.serializeToString(tgtSDom), {
-        createFolders: false,
-      });
+      rawStyle = replaceStyleIdsInXml(rawStyle, styleRemap);
+      addedStyleXmls.push(rawStyle);
     }
 
     migratedNodes = migratedNodes.map((n) => replaceStyleIdsInXml(n, styleRemap));
+    if (preserveNormalStyle && styleRemap.has('Normal')) {
+      const remappedNormal = styleRemap.get('Normal')!;
+      migratedNodes = migratedNodes.map((n) =>
+        injectDefaultPStyleForBareParagraphs(n, remappedNormal),
+      );
+    }
   }
 
-  // 3. Copy theme1.xml if target lacks theme
+  // 3. Migrate word/numbering.xml lists & numId references across packages without collisions
+  const referencedNumIds = collectNumberingIdsFromXmlNodes([
+    ...migratedNodes,
+    ...addedStyleXmls,
+  ]);
+  const srcNumXml = await sourceZip.file('word/numbering.xml')?.async('string');
+  if (referencedNumIds.size > 0 && srcNumXml) {
+    const tgtNumXml =
+      (await targetZip.file('word/numbering.xml')?.async('string')) ??
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="${W_NS}"></w:numbering>`;
+
+    const srcNumDom = parser.parseFromString(srcNumXml, 'application/xml');
+    const tgtNumDom = parser.parseFromString(tgtNumXml, 'application/xml');
+    const srcNumRoot = srcNumDom.documentElement;
+    const tgtNumRoot = tgtNumDom.documentElement;
+
+    if (srcNumRoot && tgtNumRoot) {
+      const srcAbstractById = new Map<string, XmlElement>();
+      const srcNumById = new Map<string, XmlElement>();
+      for (const el of childElements(srcNumRoot)) {
+        const ln = localName(el);
+        if (ln === 'abstractNum') {
+          const aid = getAttr(el, 'abstractNumId');
+          if (aid) srcAbstractById.set(aid, el);
+        } else if (ln === 'num') {
+          const nid = getAttr(el, 'numId');
+          if (nid) srcNumById.set(nid, el);
+        }
+      }
+
+      let maxAbsId = 0;
+      let maxNumId = 0;
+      let firstTgtNumEl: XmlElement | null = null;
+      for (const el of childElements(tgtNumRoot)) {
+        const ln = localName(el);
+        if (ln === 'abstractNum') {
+          const v = Number(getAttr(el, 'abstractNumId'));
+          if (Number.isFinite(v)) maxAbsId = Math.max(maxAbsId, v);
+        } else if (ln === 'num') {
+          if (!firstTgtNumEl) firstTgtNumEl = el;
+          const v = Number(getAttr(el, 'numId'));
+          if (Number.isFinite(v)) maxNumId = Math.max(maxNumId, v);
+        }
+      }
+
+      const absRemap = new Map<string, string>();
+      const numIdMap = new Map<string, string>();
+      const newAbstractXmls: string[] = [];
+      const newNumXmls: string[] = [];
+
+      for (const srcNumId of referencedNumIds) {
+        const srcNumEl = srcNumById.get(srcNumId);
+        if (!srcNumEl) continue;
+        const absRefEl = childElements(srcNumEl).find(
+          (ch) => localName(ch) === 'abstractNumId',
+        );
+        const srcAbsId = absRefEl ? getAttr(absRefEl, 'val') : undefined;
+        let nextAbsId: string | undefined;
+        if (srcAbsId && srcAbstractById.has(srcAbsId)) {
+          nextAbsId = absRemap.get(srcAbsId);
+          if (!nextAbsId) {
+            nextAbsId = String(++maxAbsId);
+            absRemap.set(srcAbsId, nextAbsId);
+            let rawAbs = serializer.serializeToString(srcAbstractById.get(srcAbsId)!);
+            rawAbs = rawAbs.replace(
+              new RegExp(`(\\bw:abstractNumId=")${srcAbsId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(")`),
+              `$1${nextAbsId}$2`,
+            );
+            rawAbs = replaceStyleIdsInXml(rawAbs, styleRemap);
+            newAbstractXmls.push(rawAbs);
+          }
+        }
+
+        const nextNumId = String(++maxNumId);
+        numIdMap.set(srcNumId, nextNumId);
+        let rawNum = serializer.serializeToString(srcNumEl);
+        rawNum = rawNum.replace(
+          new RegExp(`(\\bw:numId=")${srcNumId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(")`),
+          `$1${nextNumId}$2`,
+        );
+        if (srcAbsId && nextAbsId) {
+          rawNum = rawNum.replace(
+            new RegExp(`(<(?:w:)?abstractNumId\\b[^>]*\\b(?:w:)?val=")${srcAbsId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(")`),
+            `$1${nextAbsId}$2`,
+          );
+        }
+        newNumXmls.push(rawNum);
+      }
+
+      for (const rawAbs of newAbstractXmls) {
+        const wrapped = rawAbs.includes('xmlns:w=')
+          ? rawAbs
+          : rawAbs.replace(/^<w:abstractNum\b/, `<w:abstractNum xmlns:w="${W_NS}"`);
+        const absDoc = parser.parseFromString(wrapped, 'application/xml');
+        if (absDoc.documentElement) {
+          const imported = tgtNumDom.importNode
+            ? tgtNumDom.importNode(absDoc.documentElement, true)
+            : absDoc.documentElement;
+          if (firstTgtNumEl) {
+            tgtNumRoot.insertBefore(imported, firstTgtNumEl);
+          } else {
+            tgtNumRoot.appendChild(imported);
+          }
+        }
+      }
+
+      for (const rawNum of newNumXmls) {
+        const wrapped = rawNum.includes('xmlns:w=')
+          ? rawNum
+          : rawNum.replace(/^<w:num\b/, `<w:num xmlns:w="${W_NS}"`);
+        const numDoc = parser.parseFromString(wrapped, 'application/xml');
+        if (numDoc.documentElement) {
+          const imported = tgtNumDom.importNode
+            ? tgtNumDom.importNode(numDoc.documentElement, true)
+            : numDoc.documentElement;
+          tgtNumRoot.appendChild(imported);
+        }
+      }
+
+      targetZip.file('word/numbering.xml', serializer.serializeToString(tgtNumDom), {
+        createFolders: false,
+      });
+
+      const ctFile = targetZip.file('[Content_Types].xml');
+      if (ctFile) {
+        let ctXml = await ctFile.async('string');
+        if (!ctXml.includes('PartName="/word/numbering.xml"')) {
+          ctXml = ctXml.replace(
+            '</Types>',
+            `  <Override PartName="/word/numbering.xml" ContentType="${NUM_CONTENT_TYPE}"/>\n</Types>`,
+          );
+          targetZip.file('[Content_Types].xml', ctXml, { createFolders: false });
+        }
+      }
+
+      const relsNow = await targetZip.file('word/_rels/document.xml.rels')?.async('string');
+      if (relsNow && !relsNow.includes('relationships/numbering')) {
+        let maxRelId = 0;
+        for (const m of relsNow.matchAll(/\bId="rId(\d+)"/g)) {
+          maxRelId = Math.max(maxRelId, Number(m[1]));
+        }
+        const numRel = `<Relationship Id="rId${maxRelId + 1}" Type="${NUM_REL_TYPE}" Target="numbering.xml"/>`;
+        targetZip.file(
+          'word/_rels/document.xml.rels',
+          relsNow.replace('</Relationships>', `  ${numRel}\n</Relationships>`),
+          { createFolders: false },
+        );
+      }
+
+      migratedNodes = migratedNodes.map((n) => replaceNumberingIdsInXml(n, numIdMap));
+      for (let i = 0; i < addedStyleXmls.length; i++) {
+        addedStyleXmls[i] = replaceNumberingIdsInXml(addedStyleXmls[i], numIdMap);
+      }
+    }
+  }
+
+  // Commit migrated styles to word/styles.xml after numId rewriting
+  if (tgtSDomCached?.documentElement && addedStyleXmls.length > 0) {
+    const tgtRoot = tgtSDomCached.documentElement;
+    for (const rawStyle of addedStyleXmls) {
+      const wrapped = rawStyle.includes('xmlns:w=')
+        ? rawStyle
+        : rawStyle.replace(/^<w:style\b/, `<w:style xmlns:w="${W_NS}"`);
+      const parsedStyleDoc = parser.parseFromString(wrapped, 'application/xml');
+      if (parsedStyleDoc.documentElement) {
+        const imported = tgtSDomCached.importNode
+          ? tgtSDomCached.importNode(parsedStyleDoc.documentElement, true)
+          : parsedStyleDoc.documentElement;
+        tgtRoot.appendChild(imported);
+      }
+    }
+    targetZip.file('word/styles.xml', serializer.serializeToString(tgtSDomCached), {
+      createFolders: false,
+    });
+  }
+
+  // 4. Copy theme1.xml if target lacks theme
   if (!targetZip.file('word/theme/theme1.xml') && sourceZip.file('word/theme/theme1.xml')) {
     const themeBytes = await sourceZip.file('word/theme/theme1.xml')!.async('uint8array');
     targetZip.file('word/theme/theme1.xml', themeBytes, { createFolders: false });
@@ -1089,9 +1454,33 @@ export async function migrateCoverResourcesAcrossPackages(
   }
 
   return {
-    coverXmlNodes: migratedNodes,
+    xmlNodes: migratedNodes,
     extraDocNamespaces,
     extraIgnorable,
+  };
+}
+
+/**
+ * Losslessly migrates media, relationships, header/footer fragments, theme, namespaces,
+ * and cover-specific styles from `sourceZip` into `targetZip` with zero rId / filename / styleId collisions.
+ */
+export async function migrateCoverResourcesAcrossPackages(
+  sourceZip: JSZip,
+  targetZip: JSZip,
+  coverXmlNodes: string[],
+): Promise<{
+  coverXmlNodes: string[];
+  extraDocNamespaces: Record<string, string>;
+  extraIgnorable?: string;
+}> {
+  const res = await migratePackageXmlNodes(sourceZip, targetZip, coverXmlNodes, {
+    stylePrefix: 'ArcCover_',
+    preserveNormalStyle: false,
+  });
+  return {
+    coverXmlNodes: res.xmlNodes,
+    extraDocNamespaces: res.extraDocNamespaces,
+    extraIgnorable: res.extraIgnorable,
   };
 }
 

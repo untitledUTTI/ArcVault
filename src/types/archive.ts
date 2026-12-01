@@ -213,10 +213,17 @@ export type WordParagraphRoleKey =
   | 'h3'
   | 'h4'
   | 'h5'
-  | 'h6'
   | 'body'
   | 'bodyIndent'
-  | 'longQuote';
+  | 'longQuote'
+  | 'zhAbstractTitle'
+  | 'zhAbstractBody'
+  | 'zhAbstractKeywords'
+  | 'enAbstractTitle'
+  | 'enAbstractBody'
+  | 'enAbstractKeywords'
+  | 'refAckTitle'
+  | 'refBody';
 
 export type TemplateRoleKey = WordParagraphRoleKey | 'table';
 
