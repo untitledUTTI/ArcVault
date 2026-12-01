@@ -42,14 +42,26 @@ import type {
   DocxStyledRun,
   EditorFormat,
   ExportCoverPolicy,
+  ExportPaperLanguage,
   ExportTemplate,
   LongQuoteConfig,
   LongQuoteOverrideDecision,
   LongQuoteStyleSpec,
+  ResolvedPaperLanguage,
   TableStylePreset,
   WordParagraphRoleKey,
   WordParagraphStyleSpec,
 } from '../../types/archive';
+import {
+  emitTypographyRunsXml,
+  normalizeSmartQuotesAcrossSegments,
+  postProcessOoxmlNodeTypography,
+  resolveBlockQuoteLanguage,
+  resolveBodyTypographyFonts,
+  resolveEffectivePaperLanguage,
+  RPR_CHILD_ORDER,
+  type RunTypographyOptions,
+} from './exportTypography';
 import {
   buildSectPrXml,
   buildTocFieldXml,
@@ -85,6 +97,7 @@ export interface ExportDocxParams {
   tablePresetOverrides?: Record<string, string>;
   longQuoteConfig?: LongQuoteConfig;
   longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+  paperLanguage?: ExportPaperLanguage;
 }
 
 function escapeXml(str: string): string {
@@ -119,46 +132,6 @@ interface InlineFormatFlags {
 }
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-
-// ECMA-376 CT_RPr child element sequence
-const RPR_CHILD_ORDER = [
-  'rStyle',
-  'rFonts',
-  'b',
-  'bCs',
-  'i',
-  'iCs',
-  'caps',
-  'smallCaps',
-  'strike',
-  'dstrike',
-  'outline',
-  'shadow',
-  'emboss',
-  'imprint',
-  'noProof',
-  'snapToGrid',
-  'vanish',
-  'webHidden',
-  'color',
-  'spacing',
-  'w',
-  'kern',
-  'position',
-  'sz',
-  'szCs',
-  'highlight',
-  'u',
-  'effect',
-  'bdr',
-  'shd',
-  'fitText',
-  'vertAlign',
-  'rtl',
-  'cs',
-  'em',
-  'lang',
-];
 
 /**
  * Safely merges Markdown/LaTeX inline formatting flags (<w:b/>, <w:i/>, <w:strike/>)
@@ -349,6 +322,43 @@ function buildCharRPrLookup(
   return out;
 }
 
+function normalizeInlineTextPreservingTokens(
+  content: string,
+  format: EditorFormat,
+): string {
+  const tokens = tokenizeInlineContent(content, format);
+  if (tokens.length === 0) return content;
+  const segs = tokens.map((t) => ({
+    text:
+      t.kind === 'text'
+        ? t.text
+        : t.kind === 'math'
+          ? `$${t.latex}$`
+          : t.kind === 'citation'
+            ? t.placeholder
+            : `[^fn${t.id}]`,
+    convertible: t.kind === 'text',
+  }));
+  const normalized = normalizeSmartQuotesAcrossSegments(segs, format);
+  return tokens
+    .map((t, i) => {
+      if (t.kind === 'math') return `$${t.latex}$`;
+      if (t.kind === 'citation') return t.placeholder;
+      if (t.kind === 'footnote') return `[^fn${t.id}]`;
+      const inner = normalized[i] ?? t.text;
+      if (format === 'markdown') {
+        if (t.fmt.bold) return `**${inner}**`;
+        if (t.fmt.strike) return `~~${inner}~~`;
+        if (t.fmt.italic) return `*${inner}*`;
+      } else if (format === 'latex') {
+        if (t.fmt.bold) return `\\textbf{${inner}}`;
+        if (t.fmt.italic) return `\\textit{${inner}}`;
+      }
+      return inner;
+    })
+    .join('');
+}
+
 function renderStyledInlineToOoxml(
   content: string,
   format: EditorFormat,
@@ -356,6 +366,7 @@ function renderStyledInlineToOoxml(
   originalRuns: DocxStyledRun[],
   defaultRPrXml?: string,
   hasFootnotesPart = true,
+  typographyOpts?: RunTypographyOptions,
 ): string {
   const tokens = tokenizeInlineContent(content, format);
   if (tokens.length === 0) {
@@ -363,6 +374,12 @@ function renderStyledInlineToOoxml(
   }
 
   // Reconstruct flat plain string of all inline tokens so char offsets align with originalRuns
+  const origLengths = tokens.map((t) => {
+    if (t.kind === 'text') return t.text.length;
+    if (t.kind === 'math') return t.latex.length + 2;
+    if (t.kind === 'citation') return t.placeholder.length;
+    return `[^fn${t.id}]`.length;
+  });
   const flatStr = tokens
     .map((t) => {
       if (t.kind === 'text') return t.text;
@@ -373,26 +390,59 @@ function renderStyledInlineToOoxml(
     .join('');
 
   const charRPr = buildCharRPrLookup(originalRuns, flatStr, defaultRPrXml);
+
+  if (typographyOpts?.quoteLang) {
+    const normalizedSegs = normalizeSmartQuotesAcrossSegments(
+      tokens.map((t) => ({
+        text:
+          t.kind === 'text'
+            ? t.text
+            : t.kind === 'math'
+              ? `$${t.latex}$`
+              : t.kind === 'citation'
+                ? t.placeholder
+                : `[^fn${t.id}]`,
+        convertible: t.kind === 'text',
+      })),
+      format,
+    );
+    for (let k = 0; k < tokens.length; k++) {
+      const tok = tokens[k];
+      if (tok.kind === 'text') {
+        tok.text = normalizedSegs[k] ?? tok.text;
+      }
+    }
+  }
+
   let cursor = 0;
   let xml = '';
 
-  for (const tok of tokens) {
+  for (let tokIdx = 0; tokIdx < tokens.length; tokIdx++) {
+    const tok = tokens[tokIdx];
+    const origLen = origLengths[tokIdx];
     if (tok.kind === 'math') {
-      cursor += tok.latex.length + 2;
+      cursor += origLen;
       xml += latexToOmmlXml(tok.latex, false);
       continue;
     }
     if (tok.kind === 'citation') {
-      cursor += tok.placeholder.length;
+      cursor += origLen;
       if (citationMap.has(tok.placeholder)) {
-        xml += citationMap.get(tok.placeholder)!.rawXml;
+        const rawCitXml = citationMap.get(tok.placeholder)!.rawXml;
+        xml += typographyOpts
+          ? postProcessOoxmlNodeTypography(rawCitXml, {
+              ...typographyOpts,
+              normalizeQuotes: false,
+              quoteWesternFont: typographyOpts.diacriticWesternFont,
+            })
+          : rawCitXml;
       } else {
         xml += makeRunXml(tok.placeholder, defaultRPrXml);
       }
       continue;
     }
     if (tok.kind === 'footnote') {
-      cursor += `[^fn${tok.id}]`.length;
+      cursor += origLen;
       if (hasFootnotesPart) {
         xml += `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${escapeXml(tok.id)}"/></w:r>`;
       } else {
@@ -401,21 +451,33 @@ function renderStyledInlineToOoxml(
       continue;
     }
 
+    if (tok.text.length === 0) {
+      cursor += origLen;
+      continue;
+    }
+
     // Group contiguous characters sharing identical merged <w:rPr>
+    const maxOffset = Math.max(0, origLen - 1);
     let segStart = 0;
     let curRPr = mergeRPrXml(charRPr[cursor] ?? defaultRPrXml, tok.fmt);
     for (let i = 1; i <= tok.text.length; i++) {
       const nextRPr =
         i < tok.text.length
-          ? mergeRPrXml(charRPr[cursor + i] ?? defaultRPrXml, tok.fmt)
+          ? mergeRPrXml(
+              charRPr[cursor + Math.min(i, maxOffset)] ?? defaultRPrXml,
+              tok.fmt,
+            )
           : '__END__';
       if (nextRPr !== curRPr) {
-        xml += makeRunXml(tok.text.slice(segStart, i), curRPr || undefined);
+        const segText = tok.text.slice(segStart, i);
+        xml += typographyOpts
+          ? emitTypographyRunsXml(segText, curRPr || undefined, typographyOpts)
+          : makeRunXml(segText, curRPr || undefined);
         segStart = i;
         curRPr = nextRPr;
       }
     }
-    cursor += tok.text.length;
+    cursor += origLen;
   }
 
   return xml || makeRunXml('', defaultRPrXml);
@@ -557,6 +619,7 @@ function patchOriginalTableXml(
   format: EditorFormat,
   citationMap: Map<string, CitationSidecarEntry>,
   hasFootnotesPart = true,
+  typographyOpts?: RunTypographyOptions,
 ): string | null {
   try {
     const parser = new DOMParser();
@@ -675,6 +738,7 @@ function patchOriginalTableXml(
           [],
           firstRPrXml,
           hasFootnotesPart,
+          typographyOpts,
         );
         const newPDoc = parser.parseFromString(
           `<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${pPrXml}${newRunsXml}</w:p>`,
@@ -751,6 +815,8 @@ function buildBlockXml(params: {
   semanticRole?: WordParagraphRoleKey;
   sourceRefTemplate?: DocxBlockStyleEntry;
   onPreservedSourceRef?: () => void;
+  resolvedPaperLang: ResolvedPaperLanguage;
+  bodyFonts: { westernFont: string; eastAsiaFont?: string };
 }): string {
   const {
     block,
@@ -783,10 +849,31 @@ function buildBlockXml(params: {
     semanticRole,
     sourceRefTemplate,
     onPreservedSourceRef,
+    resolvedPaperLang,
+    bodyFonts,
   } = params;
 
   const wordTpl = exportTemplate?.kind === 'word' ? exportTemplate.word : undefined;
   const hasWordTemplate = Boolean(wordTpl);
+
+  const quoteLang = resolveBlockQuoteLanguage(resolvedPaperLang, semanticRole);
+  const isHeading = block.kind === 'heading';
+  let headingWesternFont: string | undefined;
+  if (isHeading && block.headingLevel && wordTpl) {
+    const hRole = `h${Math.min(5, Math.max(1, block.headingLevel))}` as WordParagraphRoleKey;
+    const hSpec = wordTpl.roleStyles[hRole];
+    headingWesternFont = hSpec?.fontAscii || hSpec?.fontHAnsi;
+  }
+  const typographyOpts: RunTypographyOptions = {
+    quoteLang,
+    quoteWesternFont: headingWesternFont || bodyFonts.westernFont,
+    quoteEastAsiaFont: bodyFonts.eastAsiaFont,
+    diacriticWesternFont: isHeading
+      ? headingWesternFont || bodyFonts.westernFont
+      : bodyFonts.westernFont,
+    preferRunWesternForQuotes: isHeading,
+    preferRunWesternForDiacritics: isHeading,
+  };
 
   if (block.kind === 'page-break') {
     if (mode === 'clean' && matched?.kind === 'page-break' && matched.rawXml) {
@@ -858,6 +945,7 @@ function buildBlockXml(params: {
             [],
             defaultRPrXml,
             hasFootnotesPart,
+            typographyOpts,
           ),
       });
     }
@@ -869,6 +957,7 @@ function buildBlockXml(params: {
         format,
         citationMap,
         hasFootnotesPart,
+        typographyOpts,
       );
       if (tplPatched) return tplPatched;
     }
@@ -880,7 +969,10 @@ function buildBlockXml(params: {
         matched.rawXml.includes('<w:tblPr') &&
         matched.rawXml.includes('<w:tblGrid')
       ) {
-        return matched.rawXml;
+        return postProcessOoxmlNodeTypography(matched.rawXml, {
+          ...typographyOpts,
+          normalizeQuotes: Boolean(quoteLang),
+        });
       }
       const patched = patchOriginalTableXml(
         matched.rawXml,
@@ -888,6 +980,7 @@ function buildBlockXml(params: {
         format,
         citationMap,
         hasFootnotesPart,
+        typographyOpts,
       );
       if (patched) return patched;
     }
@@ -904,7 +997,7 @@ function buildBlockXml(params: {
           `<w:tr>${row
             .map(
               (cell) =>
-                `<w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders></w:tcPr><w:p>${renderStyledInlineToOoxml(cell, format, citationMap, [], undefined, hasFootnotesPart)}</w:p></w:tc>`,
+                `<w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tcBorders></w:tcPr><w:p>${renderStyledInlineToOoxml(cell, format, citationMap, [], undefined, hasFootnotesPart, typographyOpts)}</w:p></w:tc>`,
             )
             .join('')}</w:tr>`,
       )
@@ -930,7 +1023,10 @@ function buildBlockXml(params: {
     matched.originalBlockText === block.trimmed
   ) {
     if (preserveSourceRef) onPreservedSourceRef?.();
-    return matched.rawXml;
+    return postProcessOoxmlNodeTypography(matched.rawXml, {
+      ...typographyOpts,
+      normalizeQuotes: Boolean(quoteLang),
+    });
   }
 
   // 4. Resolve paragraph properties (<w:pPr>) & dominant run properties (<w:rPr>)
@@ -1054,18 +1150,24 @@ function buildBlockXml(params: {
 
   // 5. Redline Track Changes Mode (<w:ins> / <w:del> with inherited <w:rPr>)
   if (mode === 'redline' && redlineBaseline !== undefined && redlineBaseline !== block.trimmed) {
-    const cleanBase = redlineBaseline
+    const cleanBaseRaw = redlineBaseline
       .replace(/^(#{1,6})\s+/, '')
       .replace(/^\\(?:section|subsection|subsubsection)\{(.+)\}$/s, '$1')
       .trim();
-    const hasCjk = /[\u4e00-\u9fff]/.test(cleanBase + block.content);
+    const cleanBase = quoteLang
+      ? normalizeInlineTextPreservingTokens(cleanBaseRaw, format)
+      : cleanBaseRaw;
+    const redlineContent = quoteLang
+      ? normalizeInlineTextPreservingTokens(block.content, format)
+      : block.content;
+    const hasCjk = /[\u4e00-\u9fff]/.test(cleanBase + redlineContent);
     const parts = hasCjk
-      ? diffChars(cleanBase, block.content)
-      : diffWordsWithSpace(cleanBase, block.content);
+      ? diffChars(cleanBase, redlineContent)
+      : diffWordsWithSpace(cleanBase, redlineContent);
     const revRuns = parts
       .map((p) => {
         if (p.added) {
-          return `<w:ins w:id="${nextRevId()}" w:author="${escapeXml(author)}" w:date="${nowIso}">${makeRunXml(p.value, defaultRPr)}</w:ins>`;
+          return `<w:ins w:id="${nextRevId()}" w:author="${escapeXml(author)}" w:date="${nowIso}">${emitTypographyRunsXml(p.value, defaultRPr, typographyOpts)}</w:ins>`;
         }
         if (p.removed) {
           const rPr = defaultRPr || '';
@@ -1078,6 +1180,7 @@ function buildBlockXml(params: {
           originalRuns,
           defaultRPr,
           hasFootnotesPart,
+          typographyOpts,
         );
       })
       .join('');
@@ -1092,6 +1195,7 @@ function buildBlockXml(params: {
     originalRuns,
     defaultRPr,
     hasFootnotesPart,
+    typographyOpts,
   );
   return `<w:p>${pPr}${runsXml}</w:p>`;
 }
@@ -1277,8 +1381,10 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     tablePresetOverrides,
     longQuoteConfig,
     longQuoteOverrides,
+    paperLanguage = 'auto',
   } = params;
 
+  const resolvedPaperLang = resolveEffectivePaperLanguage(paperLanguage, bodyText, format);
   const wordTemplate = exportTemplate?.kind === 'word' ? exportTemplate.word : undefined;
   const usingTemplateBase = Boolean(wordTemplate && templateBaseDocxBase64);
   const effectiveBaseB64 = usingTemplateBase ? templateBaseDocxBase64 : baseDocxBase64;
@@ -1384,6 +1490,8 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
   const alignedSidecar = effectiveStyleSidecar
     ? alignBlocksToSidecar(parsedBlocks, effectiveStyleSidecar.blocks)
     : [];
+
+  const bodyFonts = await resolveBodyTypographyFonts(zip, wordTemplate, effectiveStyleSidecar);
 
   let sourceRefTemplate: DocxBlockStyleEntry | undefined;
   if (effectiveStyleSidecar?.blocks.length) {
@@ -1573,6 +1681,8 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       onUsedCustomLongQuoteStyle: () => {
         usedCustomLongQuoteStyle = true;
       },
+      resolvedPaperLang,
+      bodyFonts,
     });
     if (xml) {
       if (didPreserveRef) preservedRefPartIndices.push(bodyXmlParts.length);

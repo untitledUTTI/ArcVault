@@ -360,6 +360,9 @@ export type LongQuoteOverrideDecision = 'include' | 'exclude';
 
 export type ExportCoverPolicy = 'source-cover' | 'template-cover' | 'none';
 
+export type ExportPaperLanguage = 'auto' | 'zh' | 'en';
+export type ResolvedPaperLanguage = 'zh' | 'en';
+
 export interface DocxStyledRun {
   text: string;
   rPrXml?: string;
@@ -592,6 +595,8 @@ export interface ArchiveDocument {
   tablePresetOverrides?: Record<string, string>;
   /** Per-paragraph long-quote confirmation overrides keyed by deterministic FNV-1a paragraph key */
   longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+  /** Export paper language preference ('auto' | 'zh' | 'en') for quote & typography rules */
+  exportPaperLanguage?: ExportPaperLanguage;
   /** Integrity & seal state */
   isSealed: boolean;
   sealedHash?: string;

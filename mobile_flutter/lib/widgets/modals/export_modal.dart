@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/document_layout_engine.dart';
+import '../../core/export_typography.dart';
 import '../../core/table_quote_engine.dart';
 import '../../models/archive_models.dart';
 import '../../state/app_controller.dart';
@@ -41,6 +42,7 @@ class _ExportModalState extends State<ExportModal> {
   String? _selectedWordTplId;
   String? _selectedLatexTplId;
   late ExportCoverPolicy _coverPolicy;
+  late ExportPaperLanguage _paperLanguage;
   bool _coreExpanded = false;
   bool _allParagraphsExpanded = false;
   String _paraSearch = '';
@@ -60,6 +62,7 @@ class _ExportModalState extends State<ExportModal> {
     _coverPolicy = (doc?.coverXmlNodes.isNotEmpty ?? false)
         ? ExportCoverPolicy.sourceCover
         : ExportCoverPolicy.none;
+    _paperLanguage = doc?.exportPaperLanguage ?? ExportPaperLanguage.auto;
     _selectedWordTplId = doc?.defaultExportTemplateId;
     _selectedLatexTplId = doc?.defaultExportTemplateId;
     _tableOverrides = Map<String, String>.from(doc?.tablePresetOverrides ?? const {});
@@ -239,6 +242,7 @@ class _ExportModalState extends State<ExportModal> {
             : null,
         tablePresetOverrides: isWord ? _tableOverrides : null,
         longQuoteOverrides: needsQuotes ? _quoteOverrides : null,
+        paperLanguage: isWord ? _paperLanguage : null,
       );
       if (ok && mounted) {
         final exportedName = _fullFileName;
@@ -534,6 +538,80 @@ class _ExportModalState extends State<ExportModal> {
                     });
                   },
                 ),
+              ],
+              if (isWord) ...[
+                const SizedBox(height: 12),
+                Builder(builder: (context) {
+                  final detectedLang = doc != null
+                      ? ExportTypography.detectPaperLanguage(
+                          doc.activeText,
+                          doc.activeFormat,
+                        )
+                      : 'zh';
+                  final effectiveLang = _paperLanguage == ExportPaperLanguage.auto
+                      ? detectedLang
+                      : _paperLanguage.wire;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        isZh ? '论文语言与引号规范' : 'Paper Language & Quote Typography',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: t.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      SegmentedButton<ExportPaperLanguage>(
+                        segments: [
+                          ButtonSegment(
+                            value: ExportPaperLanguage.auto,
+                            label: Text(
+                              isZh
+                                  ? '自动(${detectedLang == 'en' ? '英' : '中'})'
+                                  : 'Auto(${detectedLang == 'en' ? 'En' : 'Zh'})',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                          ButtonSegment(
+                            value: ExportPaperLanguage.zh,
+                            label: Text(
+                              isZh ? '中文论文' : 'Chinese',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                          ButtonSegment(
+                            value: ExportPaperLanguage.en,
+                            label: Text(
+                              isZh ? '英文论文' : 'English',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ],
+                        selected: {_paperLanguage},
+                        onSelectionChanged: (s) {
+                          final next = s.first;
+                          setState(() => _paperLanguage = next);
+                          c.updateActiveDocExportOverrides(
+                            exportPaperLanguage: next,
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        effectiveLang == 'en'
+                            ? (isZh
+                                ? '英文模式：正文引号转为手打弯引号（‘’ / “”）并锁定半角西文字体；参考文献注音字母（如 á）匹配模板正文西文字体。'
+                                : 'English mode: body quotes convert to curly quotes locked to half-width Western font; reference diacritics (e.g. á) match body Western font.')
+                            : (isZh
+                                ? '中文模式：正文引号转为手打中文弯引号（‘’ / “”）；参考文献注音字母（如 á）匹配模板正文西文字体。'
+                                : 'Chinese mode: body quotes convert to Chinese curly quotes; reference diacritics (e.g. á) match body Western font.'),
+                        style: TextStyle(fontSize: 11, color: t.textMuted),
+                      ),
+                    ],
+                  );
+                }),
               ],
               if (isWord && docTables.isNotEmpty) ...[
                 const SizedBox(height: 12),

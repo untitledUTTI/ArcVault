@@ -8,6 +8,7 @@ import 'package:xml/xml.dart';
 import '../models/archive_models.dart';
 import 'document_layout_engine.dart';
 import 'export_template_engine.dart';
+import 'export_typography.dart';
 import 'table_quote_engine.dart';
 
 class ParsedSegment {
@@ -2399,8 +2400,10 @@ $buf</cp:coreProperties>''';
   static String? _patchTemplateTableXml(
     String sampleTableXml,
     List<List<String>> editedRows,
-    Map<String, CitationSidecarEntry> citationMap,
-  ) {
+    Map<String, CitationSidecarEntry> citationMap, {
+    RunTypographyOptions? typographyOpts,
+    EditorFormat format = EditorFormat.markdown,
+  }) {
     try {
       final wrapped = sampleTableXml.contains('xmlns:w=')
           ? sampleTableXml
@@ -2461,8 +2464,27 @@ $buf</cp:coreProperties>''';
           }
           final cit = citationMap[cellText];
           final runXml = cit != null
-              ? cit.rawXml
-              : '<w:r>$rPrXml<w:t xml:space="preserve">${_escapeXml(cellText)}</w:t></w:r>';
+              ? (typographyOpts != null
+                  ? ExportTypography.postProcessOoxmlNodeTypography(
+                      cit.rawXml,
+                      normalizeQuotes: false,
+                      opts: RunTypographyOptions(
+                        quoteLang: typographyOpts.quoteLang,
+                        quoteWesternFont: typographyOpts.diacriticWesternFont,
+                        quoteEastAsiaFont: typographyOpts.quoteEastAsiaFont,
+                        diacriticWesternFont: typographyOpts.diacriticWesternFont,
+                      ),
+                    )
+                  : cit.rawXml)
+              : (typographyOpts != null
+                  ? ExportTypography.emitTypographyRunsXml(
+                      typographyOpts.quoteLang != null
+                          ? ExportTypography.normalizeSmartQuotes(cellText, format: format)
+                          : cellText,
+                      rPrXml.isEmpty ? null : rPrXml,
+                      typographyOpts,
+                    )
+                  : '<w:r>$rPrXml<w:t xml:space="preserve">${_escapeXml(cellText)}</w:t></w:r>');
           final newP = XmlDocument.parse('<w:p xmlns:w="$_wNs">$pPrXml$runXml</w:p>').rootElement;
           tcEl.children.add(newP.copy());
         }
@@ -2493,6 +2515,7 @@ $buf</cp:coreProperties>''';
     Map<String, String> tablePresetOverrides = const {},
     LongQuoteConfig? longQuoteConfig,
     Map<String, String> longQuoteOverrides = const {},
+    ExportPaperLanguage paperLanguage = ExportPaperLanguage.auto,
   }) {
     final wordTpl = exportTemplate?.kind == 'word' ? exportTemplate!.word : null;
     final usingTemplateBase = wordTpl != null && templateBaseDocxBytes != null;
@@ -2562,6 +2585,43 @@ $buf</cp:coreProperties>''';
 
     if (wordTpl != null && !usingTemplateBase) {
       _upsertTemplateStylesInFileMap(targetFiles, wordTpl);
+    }
+
+    final resolvedPaperLang = ExportTypography.resolveEffectivePaperLanguage(
+      paperLanguage,
+      bodyText,
+      format,
+    );
+    final bodyFonts = ExportTypography.resolveBodyTypographyFonts(targetFiles, wordTpl);
+
+    RunTypographyOptions typographyOptsForBlock(
+      String? semanticRole, {
+      bool isHeading = false,
+      int? headingLevel,
+    }) {
+      final quoteLang = ExportTypography.resolveBlockQuoteLanguage(
+        resolvedPaperLang,
+        semanticRole,
+      );
+      String? headingWesternFont;
+      if (isHeading && headingLevel != null && wordTpl != null) {
+        final hSpec = wordTpl.roleStyles['h${headingLevel.clamp(1, 5)}'];
+        if (hSpec?.fontAscii != null && hSpec!.fontAscii!.isNotEmpty) {
+          headingWesternFont = hSpec.fontAscii;
+        } else if (hSpec?.fontHAnsi != null && hSpec!.fontHAnsi!.isNotEmpty) {
+          headingWesternFont = hSpec.fontHAnsi;
+        }
+      }
+      return RunTypographyOptions(
+        quoteLang: quoteLang,
+        quoteWesternFont: headingWesternFont ?? bodyFonts.westernFont,
+        quoteEastAsiaFont: bodyFonts.eastAsiaFont,
+        diacriticWesternFont: isHeading
+            ? (headingWesternFont ?? bodyFonts.westernFont)
+            : bodyFonts.westernFont,
+        preferRunWesternForQuotes: isHeading,
+        preferRunWesternForDiacritics: isHeading,
+      );
     }
 
     var docOpenTag = extractDocumentRootTag(origDocXml);
@@ -2741,15 +2801,85 @@ $buf</cp:coreProperties>''';
       }
     }
 
-    String buildRunsWithDefault(String text, String defaultRPr) {
-      final parts = text.split(RegExp(r'(?=\[@(?:zotero|endnote):\d{3}\])|(?<=\])'));
+    String buildRunsWithDefault(
+      String text,
+      String defaultRPr, [
+      RunTypographyOptions? typoOpts,
+    ]) {
+      final rawParts = text.split(RegExp(r'(?=\[@(?:zotero|endnote):\d{3}\])|(?<=\])'));
+      final segs = <({String text, bool convertible, bool isCitation})>[];
+      final protectedRe = RegExp(r'(\$[^$\n]+\$|\[\^fn\d+\])');
+
+      for (final part in rawParts) {
+        if (part.isEmpty) continue;
+        if (citationMap.containsKey(part)) {
+          segs.add((text: part, convertible: false, isCitation: true));
+          continue;
+        }
+        var last = 0;
+        for (final m in protectedRe.allMatches(part)) {
+          if (m.start > last) {
+            segs.add((
+              text: part.substring(last, m.start),
+              convertible: true,
+              isCitation: false,
+            ));
+          }
+          segs.add((
+            text: m.group(0)!,
+            convertible: false,
+            isCitation: false,
+          ));
+          last = m.end;
+        }
+        if (last < part.length) {
+          segs.add((
+            text: part.substring(last),
+            convertible: true,
+            isCitation: false,
+          ));
+        }
+      }
+
+      final normalizedTexts = (typoOpts?.quoteLang != null && segs.isNotEmpty)
+          ? ExportTypography.normalizeSmartQuotesAcrossSegments(
+              segs
+                  .map((s) => (text: s.text, convertible: s.convertible))
+                  .toList(),
+              format: format,
+            )
+          : [for (final s in segs) s.text];
+
       final runs = StringBuffer();
-      for (final part in parts) {
-        final cit = citationMap[part];
-        if (cit != null) {
-          runs.write(cit.rawXml);
-        } else if (part.isNotEmpty) {
-          runs.write('<w:r>$defaultRPr<w:t xml:space="preserve">${_escapeXml(part)}</w:t></w:r>');
+      for (var i = 0; i < segs.length; i++) {
+        final seg = segs[i];
+        final segText = normalizedTexts[i];
+        if (seg.isCitation) {
+          final cit = citationMap[seg.text]!;
+          runs.write(
+            typoOpts != null
+                ? ExportTypography.postProcessOoxmlNodeTypography(
+                    cit.rawXml,
+                    normalizeQuotes: false,
+                    opts: RunTypographyOptions(
+                      quoteLang: typoOpts.quoteLang,
+                      quoteWesternFont: typoOpts.diacriticWesternFont,
+                      quoteEastAsiaFont: typoOpts.quoteEastAsiaFont,
+                      diacriticWesternFont: typoOpts.diacriticWesternFont,
+                    ),
+                  )
+                : cit.rawXml,
+          );
+        } else if (segText.isNotEmpty) {
+          runs.write(
+            typoOpts != null
+                ? ExportTypography.emitTypographyRunsXml(
+                    segText,
+                    defaultRPr.isEmpty ? null : defaultRPr,
+                    typoOpts,
+                  )
+                : '<w:r>$defaultRPr<w:t xml:space="preserve">${_escapeXml(segText)}</w:t></w:r>',
+          );
         }
       }
       return runs.toString();
@@ -2803,10 +2933,17 @@ $buf</cp:coreProperties>''';
 
     if (mode == 'redline' && baselineText != null) {
       final redlineBuf = StringBuffer();
-      final baseMd = (format == EditorFormat.latex ? latexToMarkdown(baselineText) : baselineText)
+      final redlineTypo = typographyOptsForBlock(null);
+      final baseMdRaw = (format == EditorFormat.latex ? latexToMarkdown(baselineText) : baselineText)
           .replaceAll(insertionAnchorToken, '');
+      final baseMd = redlineTypo.quoteLang != null
+          ? ExportTypography.normalizeSmartQuotes(baseMdRaw, format: format)
+          : baseMdRaw;
+      final normMd = redlineTypo.quoteLang != null
+          ? ExportTypography.normalizeSmartQuotes(normalizedMd, format: format)
+          : normalizedMd;
       final dmp = DiffMatchPatch();
-      final diffs = dmp.diff(baseMd, normalizedMd);
+      final diffs = dmp.diff(baseMd, normMd);
       dmp.diffCleanupSemantic(diffs);
       final now = DateTime.now()
           .toUtc()
@@ -2815,15 +2952,16 @@ $buf</cp:coreProperties>''';
       var revId = 100;
       redlineBuf.write('<w:p>');
       for (final d in diffs) {
-        final txt = _escapeXml(d.text.replaceAll('\n', ' '));
+        final rawSeg = d.text.replaceAll('\n', ' ');
+        final txt = _escapeXml(rawSeg);
         if (d.operation == DIFF_DELETE) {
           redlineBuf.write(
               '<w:del w:id="${revId++}" w:author="${_escapeXml(author)}" w:date="$now"><w:r><w:delText xml:space="preserve">$txt</w:delText></w:r></w:del>');
         } else if (d.operation == DIFF_INSERT) {
           redlineBuf.write(
-              '<w:ins w:id="${revId++}" w:author="${_escapeXml(author)}" w:date="$now"><w:r><w:t xml:space="preserve">$txt</w:t></w:r></w:ins>');
+              '<w:ins w:id="${revId++}" w:author="${_escapeXml(author)}" w:date="$now">${ExportTypography.emitTypographyRunsXml(rawSeg, null, redlineTypo)}</w:ins>');
         } else {
-          redlineBuf.write('<w:r><w:t xml:space="preserve">$txt</w:t></w:r>');
+          redlineBuf.write(ExportTypography.emitTypographyRunsXml(rawSeg, null, redlineTypo));
         }
       }
       redlineBuf.write('</w:p>');
@@ -2875,12 +3013,14 @@ $buf</cp:coreProperties>''';
           final activePreset =
               effectivePresetId != null ? tablePresetMap[effectivePresetId] : null;
 
+          final tableTypo = typographyOptsForBlock(null);
           if (activePreset != null) {
             usedTablePresets[activePreset.id] = activePreset;
             bodyParts.add(TableQuoteEngine.buildStyledTableXml(
               rows: tableRows,
               preset: activePreset,
-              renderCellInline: buildRunsWithDefault,
+              renderCellInline: (cellText, defaultRPr) =>
+                  buildRunsWithDefault(cellText, defaultRPr, tableTypo),
             ));
             continue;
           }
@@ -2888,8 +3028,13 @@ $buf</cp:coreProperties>''';
           if (!preserveSource &&
               wordTpl?.tableSampleXml != null &&
               wordTpl!.tableSampleXml!.isNotEmpty) {
-            final patched =
-                _patchTemplateTableXml(wordTpl.tableSampleXml!, tableRows, citationMap);
+            final patched = _patchTemplateTableXml(
+              wordTpl.tableSampleXml!,
+              tableRows,
+              citationMap,
+              typographyOpts: tableTypo,
+              format: format,
+            );
             if (patched != null) {
               bodyParts.add(patched);
               continue;
@@ -2903,7 +3048,7 @@ $buf</cp:coreProperties>''';
               : '';
           final trs = tableRows
               .map((row) =>
-                  '<w:tr>${row.map((c) => '<w:tc><w:p>${buildRunsWithDefault(c, '')}</w:p></w:tc>').join()}</w:tr>')
+                  '<w:tr>${row.map((c) => '<w:tc><w:p>${buildRunsWithDefault(c, '', tableTypo)}</w:p></w:tc>').join()}</w:tr>')
               .join();
           bodyParts.add(
               '<w:tbl><w:tblPr>$tblStyle<w:tblW w:w="5000" w:type="pct"/></w:tblPr>$tblGrid$trs</w:tbl>');
@@ -2921,24 +3066,37 @@ $buf</cp:coreProperties>''';
           final pPr = resolved.pPr.isNotEmpty
               ? resolved.pPr
               : '<w:pPr><w:pStyle w:val="Heading$lvl"/></w:pPr>';
-          bodyParts.add('<w:p>$pPr${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
+          final hTypo = typographyOptsForBlock(
+            semanticRole,
+            isHeading: true,
+            headingLevel: lvl,
+          );
+          bodyParts.add('<w:p>$pPr${buildRunsWithDefault(blk.content, resolved.rPr, hTypo)}</w:p>');
           continue;
         }
 
         if (semanticRole == 'refBody' && sourceRefTemplate != null) {
+          final refTypo = typographyOptsForBlock('refBody');
           final exact = sourceRefByExactText[blk.content.trim()];
           if (exact != null && exact.rawXml.isNotEmpty) {
             preservedRefPartIndices.add(bodyParts.length);
-            bodyParts.add(exact.rawXml);
+            bodyParts.add(
+              ExportTypography.postProcessOoxmlNodeTypography(
+                exact.rawXml,
+                normalizeQuotes: false,
+                opts: refTypo,
+              ),
+            );
             continue;
           }
           final refPPr = sourceRefTemplate.pPrXml ?? '';
           final refRPr = sourceRefTemplate.dominantRPrXml ?? '';
           preservedRefPartIndices.add(bodyParts.length);
-          bodyParts.add('<w:p>$refPPr${buildRunsWithDefault(blk.content, refRPr)}</w:p>');
+          bodyParts.add('<w:p>$refPPr${buildRunsWithDefault(blk.content, refRPr, refTypo)}</w:p>');
           continue;
         }
 
+        final paraTypo = typographyOptsForBlock(semanticRole);
         final isEffectiveLongQuote = longQuoteAnalysis != null
             ? longQuoteAnalysis.effectiveBlockIndices.contains(idx)
             : (effectiveLongQuoteConfig != null && !effectiveLongQuoteConfig.enabled
@@ -2950,7 +3108,7 @@ $buf</cp:coreProperties>''';
           final tplQuote = preferTpl ? specXmlForRole('longQuote') : (pPr: '', rPr: '');
           if (tplQuote.pPr.isNotEmpty || tplQuote.rPr.isNotEmpty) {
             bodyParts.add(
-                '<w:p>${tplQuote.pPr}${buildRunsWithDefault(blk.content, tplQuote.rPr)}</w:p>');
+                '<w:p>${tplQuote.pPr}${buildRunsWithDefault(blk.content, tplQuote.rPr, paraTypo)}</w:p>');
           } else if (effectiveLongQuoteConfig != null) {
             usedCustomLongQuoteStyle = true;
             final qPPr = TableQuoteEngine.synthesizeLongQuotePPrXml(
@@ -2959,11 +3117,11 @@ $buf</cp:coreProperties>''';
             );
             final qRPr =
                 TableQuoteEngine.synthesizeLongQuoteRPrXml(effectiveLongQuoteConfig.style);
-            bodyParts.add('<w:p>$qPPr${buildRunsWithDefault(blk.content, qRPr)}</w:p>');
+            bodyParts.add('<w:p>$qPPr${buildRunsWithDefault(blk.content, qRPr, paraTypo)}</w:p>');
           } else {
             final resolved = specXmlForRoles(['bodyIndent', 'body']);
             bodyParts.add(
-                '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
+                '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr, paraTypo)}</w:p>');
           }
           continue;
         }
@@ -2994,13 +3152,13 @@ $buf</cp:coreProperties>''';
           };
           final resolved = specXmlForRoles(roleChain);
           bodyParts.add(
-              '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
+              '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr, paraTypo)}</w:p>');
           continue;
         }
 
         final resolved = specXmlForRoles(['bodyIndent', 'body']);
         bodyParts.add(
-            '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr)}</w:p>');
+            '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr, paraTypo)}</w:p>');
       }
     }
 

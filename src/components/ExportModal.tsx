@@ -23,10 +23,12 @@ import {
   extractDocumentTables,
   getAllTableStylePresets,
 } from '../core/ooxml/tableQuoteEngine';
+import { detectPaperLanguage } from '../core/ooxml/exportTypography';
 import type {
   ArchiveDocument,
   DocxCoreProperties,
   ExportCoverPolicy,
+  ExportPaperLanguage,
   ExportTemplate,
   LongQuoteConfig,
   LongQuoteOverrideDecision,
@@ -53,6 +55,7 @@ interface ExportModalProps {
     patch: {
       tablePresetOverrides?: Record<string, string>;
       longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+      exportPaperLanguage?: ExportPaperLanguage;
     },
   ) => void;
   onConfirmExport: (opts: {
@@ -64,6 +67,7 @@ interface ExportModalProps {
     corePropertiesOverride?: DocxCoreProperties;
     tablePresetOverrides?: Record<string, string>;
     longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+    paperLanguage?: ExportPaperLanguage;
   }) => Promise<void> | void;
   onClose: () => void;
 }
@@ -161,6 +165,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [coverPolicy, setCoverPolicy] = useState<ExportCoverPolicy>(() =>
     doc.coverXmlNodes.length > 0 ? 'source-cover' : 'none',
   );
+  const [paperLanguage, setPaperLanguage] = useState<ExportPaperLanguage>(
+    () => doc.exportPaperLanguage ?? 'auto',
+  );
 
   const [coreOpen, setCoreOpen] = useState(false);
   const [coreOverride, setCoreOverride] = useState<DocxCoreProperties>(() => ({
@@ -173,6 +180,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   }));
 
   const activeBodyText = doc.activeFormat === 'markdown' ? doc.markdownText : doc.latexText;
+
+  const detectedPaperLang = useMemo(
+    () => detectPaperLanguage(activeBodyText, doc.activeFormat),
+    [activeBodyText, doc.activeFormat],
+  );
+  const effectivePaperLang = paperLanguage === 'auto' ? detectedPaperLang : paperLanguage;
 
   const docTables = useMemo(
     () => extractDocumentTables(activeBodyText, doc.activeFormat),
@@ -308,6 +321,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         corePropertiesOverride: isWordMode ? cleanedCore : undefined,
         tablePresetOverrides: isWordMode ? tableOverrides : undefined,
         longQuoteOverrides: needsQuoteConfirmStep ? quoteOverrides : undefined,
+        paperLanguage: isWordMode ? paperLanguage : undefined,
       });
     } finally {
       setExporting(false);
@@ -584,6 +598,61 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+              )}
+
+              {/* Paper Language & Smart-Quote Width Selector for Word Export */}
+              {isWordMode && (
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                    {isZh ? '论文语言与引号规范' : 'Paper Language & Quote Typography'}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                    {(
+                      [
+                        {
+                          id: 'auto' as ExportPaperLanguage,
+                          zh: `自动识别 (${detectedPaperLang === 'en' ? '英文' : '中文'})`,
+                          en: `Auto (${detectedPaperLang === 'en' ? 'English' : 'Chinese'})`,
+                        },
+                        {
+                          id: 'zh' as ExportPaperLanguage,
+                          zh: '中文论文',
+                          en: 'Chinese',
+                        },
+                        {
+                          id: 'en' as ExportPaperLanguage,
+                          zh: '英文论文',
+                          en: 'English',
+                        },
+                      ]
+                    ).map((opt) => {
+                      const active = paperLanguage === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          className={`arc-btn ${active ? 'arc-btn-primary' : ''}`}
+                          style={{ fontSize: 11.5, height: 30 }}
+                          onClick={() => {
+                            setPaperLanguage(opt.id);
+                            onUpdateDocExportOverrides?.(doc.id, { exportPaperLanguage: opt.id });
+                          }}
+                        >
+                          {isZh ? opt.zh : opt.en}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.45 }}>
+                    {effectivePaperLang === 'en'
+                      ? isZh
+                        ? '英文模式：正文单/双引号将转为手打弯引号（‘’ / “”）并强制使用半角西文字体；参考文献中带注音作者字母（如 á）将自动匹配模板正文西文字体。'
+                        : 'English mode: body quotes convert to typographic curly quotes (‘’ / “”) locked to Western half-width font; accented letters (e.g. á) in references lock to template body Western font.'
+                      : isZh
+                        ? '中文模式：正文单/双引号将转为手打中文弯引号（‘’ / “”）；参考文献中带注音作者字母（如 á）将自动匹配模板正文西文字体。'
+                        : 'Chinese mode: body quotes convert to Chinese typographic curly quotes (‘’ / “”); accented letters (e.g. á) in references lock to template body Western font.'}
+                  </div>
                 </div>
               )}
 

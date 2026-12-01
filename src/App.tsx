@@ -214,6 +214,7 @@ import type {
   DocxSectionBreakType,
   EditorFormat,
   ExportCoverPolicy,
+  ExportPaperLanguage,
   ExportTemplate,
   HapticPattern,
   LinkedAsset,
@@ -2005,6 +2006,7 @@ export function App() {
       patch: {
         tablePresetOverrides?: Record<string, string>;
         longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+        exportPaperLanguage?: ExportPaperLanguage;
       },
     ) => {
       setDocuments((prev) =>
@@ -2017,6 +2019,9 @@ export function App() {
                   : {}),
                 ...(patch.longQuoteOverrides !== undefined
                   ? { longQuoteOverrides: patch.longQuoteOverrides }
+                  : {}),
+                ...(patch.exportPaperLanguage !== undefined
+                  ? { exportPaperLanguage: patch.exportPaperLanguage }
                   : {}),
               }
             : d,
@@ -2198,12 +2203,14 @@ export function App() {
     corePropertiesOverride?: DocxCoreProperties;
     tablePresetOverrides?: Record<string, string>;
     longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
+    paperLanguage?: ExportPaperLanguage;
   }) => {
     if (!activeDoc) return;
     let syncedDoc = syncDocFormatsIfDirty(activeDoc);
     if (
       opts.tablePresetOverrides !== undefined ||
-      opts.longQuoteOverrides !== undefined
+      opts.longQuoteOverrides !== undefined ||
+      opts.paperLanguage !== undefined
     ) {
       syncedDoc = {
         ...syncedDoc,
@@ -2212,6 +2219,9 @@ export function App() {
           : {}),
         ...(opts.longQuoteOverrides !== undefined
           ? { longQuoteOverrides: opts.longQuoteOverrides }
+          : {}),
+        ...(opts.paperLanguage !== undefined
+          ? { exportPaperLanguage: opts.paperLanguage }
           : {}),
       };
     }
@@ -2323,6 +2333,7 @@ export function App() {
         tablePresetOverrides: opts.tablePresetOverrides ?? syncedDoc.tablePresetOverrides,
         longQuoteConfig,
         longQuoteOverrides: opts.longQuoteOverrides ?? syncedDoc.longQuoteOverrides,
+        paperLanguage: opts.paperLanguage ?? syncedDoc.exportPaperLanguage ?? 'auto',
       });
       mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     }

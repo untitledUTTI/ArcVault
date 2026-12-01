@@ -1305,6 +1305,21 @@ enum ExportCoverPolicy {
       );
 }
 
+enum ExportPaperLanguage {
+  auto('auto'),
+  zh('zh'),
+  en('en');
+
+  const ExportPaperLanguage(this.wire);
+  final String wire;
+
+  static ExportPaperLanguage fromWire(String? raw) =>
+      ExportPaperLanguage.values.firstWhere(
+        (e) => e.wire == raw,
+        orElse: () => ExportPaperLanguage.auto,
+      );
+}
+
 class ExportTemplate {
   const ExportTemplate({
     required this.id,
@@ -2098,6 +2113,7 @@ class ArchiveDocument {
     this.defaultExportTemplateId,
     this.tablePresetOverrides = const {},
     this.longQuoteOverrides = const {},
+    this.exportPaperLanguage = ExportPaperLanguage.auto,
     this.isSealed = false,
     this.sealedHash,
     this.sealedAt,
@@ -2134,6 +2150,7 @@ class ArchiveDocument {
   final String? defaultExportTemplateId;
   final Map<String, String> tablePresetOverrides;
   final Map<String, String> longQuoteOverrides;
+  final ExportPaperLanguage exportPaperLanguage;
   final bool isSealed;
   final String? sealedHash;
   final String? sealedAt;
@@ -2174,6 +2191,7 @@ class ArchiveDocument {
     String? defaultExportTemplateId,
     Map<String, String>? tablePresetOverrides,
     Map<String, String>? longQuoteOverrides,
+    ExportPaperLanguage? exportPaperLanguage,
     bool? isSealed,
     String? sealedHash,
     bool clearSealedHash = false,
@@ -2216,6 +2234,7 @@ class ArchiveDocument {
       defaultExportTemplateId: defaultExportTemplateId ?? this.defaultExportTemplateId,
       tablePresetOverrides: tablePresetOverrides ?? this.tablePresetOverrides,
       longQuoteOverrides: longQuoteOverrides ?? this.longQuoteOverrides,
+      exportPaperLanguage: exportPaperLanguage ?? this.exportPaperLanguage,
       isSealed: isSealed ?? this.isSealed,
       sealedHash: clearSealedHash ? null : (sealedHash ?? this.sealedHash),
       sealedAt: clearSealedAt ? null : (sealedAt ?? this.sealedAt),
@@ -2257,6 +2276,8 @@ class ArchiveDocument {
           'defaultExportTemplateId': defaultExportTemplateId,
         if (tablePresetOverrides.isNotEmpty) 'tablePresetOverrides': tablePresetOverrides,
         if (longQuoteOverrides.isNotEmpty) 'longQuoteOverrides': longQuoteOverrides,
+        if (exportPaperLanguage != ExportPaperLanguage.auto)
+          'exportPaperLanguage': exportPaperLanguage.wire,
         'isSealed': isSealed,
         if (sealedHash != null) 'sealedHash': sealedHash,
         if (sealedAt != null) 'sealedAt': sealedAt,
@@ -2336,6 +2357,8 @@ class ArchiveDocument {
                   .map((k, v) => MapEntry(k.toString(), v.toString())),
             )
           : const {},
+      exportPaperLanguage:
+          ExportPaperLanguage.fromWire(json['exportPaperLanguage'] as String?),
       isSealed: json['isSealed'] == true,
       sealedHash: json['sealedHash'] as String?,
       sealedAt: json['sealedAt'] as String?,

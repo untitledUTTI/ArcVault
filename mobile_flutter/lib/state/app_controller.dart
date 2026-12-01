@@ -1160,16 +1160,20 @@ class AppController extends ChangeNotifier {
     DocxCoreProperties? corePropertiesOverride,
     Map<String, String>? tablePresetOverrides,
     Map<String, String>? longQuoteOverrides,
+    ExportPaperLanguage? paperLanguage,
   }) async {
     _flushDirtyFormatSyncs(notify: false);
     var doc = activeDoc;
     if (doc == null) return false;
     final isZh = _settings.locale.isZh;
 
-    if (tablePresetOverrides != null || longQuoteOverrides != null) {
+    if (tablePresetOverrides != null ||
+        longQuoteOverrides != null ||
+        paperLanguage != null) {
       doc = doc.copyWith(
         tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
         longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
+        exportPaperLanguage: paperLanguage ?? doc.exportPaperLanguage,
       );
       final idx = _documents.indexWhere((d) => d.id == doc!.id);
       if (idx >= 0) _documents[idx] = doc;
@@ -1286,6 +1290,7 @@ class AppController extends ChangeNotifier {
         tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
         longQuoteConfig: _longQuoteConfig,
         longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
+        paperLanguage: paperLanguage ?? doc.exportPaperLanguage,
       );
       final suffix = mode == 'redline' ? '_redline' : '_with_cover';
       defaultFileName = '$baseStem$suffix.docx';
@@ -1531,6 +1536,7 @@ class AppController extends ChangeNotifier {
   void updateActiveDocExportOverrides({
     Map<String, String>? tablePresetOverrides,
     Map<String, String>? longQuoteOverrides,
+    ExportPaperLanguage? exportPaperLanguage,
   }) {
     final doc = activeDoc;
     if (doc == null) return;
@@ -1539,6 +1545,7 @@ class AppController extends ChangeNotifier {
     _documents[idx] = doc.copyWith(
       tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
       longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
+      exportPaperLanguage: exportPaperLanguage ?? doc.exportPaperLanguage,
     );
     _scheduleAutosave();
     notifyListeners();
