@@ -397,6 +397,84 @@ function parseTocInstrOptions(instr: string): {
   return { minLevel, maxLevel, showPageNumbers, hyperlinks };
 }
 
+function parseTocStyleLevel(
+  styleId: string | undefined,
+  stylesMap: Record<string, DocxStyleDef>,
+): number | undefined {
+  if (!styleId) return undefined;
+  const m1 = styleId.trim().match(/^TOC\s*([1-9])$/i);
+  if (m1) return Number(m1[1]);
+  const sName = stylesMap[styleId]?.name?.trim() ?? '';
+  const m2 = sName.match(/^toc\s*([1-9])$/i);
+  return m2 ? Number(m2[1]) : undefined;
+}
+
+function isTocParagraphStyle(
+  styleId: string | undefined,
+  stylesMap: Record<string, DocxStyleDef>,
+): boolean {
+  return parseTocStyleLevel(styleId, stylesMap) !== undefined;
+}
+
+function isTocHeadingStyle(
+  styleId: string | undefined,
+  stylesMap: Record<string, DocxStyleDef>,
+): boolean {
+  if (!styleId) return false;
+  if (/^TOC\s*Heading$/i.test(styleId.trim())) return true;
+  const sName = stylesMap[styleId]?.name?.trim() ?? '';
+  return /^toc\s*heading$/i.test(sName);
+}
+
+function extractTocOptionsFromElement(root: XmlElement): ReturnType<typeof parseTocInstrOptions> | undefined {
+  const fldSimples = findDescendants(root, 'fldSimple');
+  for (const el of fldSimples) {
+    const instr = getAttr(el, 'instr');
+    if (/^\s*TOC\b/i.test(instr)) {
+      return parseTocInstrOptions(instr);
+    }
+  }
+
+  const stack: Array<{ inResult: boolean; instr: string }> = [];
+  const runs = findDescendants(root, 'r');
+  for (const r of runs) {
+    const fldChar = findDescendant(r, 'fldChar');
+    if (fldChar) {
+      const fType = getAttr(fldChar, 'fldCharType');
+      if (fType === 'begin') {
+        stack.push({ inResult: false, instr: '' });
+        continue;
+      }
+      if (fType === 'separate') {
+        if (stack.length > 0) {
+          stack[stack.length - 1].inResult = true;
+        }
+        continue;
+      }
+      if (fType === 'end') {
+        const frame = stack.pop();
+        if (frame && /^\s*TOC\b/i.test(frame.instr)) {
+          return parseTocInstrOptions(frame.instr);
+        }
+        continue;
+      }
+    }
+
+    if (stack.length > 0 && !stack[stack.length - 1].inResult) {
+      for (const instrEl of findDescendants(r, 'instrText')) {
+        stack[stack.length - 1].instr += instrEl.textContent ?? '';
+      }
+    }
+  }
+
+  for (const frame of stack) {
+    if (/^\s*TOC\b/i.test(frame.instr)) {
+      return parseTocInstrOptions(frame.instr);
+    }
+  }
+  return undefined;
+}
+
 function isCoverLikeText(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
@@ -800,7 +878,8 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
       showPageNumbers: boolean;
       hyperlinks: boolean;
     };
-    hasFieldEnd?: boolean;
+    unclosedTocDepth?: number;
+    fieldDepthDelta?: number;
     paraMarkRevision?: ParaMarkRevision;
     tokens?: ParagraphToken[];
   }
@@ -1001,13 +1080,16 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
       return rChild ? extractRPrXml(rChild) : undefined;
     };
 
-    // Track field code state (Zotero / EndNote / Cross-reference / TOC)
-    let inField = false;
-    let inFieldResult = false;
-    let fieldInstr = '';
-    let fieldResultText = '';
-    let fieldNodesXml: string[] = [];
-    let hasFieldEnd = false;
+    // Track field code state with a proper stack (handles nested TOC -> HYPERLINK -> PAGEREF)
+    interface ComplexFieldFrame {
+      inResult: boolean;
+      instr: string;
+      resultText: string;
+      nodesXml: string[];
+    }
+    const fieldStack: ComplexFieldFrame[] = [];
+    let fieldBeginCount = 0;
+    let fieldEndCount = 0;
     let detectedTocField:
       | { minLevel: number; maxLevel: number; showPageNumbers: boolean; hyperlinks: boolean }
       | undefined;
@@ -1048,57 +1130,66 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
           if (fldChar) {
             const fType = getAttr(fldChar, 'fldCharType');
             if (fType === 'begin') {
-              inField = true;
-              inFieldResult = false;
-              fieldInstr = '';
-              fieldResultText = '';
-              fieldNodesXml = [serializer.serializeToString(child)];
+              fieldBeginCount += 1;
+              fieldStack.push({
+                inResult: false,
+                instr: '',
+                resultText: '',
+                nodesXml: [serializer.serializeToString(child)],
+              });
               continue;
             }
-            if (fType === 'separate' && inField) {
-              inFieldResult = true;
-              fieldNodesXml.push(serializer.serializeToString(child));
+            if (fType === 'separate') {
+              if (fieldStack.length > 0) {
+                const top = fieldStack[fieldStack.length - 1];
+                top.inResult = true;
+                top.nodesXml.push(serializer.serializeToString(child));
+              }
               continue;
             }
             if (fType === 'end') {
-              hasFieldEnd = true;
-              if (!inField) {
+              fieldEndCount += 1;
+              if (fieldStack.length === 0) {
                 continue;
               }
-              fieldNodesXml.push(serializer.serializeToString(child));
-              const rawFieldXml = fieldNodesXml.join('');
-              const upperInstr = fieldInstr.toUpperCase();
-              if (upperInstr.includes('ZOTERO') || upperInstr.includes('EN.CITE')) {
+              const frame = fieldStack.pop()!;
+              frame.nodesXml.push(serializer.serializeToString(child));
+              const upperInstr = frame.instr.toUpperCase();
+              if (/^\s*TOC\b/i.test(upperInstr)) {
+                detectedTocField = parseTocInstrOptions(frame.instr);
+              } else if (fieldStack.length > 0) {
+                const parent = fieldStack[fieldStack.length - 1];
+                parent.nodesXml.push(...frame.nodesXml);
+                if (parent.inResult) {
+                  parent.resultText += frame.resultText;
+                }
+              } else if (upperInstr.includes('ZOTERO') || upperInstr.includes('EN.CITE')) {
+                const rawFieldXml = frame.nodesXml.join('');
                 const provider = upperInstr.includes('ZOTERO') ? 'zotero' : 'endnote';
                 const placeholder = `[@${provider}:${String(citCounter++).padStart(3, '0')}]`;
                 citationsSidecar.push({
                   placeholder,
                   provider,
                   rawXml: rawFieldXml,
-                  displayText: fieldResultText.trim() || placeholder,
+                  displayText: frame.resultText.trim() || placeholder,
                 });
                 pushToken('text', placeholder, { rPrXml, isProtected: true });
-              } else if (/^\s*TOC\b/i.test(upperInstr)) {
-                detectedTocField = parseTocInstrOptions(fieldInstr);
               } else {
-                pushToken('text', fieldResultText || '', { rPrXml });
+                pushToken('text', frame.resultText || '', { rPrXml });
               }
-              inField = false;
-              inFieldResult = false;
-              fieldInstr = '';
-              fieldResultText = '';
-              fieldNodesXml = [];
               continue;
             }
           }
 
-          if (inField) {
-            fieldNodesXml.push(serializer.serializeToString(child));
-            if (!inFieldResult) {
-              const instr = findDescendant(child, 'instrText');
-              if (instr) fieldInstr += instr.textContent ?? '';
+          if (fieldStack.length > 0) {
+            const top = fieldStack[fieldStack.length - 1];
+            top.nodesXml.push(serializer.serializeToString(child));
+            if (!top.inResult) {
+              for (const instr of findDescendants(child, 'instrText')) {
+                top.instr += instr.textContent ?? '';
+              }
             } else {
-              fieldResultText += readPlainRunText(child);
+              top.resultText += readPlainRunText(child);
             }
             continue;
           }
@@ -1192,8 +1283,11 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
 
     processChildren(childElements(pEl));
 
+    const tocFrameIdx = fieldStack.findIndex((f) => /^\s*TOC\b/i.test(f.instr));
     const unclosedTocField =
-      inField && /^\s*TOC\b/i.test(fieldInstr) ? parseTocInstrOptions(fieldInstr) : undefined;
+      tocFrameIdx >= 0 ? parseTocInstrOptions(fieldStack[tocFrameIdx].instr) : undefined;
+    const unclosedTocDepth =
+      tocFrameIdx >= 0 ? fieldStack.length - tocFrameIdx : undefined;
 
     return {
       origIndex,
@@ -1210,7 +1304,8 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
       sectionBreakType,
       detectedTocField,
       unclosedTocField,
-      hasFieldEnd,
+      unclosedTocDepth,
+      fieldDepthDelta: fieldBeginCount - fieldEndCount,
       paraMarkRevision,
       tokens,
     };
@@ -1332,7 +1427,8 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
   };
 
   const intermediateItems: IntermediateBodyItem[] = [];
-  let inMultiParaToc = false;
+  let tocFieldDepth = 0;
+  let inStaticTocRun = false;
 
   for (const child of childElements(bodyNode)) {
     const ln = localName(child);
@@ -1340,35 +1436,18 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     const rawChildXml = takeVerbatimBodyChildXml(child);
 
     if (ln === 'sdt') {
+      inStaticTocRun = false;
       const docPartGallery = findDescendant(child, 'docPartGallery');
       const galleryVal = getAttr(docPartGallery, 'val');
       const isCoverSdt = /cover/i.test(galleryVal);
 
       // Detect TOC SDT via docPartGallery, embedded TOC field instruction, or TOC1..9 paragraph styles
-      let tocOpts: ReturnType<typeof parseTocInstrOptions> | undefined;
-      let hasTocStyle = false;
       const sdtContent = childElements(child).find((c) => localName(c) === 'sdtContent') ?? child;
-      const instrEls = findDescendants(sdtContent, 'instrText');
-      for (const el of instrEls) {
-        const txt = el.textContent ?? '';
-        if (/^\s*TOC\b/i.test(txt)) {
-          tocOpts = parseTocInstrOptions(txt);
-          break;
-        }
-      }
-      if (!tocOpts) {
-        const fldSimples = findDescendants(sdtContent, 'fldSimple');
-        for (const el of fldSimples) {
-          const instr = getAttr(el, 'instr');
-          if (/^\s*TOC\b/i.test(instr)) {
-            tocOpts = parseTocInstrOptions(instr);
-            break;
-          }
-        }
-      }
+      const tocOpts = extractTocOptionsFromElement(sdtContent);
+      let hasTocStyle = false;
       const pStyles = findDescendants(sdtContent, 'pStyle');
       for (const ps of pStyles) {
-        if (/^TOC\s*[1-9]$/i.test(getAttr(ps, 'val'))) {
+        if (isTocParagraphStyle(getAttr(ps, 'val'), stylesMap)) {
           hasTocStyle = true;
           break;
         }
@@ -1387,14 +1466,12 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
           const firstP = sdtParagraphs[0];
           const firstPStyle = getAttr(findDescendant(firstP, 'pStyle'), 'val');
           const firstText = (firstP.textContent ?? '').trim();
-          const hasTocInstrInFirst =
-            findDescendants(firstP, 'instrText').some((el) => /^\s*TOC\b/i.test(el.textContent ?? '')) ||
-            findDescendants(firstP, 'fldSimple').some((el) => /^\s*TOC\b/i.test(getAttr(el, 'instr')));
+          const hasTocInstrInFirst = Boolean(extractTocOptionsFromElement(firstP));
           if (
             !hasTocInstrInFirst &&
-            !/^TOC\s*[1-9]$/i.test(firstPStyle) &&
+            !isTocParagraphStyle(firstPStyle, stylesMap) &&
             firstText.length > 0 &&
-            (/^TOCHeading$/i.test(firstPStyle) ||
+            (isTocHeadingStyle(firstPStyle, stylesMap) ||
               /^(?:\u76ee\s*\u5f55|Contents|Table of Contents)$/i.test(firstText))
           ) {
             const headingIdx = blockIndex++;
@@ -1451,16 +1528,38 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     if (ln === 'p') {
       const idx = blockIndex++;
       const draft = parseParagraphDraft(child, idx, rawChildXml);
-      if (inMultiParaToc) {
-        if (draft.hasFieldEnd) {
-          inMultiParaToc = false;
+      if (tocFieldDepth > 0 && draft.headingLevel === undefined) {
+        tocFieldDepth += draft.fieldDepthDelta ?? 0;
+        if (tocFieldDepth <= 0) {
+          tocFieldDepth = 0;
         }
         bodyRawNodes.push({ localName: ln, rawXml: rawChildXml });
         continue;
       }
+      tocFieldDepth = 0;
       if (draft.unclosedTocField) {
+        inStaticTocRun = false;
         draft.detectedTocField = draft.unclosedTocField;
-        inMultiParaToc = true;
+        tocFieldDepth = Math.max(1, draft.unclosedTocDepth ?? 1);
+      } else if (!draft.detectedTocField && isTocParagraphStyle(draft.pStyleId, stylesMap)) {
+        const lvl = Math.min(6, Math.max(1, parseTocStyleLevel(draft.pStyleId, stylesMap) ?? 3));
+        if (inStaticTocRun) {
+          const prev = intermediateItems[intermediateItems.length - 1];
+          if (prev?.detectedTocField && lvl > prev.detectedTocField.maxLevel) {
+            prev.detectedTocField.maxLevel = lvl;
+          }
+          bodyRawNodes.push({ localName: ln, rawXml: rawChildXml });
+          continue;
+        }
+        inStaticTocRun = true;
+        draft.detectedTocField = {
+          minLevel: 1,
+          maxLevel: Math.max(3, lvl),
+          showPageNumbers: true,
+          hyperlinks: true,
+        };
+      } else {
+        inStaticTocRun = false;
       }
       intermediateItems.push(draft);
       bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: idx });
@@ -1468,6 +1567,7 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     }
 
     if (ln === 'tbl') {
+      inStaticTocRun = false;
       const rows: string[][] = [];
       for (const tr of childElements(child).filter((c) => localName(c) === 'tr')) {
         const rowCells: string[] = [];
@@ -1618,10 +1718,10 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         break;
       }
       if (
-        i > 0 &&
-        isBodyStartText(b.previewText) &&
-        !isFrontMatterDeclarationText(b.previewText) &&
-        !isCoverLikeText(b.previewText)
+        b.kind === 'toc' ||
+        (isBodyStartText(b.previewText) &&
+          !isFrontMatterDeclarationText(b.previewText) &&
+          !isCoverLikeText(b.previewText))
       ) {
         detectedCoverEndIndex = i;
         resolvedInPass1 = true;

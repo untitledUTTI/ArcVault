@@ -10,6 +10,11 @@ import {
   summarizeLayoutBadges,
   updateCustomLayoutPreset,
 } from '../workspaceLayout';
+import {
+  buildDesktopCapsulePositionPatch,
+  normalizePhrasebankSettings,
+  resolveDesktopCapsulePosition,
+} from '../phrasebank/phrasebankStorage';
 
 describe('workspaceLayout', () => {
   it('clamps out-of-range pane sizes and scroll offsets on normalize', () => {
@@ -77,5 +82,33 @@ describe('workspaceLayout', () => {
     const badges = summarizeLayoutBadges(cfg);
     expect(badges).toContain('时间轴收起');
     expect(badges).toContain('胶囊已禁用');
+  });
+
+  it('remembers desktop phrasebank capsule positions independently for fullscreen and non-fullscreen modes', () => {
+    const normalized = normalizePhrasebankSettings({
+      position: { x: 120, y: 240 },
+      fullscreenPosition: { x: 480, y: 600 },
+    });
+    expect(resolveDesktopCapsulePosition(normalized, false)).toEqual({ x: 120, y: 240 });
+    expect(resolveDesktopCapsulePosition(normalized, true)).toEqual({ x: 480, y: 600 });
+
+    const fsPatch = buildDesktopCapsulePositionPatch({ x: 700, y: 500 }, true);
+    expect(fsPatch).toEqual({ fullscreenPosition: { x: 700, y: 500 } });
+    const normalPatch = buildDesktopCapsulePositionPatch({ x: 90, y: 180 }, false);
+    expect(normalPatch).toEqual({ position: { x: 90, y: 180 } });
+
+    const merged = normalizePhrasebankSettings({
+      ...normalized,
+      ...fsPatch,
+    });
+    expect(resolveDesktopCapsulePosition(merged, false)).toEqual({ x: 120, y: 240 });
+    expect(resolveDesktopCapsulePosition(merged, true)).toEqual({ x: 700, y: 500 });
+
+    const resetFs = normalizePhrasebankSettings({
+      ...merged,
+      ...buildDesktopCapsulePositionPatch(null, true),
+    });
+    expect(resolveDesktopCapsulePosition(resetFs, true)).toBeNull();
+    expect(resolveDesktopCapsulePosition(resetFs, false)).toEqual({ x: 120, y: 240 });
   });
 });

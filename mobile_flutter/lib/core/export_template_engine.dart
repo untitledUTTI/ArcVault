@@ -393,13 +393,18 @@ class ExportTemplateEngine {
         return (role: 'enAbstractTitle', nextContext: 'enAbstract', handled: true);
       }
       if (RegExp(
-        r'^(?:参考文献|致谢|鸣谢|谢辞|references|bibliography|acknowledg(?:e)?ments?)$',
-        caseSensitive: false,
-      ).hasMatch(normalizedHeadingCompact)) {
-        final nextCtx = RegExp(r'^(?:致谢|鸣谢|谢辞|acknowledg)', caseSensitive: false)
-                .hasMatch(normalizedHeadingCompact)
-            ? 'ack'
-            : 'ref';
+            r'^(?:目录|contents|tableofcontents|参考文献|致谢|鸣谢|谢辞|references|bibliography|acknowledg(?:e)?ments?)$',
+            caseSensitive: false,
+          ).hasMatch(normalizedHeadingCompact) ||
+          RegExp(r'toc.*heading|toc.*title|目录标题').hasMatch(lowerStyle)) {
+        final nextCtx = (RegExp(r'^(?:目录|contents|tableofcontents)$', caseSensitive: false)
+                    .hasMatch(normalizedHeadingCompact) ||
+                RegExp(r'toc.*heading|toc.*title|目录标题').hasMatch(lowerStyle))
+            ? 'none'
+            : (RegExp(r'^(?:致谢|鸣谢|谢辞|acknowledg)', caseSensitive: false)
+                    .hasMatch(normalizedHeadingCompact)
+                ? 'ack'
+                : 'ref');
         return (role: 'refAckTitle', nextContext: nextCtx, handled: true);
       }
     }

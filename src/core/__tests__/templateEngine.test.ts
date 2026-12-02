@@ -1,3 +1,4 @@
+import { DOMParser } from '@xmldom/xmldom';
 import JSZip from 'jszip';
 import { describe, expect, it } from 'vitest';
 import { CasObjectStore } from '../casStore';
@@ -12,6 +13,7 @@ import {
   inspectLatexZipTemplate,
   parseTemplateBackup,
   renderLatexWithSingleTemplate,
+  resolveExportSemanticRoles,
   serializeTemplateBackup,
 } from '../ooxml/templateEngine';
 import { parseWorkspaceState, serializeWorkspaceState, WORKSPACE_BACKUP_VERSION } from '../workspaceBackup';
@@ -789,5 +791,59 @@ describe('Phase 2 Template Engine & Cross-Package Migration', () => {
 
     expect(parseTemplateBackup('not json')).toBeNull();
     expect(parseTemplateBackup('{"foo": "bar"}')).toBeNull();
+  });
+
+  it('does not insert extra blank paragraphs before Contents, Abstract, Bibliography, or Acknowledgements on export and maps Contents/目录 to refAckTitle', async () => {
+    const md = [
+      '# 摘要',
+      '中文摘要正文。',
+      '# Abstract',
+      'English abstract body.',
+      '# Contents',
+      '<!-- arc:toc id="toc-1" -->',
+      '# 1 Introduction',
+      'Main body text.',
+      '# Bibliography',
+      '[1] Author A. Paper. 2025.',
+      '# Acknowledgements',
+      'Thanks to all.',
+    ].join('\n\n');
+
+    const roles = resolveExportSemanticRoles([
+      { kind: 'heading', content: 'Contents', headingLevel: 1 },
+      { kind: 'toc', content: '' },
+      { kind: 'heading', content: 'Bibliography', headingLevel: 1 },
+      { kind: 'paragraph', content: 'Ref entry' },
+      { kind: 'heading', content: 'Acknowledgements', headingLevel: 1 },
+      { kind: 'paragraph', content: 'Thanks' },
+    ]);
+    expect(roles[0]).toBe('refAckTitle');
+    expect(roles[2]).toBe('refAckTitle');
+    expect(roles[4]).toBe('refAckTitle');
+
+    const exported = await exportToDocx({
+      coverXmlNodes: [],
+      bodyText: md,
+      format: 'markdown',
+      citationsSidecar: [],
+      mode: 'clean',
+      title: 'No Blank Before Titles',
+      author: 'ArcVault',
+    });
+    const outZip = await JSZip.loadAsync(exported);
+    const outDocXml = (await outZip.file('word/document.xml')?.async('string')) ?? '';
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(outDocXml, 'application/xml');
+    const body = xmlDoc.getElementsByTagName('w:body')[0];
+    const paragraphs = Array.from(body.childNodes).filter(
+      (n) => n.nodeType === 1 && n.nodeName === 'w:p',
+    );
+    const texts = paragraphs.map((p) => (p.textContent ?? '').trim());
+
+    for (const title of ['Abstract', 'Contents', 'Bibliography', 'Acknowledgements']) {
+      const idx = texts.indexOf(title);
+      expect(idx).toBeGreaterThan(0);
+      expect(texts[idx - 1]).not.toBe('');
+    }
   });
 });

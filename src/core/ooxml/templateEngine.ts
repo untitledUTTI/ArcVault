@@ -503,15 +503,18 @@ function classifyAcademicBlockRole(
       return { role: 'enAbstractTitle', nextContext: 'enAbstract', handled: true };
     }
     if (
-      /^(?:参考文献|致谢|鸣谢|谢辞|references|bibliography|acknowledg(?:e)?ments?)$/i.test(
+      /^(?:目录|contents|tableofcontents|参考文献|致谢|鸣谢|谢辞|references|bibliography|acknowledg(?:e)?ments?)$/i.test(
         normalizedHeadingCompact,
-      )
+      ) ||
+      /toc.*heading|toc.*title|目录标题/.test(styleLabel)
     ) {
-      const nextContext: AcademicSectionContext = /^(?:致谢|鸣谢|谢辞|acknowledg)/i.test(
-        normalizedHeadingCompact,
-      )
-        ? 'ack'
-        : 'ref';
+      const nextContext: AcademicSectionContext =
+        /^(?:目录|contents|tableofcontents)$/i.test(normalizedHeadingCompact) ||
+        /toc.*heading|toc.*title|目录标题/.test(styleLabel)
+          ? 'none'
+          : /^(?:致谢|鸣谢|谢辞|acknowledg)/i.test(normalizedHeadingCompact)
+            ? 'ack'
+            : 'ref';
       return { role: 'refAckTitle', nextContext, handled: true };
     }
   }

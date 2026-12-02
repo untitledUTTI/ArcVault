@@ -52,7 +52,7 @@ const ROLE_META: Array<{
   { key: 'enAbstractTitle', zh: '英文摘要标题', en: 'EN Abstract Title' },
   { key: 'enAbstractBody', zh: '英文摘要正文', en: 'EN Abstract Body' },
   { key: 'enAbstractKeywords', zh: '英文摘要关键词', en: 'EN Keywords' },
-  { key: 'refAckTitle', zh: '参考文献/致谢标题', en: 'Ref / Ack Title' },
+  { key: 'refAckTitle', zh: '目录/参考文献/致谢标题', en: 'TOC / Ref / Ack Title' },
   { key: 'refBody', zh: '参考文献正文', en: 'Reference Body' },
   { key: 'longQuote', zh: '长引用块', en: 'Long Quote' },
   { key: 'table', zh: '表格范例', en: 'Table Sample', isTable: true },

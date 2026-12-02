@@ -2627,7 +2627,9 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      tocCfg.title,
+                      tocCfg.title.trim().isEmpty
+                          ? (isZh ? '目录' : 'Table of Contents')
+                          : tocCfg.title,
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,

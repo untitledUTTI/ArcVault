@@ -737,6 +737,7 @@ export interface PhrasebankSettings {
   visibleIcons: PhrasebankCapsuleIconId[];
   collapsed: boolean;
   position?: { x: number; y: number } | null;
+  fullscreenPosition?: { x: number; y: number } | null;
   fabPosition?: { x: number; y: number } | null;
 }
 

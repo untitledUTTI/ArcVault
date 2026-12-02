@@ -486,4 +486,109 @@ describe('Phase 4: DocumentLayoutEngine & multi-section/TOC export', () => {
     expect(outDocXml).toContain('TOC \\o &quot;1-3&quot;');
     expect(outDocXml).not.toContain('<w:pStyle w:val="TOCHeading"/>');
   });
+
+  it('imports Word/WPS nested PAGEREF/HYPERLINK multi-paragraph TOCs and static TOC1..9 blocks as automatic TOC without leaking entry text', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      </Types>`,
+    );
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:r><w:t>目录</w:t></w:r></w:p>
+          <w:p>
+            <w:pPr><w:pStyle w:val="TOC1"/></w:pPr>
+            <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+            <w:r><w:instrText xml:space="preserve"> TOC </w:instrText></w:r>
+            <w:r><w:instrText xml:space="preserve">\\o "1-3" \\h \\z \\u </w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+            <w:hyperlink w:anchor="_Toc101">
+              <w:r><w:t>1 引言</w:t></w:r>
+              <w:r><w:tab/></w:r>
+              <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+              <w:r><w:instrText xml:space="preserve"> PAGEREF _Toc101 \\h </w:instrText></w:r>
+              <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+              <w:r><w:t>1</w:t></w:r>
+              <w:r><w:fldChar w:fldCharType="end"/></w:r>
+            </w:hyperlink>
+          </w:p>
+          <w:p>
+            <w:pPr><w:pStyle w:val="TOC2"/></w:pPr>
+            <w:hyperlink w:anchor="_Toc102">
+              <w:r><w:t>1.1 研究背景</w:t></w:r>
+              <w:r><w:tab/></w:r>
+              <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+              <w:r><w:instrText xml:space="preserve"> PAGEREF _Toc102 \\h </w:instrText></w:r>
+              <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+              <w:r><w:t>2</w:t></w:r>
+              <w:r><w:fldChar w:fldCharType="end"/></w:r>
+            </w:hyperlink>
+            <w:r><w:fldChar w:fldCharType="end"/></w:r>
+          </w:p>
+          <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 引言</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1.1 研究背景</w:t></w:r></w:p>
+          <w:sectPr/>
+        </w:body>
+      </w:document>`,
+    );
+
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const bundle = await parseDocxBytes(bytes);
+    const extracted = extractBodyWithCoverIndex(bundle, bundle.detectedCoverEndIndex, 'markdown');
+    expect(extracted.text).toContain('<!-- arc:toc id="toc-1" -->');
+    expect(extracted.text).toContain('# 1 引言');
+    expect(extracted.text).toContain('## 1.1 研究背景');
+    expect(extracted.text).not.toContain('PAGEREF');
+    expect(extracted.text).not.toContain('1.1 研究背景\t2');
+    expect(extracted.citationsSidecar).toHaveLength(0);
+    expect(extracted.layoutSidecar?.tocBlocks).toHaveLength(1);
+    expect(extracted.layoutSidecar?.tocBlocks[0]).toMatchObject({
+      id: 'toc-1',
+      minLevel: 1,
+      maxLevel: 3,
+      showPageNumbers: true,
+      hyperlinks: true,
+    });
+
+    // Also verify static TOC1/TOC2 paragraphs without TOC field code
+    const staticZip = new JSZip();
+    staticZip.file('[Content_Types].xml', await zip.file('[Content_Types].xml')!.async('string'));
+    staticZip.file('_rels/.rels', await zip.file('_rels/.rels')!.async('string'));
+    staticZip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>1 引言\t1</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="TOC2"/></w:pPr><w:r><w:t>1.1 背景\t2</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 引言</w:t></w:r></w:p>
+          <w:sectPr/>
+        </w:body>
+      </w:document>`,
+    );
+    const staticBundle = await parseDocxBytes(await staticZip.generateAsync({ type: 'uint8array' }));
+    const staticExtracted = extractBodyWithCoverIndex(
+      staticBundle,
+      staticBundle.detectedCoverEndIndex,
+      'markdown',
+    );
+    expect(staticExtracted.text).toContain('<!-- arc:toc id="toc-1" -->');
+    expect(staticExtracted.text).not.toContain('1.1 背景');
+    expect(staticExtracted.layoutSidecar?.tocBlocks).toHaveLength(1);
+  });
 });

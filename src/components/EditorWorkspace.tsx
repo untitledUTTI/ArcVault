@@ -2935,6 +2935,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         effectiveAiPolicy={effectiveAiPolicy}
         selectionInfo={selectionInfo}
         editorRef={documentEditorRef}
+        isFullscreen={isFullscreen}
         mobileMode={useMobileSheets ? 'fab-sheet' : 'desktop'}
         isTouch={Boolean(deviceEnv?.isTouch)}
         mobileSheetOpen={mobilePbSheetOpen}

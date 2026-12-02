@@ -40,7 +40,7 @@ class _WordTemplateWizardModalState extends State<WordTemplateWizardModal> {
     (key: 'enAbstractTitle', zh: '英文摘要标题', en: 'EN Abs Title'),
     (key: 'enAbstractBody', zh: '英文摘要正文', en: 'EN Abs Body'),
     (key: 'enAbstractKeywords', zh: '英文摘要关键词', en: 'EN Keywords'),
-    (key: 'refAckTitle', zh: '参考文献/致谢标题', en: 'Ref/Ack Title'),
+    (key: 'refAckTitle', zh: '目录/参考文献/致谢标题', en: 'TOC/Ref/Ack Title'),
     (key: 'refBody', zh: '参考文献正文', en: 'Ref Body'),
     (key: 'longQuote', zh: '长引用', en: 'Quote'),
     (key: 'table', zh: '表格', en: 'Table'),

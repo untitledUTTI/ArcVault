@@ -453,4 +453,105 @@ void main() {
     expect(outDocXml, contains('TOC \\o &quot;1-3&quot;'));
     expect(outDocXml, isNot(contains('<w:pStyle w:val="TOCHeading"/>')));
   });
+
+  test('imports Word/WPS nested PAGEREF/HYPERLINK multi-paragraph TOCs and static TOC1..9 blocks as automatic TOC without leaking entry text', () {
+    const ct = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>''';
+    const rels = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>''';
+    const docXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>目录</w:t></w:r></w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="TOC1"/></w:pPr>
+      <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+      <w:r><w:instrText xml:space="preserve"> TOC </w:instrText></w:r>
+      <w:r><w:instrText xml:space="preserve">\\o "1-3" \\h \\z \\u </w:instrText></w:r>
+      <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+      <w:hyperlink w:anchor="_Toc101">
+        <w:r><w:t>1 引言</w:t></w:r>
+        <w:r><w:tab/></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> PAGEREF _Toc101 \\h </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>1</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+      </w:hyperlink>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="TOC2"/></w:pPr>
+      <w:hyperlink w:anchor="_Toc102">
+        <w:r><w:t>1.1 研究背景</w:t></w:r>
+        <w:r><w:tab/></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> PAGEREF _Toc102 \\h </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>2</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+      </w:hyperlink>
+      <w:r><w:fldChar w:fldCharType="end"/></w:r>
+    </w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 引言</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1.1 研究背景</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>''';
+
+    final arch = Archive()
+      ..addFile(ArchiveFile('[Content_Types].xml', utf8.encode(ct).length, utf8.encode(ct)))
+      ..addFile(ArchiveFile('_rels/.rels', utf8.encode(rels).length, utf8.encode(rels)))
+      ..addFile(ArchiveFile('word/document.xml', utf8.encode(docXml).length, utf8.encode(docXml)));
+    final bytes = Uint8List.fromList(ZipEncoder().encode(arch));
+
+    final bundle = OoxmlEngine.parseDocxBytes(bytes);
+    final extracted = OoxmlEngine.extractBodyWithCoverIndex(
+      bundle,
+      bundle.detectedCoverEndIndex,
+      EditorFormat.markdown,
+    );
+    expect(extracted.text, contains('<!-- arc:toc id="toc-1" -->'));
+    expect(extracted.text, contains('# 1 引言'));
+    expect(extracted.text, contains('## 1.1 研究背景'));
+    expect(extracted.text, isNot(contains('PAGEREF')));
+    expect(extracted.text, isNot(contains('1.1 研究背景\t2')));
+    expect(extracted.citationsSidecar, isEmpty);
+    expect(extracted.layoutSidecar?.tocBlocks.length, 1);
+    final toc = extracted.layoutSidecar!.tocBlocks.first;
+    expect(toc.id, 'toc-1');
+    expect(toc.minLevel, 1);
+    expect(toc.maxLevel, 3);
+    expect(toc.showPageNumbers, isTrue);
+    expect(toc.hyperlinks, isTrue);
+
+    // Static TOC1/TOC2 paragraphs without TOC field code
+    const staticDocXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>1 引言\t1</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="TOC2"/></w:pPr><w:r><w:t>1.1 背景\t2</w:t></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 引言</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>''';
+    final staticArch = Archive()
+      ..addFile(ArchiveFile('[Content_Types].xml', utf8.encode(ct).length, utf8.encode(ct)))
+      ..addFile(ArchiveFile('_rels/.rels', utf8.encode(rels).length, utf8.encode(rels)))
+      ..addFile(ArchiveFile('word/document.xml', utf8.encode(staticDocXml).length, utf8.encode(staticDocXml)));
+    final staticBundle = OoxmlEngine.parseDocxBytes(Uint8List.fromList(ZipEncoder().encode(staticArch)));
+    final staticExtracted = OoxmlEngine.extractBodyWithCoverIndex(
+      staticBundle,
+      staticBundle.detectedCoverEndIndex,
+      EditorFormat.markdown,
+    );
+    expect(staticExtracted.text, contains('<!-- arc:toc id="toc-1" -->'));
+    expect(staticExtracted.text, isNot(contains('1.1 背景')));
+    expect(staticExtracted.layoutSidecar?.tocBlocks.length, 1);
+  });
 }

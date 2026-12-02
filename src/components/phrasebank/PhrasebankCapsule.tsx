@@ -30,8 +30,10 @@ import {
   ALL_CAPSULE_ICONS,
   CAPSULE_ICON_META,
   COMPACT_CAPSULE_ICONS,
+  buildDesktopCapsulePositionPatch,
   loadPhrasebankUserState,
   normalizePhrasebankSettings,
+  resolveDesktopCapsulePosition,
   savePhrasebankUserState,
 } from '../../core/phrasebank/phrasebankStorage';
 import type {
@@ -65,6 +67,7 @@ interface PhrasebankCapsuleProps {
   effectiveAiPolicy: AiPrivacyPolicy;
   selectionInfo: EditorSelectionInfo | null;
   editorRef: React.RefObject<DocumentEditorHandle | null>;
+  isFullscreen?: boolean;
   mobileMode?: 'desktop' | 'fab-sheet';
   isTouch?: boolean;
   mobileSheetOpen?: boolean;
@@ -149,6 +152,7 @@ export const PhrasebankCapsule: React.FC<PhrasebankCapsuleProps> = ({
   effectiveAiPolicy,
   selectionInfo,
   editorRef,
+  isFullscreen = false,
   mobileMode = 'desktop',
   isTouch = false,
   mobileSheetOpen,
@@ -262,19 +266,24 @@ export const PhrasebankCapsule: React.FC<PhrasebankCapsuleProps> = ({
     [bounds],
   );
 
+  const activeDesktopPosition = useMemo(
+    () => resolveDesktopCapsulePosition(pbSettings, isFullscreen),
+    [pbSettings, isFullscreen],
+  );
+
   const resolvedCoords = useMemo(() => {
     if (dragCoords) return dragCoords;
-    if (pbSettings.position) {
+    if (activeDesktopPosition) {
       return clampCoords(
-        pbSettings.position.x,
-        pbSettings.position.y,
+        activeDesktopPosition.x,
+        activeDesktopPosition.y,
         capsuleSize.w,
         capsuleSize.h,
         bounds,
       );
     }
     return computeDefaultCoords(capsuleSize.w, capsuleSize.h);
-  }, [dragCoords, pbSettings.position, capsuleSize.w, capsuleSize.h, computeDefaultCoords, bounds]);
+  }, [dragCoords, activeDesktopPosition, capsuleSize.w, capsuleSize.h, computeDefaultCoords, bounds]);
 
   // Observe capsule dimensions when collapsing/expanding or customizing icons
   useLayoutEffect(() => {
@@ -411,7 +420,7 @@ export const PhrasebankCapsule: React.FC<PhrasebankCapsuleProps> = ({
         setIsDragging(false);
         setIsSnapping(true);
         setDragCoords(null);
-        onUpdatePhrasebankSettings({ position: finalPos });
+        onUpdatePhrasebankSettings(buildDesktopCapsulePositionPatch(finalPos, isFullscreen));
         window.setTimeout(() => setIsSnapping(false), 380);
       }
     };
@@ -425,7 +434,7 @@ export const PhrasebankCapsule: React.FC<PhrasebankCapsuleProps> = ({
   const handleResetPosition = () => {
     setIsSnapping(true);
     setDragCoords(null);
-    onUpdatePhrasebankSettings({ position: null });
+    onUpdatePhrasebankSettings(buildDesktopCapsulePositionPatch(null, isFullscreen));
     onNotify(isZh ? '胶囊已恢复默认居中位置' : 'Capsule reset to default center position');
     window.setTimeout(() => setIsSnapping(false), 380);
   };

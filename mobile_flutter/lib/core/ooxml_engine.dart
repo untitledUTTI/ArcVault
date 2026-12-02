@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
@@ -185,6 +186,17 @@ class ExtractedDocContent {
   final DocxCoreProperties coreProperties;
 }
 
+class _ComplexFieldFrame {
+  _ComplexFieldFrame({
+    String? initialXml,
+  }) : nodesXml = initialXml != null ? <String>[initialXml] : <String>[];
+
+  bool inResult = false;
+  final StringBuffer instr = StringBuffer();
+  final StringBuffer resultText = StringBuffer();
+  final List<String> nodesXml;
+}
+
 class _IntermediateBodyItem {
   _IntermediateBodyItem({
     required this.origIndex,
@@ -201,7 +213,8 @@ class _IntermediateBodyItem {
     this.sectionBreakType,
     this.detectedTocField,
     this.unclosedTocField,
-    this.hasFieldEnd = false,
+    this.unclosedTocDepth,
+    this.fieldDepthDelta = 0,
     this.paraMarkRevision,
     this.tokens,
   });
@@ -220,7 +233,8 @@ class _IntermediateBodyItem {
   String? sectionBreakType;
   ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? detectedTocField;
   ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? unclosedTocField;
-  bool hasFieldEnd;
+  int? unclosedTocDepth;
+  int fieldDepthDelta;
   ParaMarkRevision? paraMarkRevision;
   List<ParagraphToken>? tokens;
 }
@@ -774,12 +788,9 @@ class OoxmlEngine {
 
       var hasPageBreakAfter = false;
       final tokens = <ParagraphToken>[];
-      var inField = false;
-      var fieldInstr = StringBuffer();
-      var fieldRawXml = StringBuffer();
-      var fieldResult = StringBuffer();
-      var fieldInResult = false;
-      var hasFieldEnd = false;
+      final fieldStack = <_ComplexFieldFrame>[];
+      var fieldBeginCount = 0;
+      var fieldEndCount = 0;
       ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? detectedTocField;
 
       void pushToken(
@@ -1011,65 +1022,72 @@ class OoxmlEngine {
             if (fldChar != null) {
               final ftype = _attr(fldChar, 'fldCharType');
               if (ftype == 'begin') {
-                inField = true;
-                fieldInResult = false;
-                fieldInstr = StringBuffer();
-                fieldRawXml = StringBuffer(node.toXmlString());
-                fieldResult = StringBuffer();
+                fieldBeginCount++;
+                fieldStack.add(_ComplexFieldFrame(initialXml: node.toXmlString()));
                 continue;
               } else if (ftype == 'separate') {
-                fieldInResult = true;
-                fieldRawXml.write(node.toXmlString());
+                if (fieldStack.isNotEmpty) {
+                  final top = fieldStack.last;
+                  top.inResult = true;
+                  top.nodesXml.add(node.toXmlString());
+                }
                 continue;
               } else if (ftype == 'end') {
-                hasFieldEnd = true;
-                if (!inField) {
+                fieldEndCount++;
+                if (fieldStack.isEmpty) {
                   continue;
                 }
-                fieldRawXml.write(node.toXmlString());
-                final instr = fieldInstr.toString();
+                final frame = fieldStack.removeLast();
+                frame.nodesXml.add(node.toXmlString());
+                final instr = frame.instr.toString();
                 final upperInstr = instr.toUpperCase();
-                if (upperInstr.contains('ZOTERO') || upperInstr.contains('EN.CITE')) {
+                if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(upperInstr)) {
+                  detectedTocField = _parseTocInstrOptions(instr);
+                } else if (fieldStack.isNotEmpty) {
+                  final parent = fieldStack.last;
+                  parent.nodesXml.addAll(frame.nodesXml);
+                  if (parent.inResult) {
+                    parent.resultText.write(frame.resultText.toString());
+                  }
+                } else if (upperInstr.contains('ZOTERO') || upperInstr.contains('EN.CITE')) {
                   citationCounter++;
                   final provider = upperInstr.contains('EN.CITE') ? 'endnote' : 'zotero';
                   final ph = '[@$provider:${citationCounter.toString().padLeft(3, '0')}]';
                   citationsSidecar.add(CitationSidecarEntry(
                     placeholder: ph,
                     provider: provider,
-                    rawXml: fieldRawXml.toString(),
-                    displayText: fieldResult.toString().trim(),
+                    rawXml: frame.nodesXml.join(),
+                    displayText: frame.resultText.toString().trim(),
                   ));
                   pushToken('text', ph, rPrXml: rPrXml, isProtected: true);
-                } else if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(upperInstr)) {
-                  detectedTocField = _parseTocInstrOptions(instr);
-                } else if (upperInstr.contains('REF')) {
+                } else if (RegExp(r'^\s*(?:REF|NOTEREF)\b', caseSensitive: false).hasMatch(instr)) {
                   citationCounter++;
                   final ph = '[@zotero:${citationCounter.toString().padLeft(3, '0')}]';
                   citationsSidecar.add(CitationSidecarEntry(
                     placeholder: ph,
                     provider: 'word-field',
-                    rawXml: fieldRawXml.toString(),
-                    displayText: fieldResult.toString().trim(),
+                    rawXml: frame.nodesXml.join(),
+                    displayText: frame.resultText.toString().trim(),
                   ));
                   pushToken('text', ph, rPrXml: rPrXml, isProtected: true);
-                } else if (fieldResult.isNotEmpty) {
-                  pushToken('text', fieldResult.toString(), rPrXml: rPrXml);
+                } else if (frame.resultText.isNotEmpty) {
+                  pushToken('text', frame.resultText.toString(), rPrXml: rPrXml);
                 }
-                inField = false;
                 continue;
               }
             }
 
-            if (inField) {
-              fieldRawXml.write(node.toXmlString());
-              final instrEl = node.descendants
-                  .whereType<XmlElement>()
-                  .where((e) => e.localName == 'instrText')
-                  .firstOrNull;
-              if (instrEl != null) {
-                fieldInstr.write(instrEl.innerText);
-              } else if (fieldInResult) {
-                fieldResult.write(readPlainRunText(node));
+            if (fieldStack.isNotEmpty) {
+              final top = fieldStack.last;
+              top.nodesXml.add(node.toXmlString());
+              if (!top.inResult) {
+                for (final instrEl in node.descendants
+                    .whereType<XmlElement>()
+                    .where((e) => e.localName == 'instrText')) {
+                  top.instr.write(instrEl.innerText);
+                }
+              } else {
+                top.resultText.write(readPlainRunText(node));
               }
               continue;
             }
@@ -1118,10 +1136,19 @@ class OoxmlEngine {
 
       processChildren(pEl.childElements.toList());
 
-      final unclosedTocField =
-          inField && RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(fieldInstr.toString())
-              ? _parseTocInstrOptions(fieldInstr.toString())
-              : null;
+      var tocFrameIdx = -1;
+      for (var fi = 0; fi < fieldStack.length; fi++) {
+        if (RegExp(r'^\s*TOC\b', caseSensitive: false)
+            .hasMatch(fieldStack[fi].instr.toString())) {
+          tocFrameIdx = fi;
+          break;
+        }
+      }
+      final unclosedTocField = tocFrameIdx >= 0
+          ? _parseTocInstrOptions(fieldStack[tocFrameIdx].instr.toString())
+          : null;
+      final unclosedTocDepth =
+          tocFrameIdx >= 0 ? (fieldStack.length - tocFrameIdx) : null;
 
       return _IntermediateBodyItem(
         origIndex: origIndex,
@@ -1137,7 +1164,8 @@ class OoxmlEngine {
         sectionBreakType: sectionBreakType,
         detectedTocField: detectedTocField,
         unclosedTocField: unclosedTocField,
-        hasFieldEnd: hasFieldEnd,
+        unclosedTocDepth: unclosedTocDepth,
+        fieldDepthDelta: fieldBeginCount - fieldEndCount,
         paraMarkRevision: paraMarkRevision,
         tokens: tokens,
       );
@@ -1268,13 +1296,15 @@ class OoxmlEngine {
 
     final intermediateItems = <_IntermediateBodyItem>[];
     var blockIndex = 0;
-    var inMultiParaToc = false;
+    var tocFieldDepth = 0;
+    var inStaticTocRun = false;
 
     for (final child in bodyEl.childElements) {
       if (child.localName == 'sectPr') continue;
       final rawChildXml = takeVerbatimBodyChildXml(child);
 
       if (child.localName == 'tbl') {
+        inStaticTocRun = false;
         final rows = <List<String>>[];
         for (final tr in child.childElements.where((e) => e.localName == 'tr')) {
           final cells = <String>[];
@@ -1313,6 +1343,7 @@ class OoxmlEngine {
       }
 
       if (child.localName == 'sdt') {
+        inStaticTocRun = false;
         final galleryEl = child.descendants
             .whereType<XmlElement>()
             .where((e) => e.localName == 'docPartGallery')
@@ -1322,28 +1353,11 @@ class OoxmlEngine {
         final sdtContent =
             child.childElements.where((e) => e.localName == 'sdtContent').firstOrNull ?? child;
 
-        ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? tocOpts;
-        for (final el
-            in sdtContent.descendants.whereType<XmlElement>().where((e) => e.localName == 'instrText')) {
-          if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(el.innerText)) {
-            tocOpts = _parseTocInstrOptions(el.innerText);
-            break;
-          }
-        }
-        if (tocOpts == null) {
-          for (final el
-              in sdtContent.descendants.whereType<XmlElement>().where((e) => e.localName == 'fldSimple')) {
-            final instr = _attr(el, 'instr');
-            if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(instr)) {
-              tocOpts = _parseTocInstrOptions(instr);
-              break;
-            }
-          }
-        }
+        final tocOpts = _extractTocOptionsFromElement(sdtContent);
         final hasTocStyle = sdtContent.descendants
             .whereType<XmlElement>()
             .where((e) => e.localName == 'pStyle')
-            .any((ps) => RegExp(r'^TOC\s*[1-9]$', caseSensitive: false).hasMatch(_attr(ps, 'val')));
+            .any((ps) => _isTocParagraphStyle(_attr(ps, 'val'), stylesMap));
 
         final isTocSdt = !isCoverSdt &&
             (RegExp(r'table of contents|\btoc\b|\u76ee\u5f55', caseSensitive: false)
@@ -1367,18 +1381,11 @@ class OoxmlEngine {
                 .map((e) => e.innerText)
                 .join()
                 .trim();
-            final hasTocInstrInFirst = firstP.descendants
-                    .whereType<XmlElement>()
-                    .where((e) => e.localName == 'instrText')
-                    .any((el) => RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(el.innerText)) ||
-                firstP.descendants
-                    .whereType<XmlElement>()
-                    .where((e) => e.localName == 'fldSimple')
-                    .any((el) => RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(_attr(el, 'instr')));
+            final hasTocInstrInFirst = _extractTocOptionsFromElement(firstP) != null;
             if (!hasTocInstrInFirst &&
-                !RegExp(r'^TOC\s*[1-9]$', caseSensitive: false).hasMatch(firstPStyle) &&
+                !_isTocParagraphStyle(firstPStyle, stylesMap) &&
                 firstText.isNotEmpty &&
-                (RegExp(r'^TOCHeading$', caseSensitive: false).hasMatch(firstPStyle) ||
+                (_isTocHeadingStyle(firstPStyle, stylesMap) ||
                     RegExp(r'^(?:\u76ee\s*\u5f55|Contents|Table of Contents)$',
                             caseSensitive: false)
                         .hasMatch(firstText))) {
@@ -1435,16 +1442,46 @@ class OoxmlEngine {
       if (child.localName == 'p') {
         final idx = blockIndex++;
         final draft = parseParagraphDraft(child, idx, rawChildXml);
-        if (inMultiParaToc) {
-          if (draft.hasFieldEnd) {
-            inMultiParaToc = false;
+        if (tocFieldDepth > 0 && draft.headingLevel == null) {
+          tocFieldDepth += draft.fieldDepthDelta;
+          if (tocFieldDepth <= 0) {
+            tocFieldDepth = 0;
           }
           bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml));
           continue;
         }
+        tocFieldDepth = 0;
         if (draft.unclosedTocField != null) {
+          inStaticTocRun = false;
           draft.detectedTocField = draft.unclosedTocField;
-          inMultiParaToc = true;
+          tocFieldDepth = math.max(1, draft.unclosedTocDepth ?? 1);
+        } else if (draft.detectedTocField == null &&
+            _isTocParagraphStyle(draft.pStyleId, stylesMap)) {
+          final lvl =
+              (_parseTocStyleLevel(draft.pStyleId, stylesMap) ?? 3).clamp(1, 6);
+          if (inStaticTocRun && intermediateItems.isNotEmpty) {
+            final prev = intermediateItems.last;
+            final prevToc = prev.detectedTocField;
+            if (prevToc != null && lvl > prevToc.maxLevel) {
+              prev.detectedTocField = (
+                minLevel: prevToc.minLevel,
+                maxLevel: lvl,
+                showPageNumbers: prevToc.showPageNumbers,
+                hyperlinks: prevToc.hyperlinks,
+              );
+            }
+            bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml));
+            continue;
+          }
+          inStaticTocRun = true;
+          draft.detectedTocField = (
+            minLevel: 1,
+            maxLevel: math.max(3, lvl),
+            showPageNumbers: true,
+            hyperlinks: true,
+          );
+        } else {
+          inStaticTocRun = false;
         }
         intermediateItems.add(draft);
         bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml, blockIndex: idx));
@@ -1590,10 +1627,10 @@ class OoxmlEngine {
           resolvedInPass1 = true;
           break;
         }
-        if (i > 0 &&
-            _isBodyStartText(b.previewText) &&
-            !_isFrontMatterDeclarationText(b.previewText) &&
-            !_isCoverLikeText(b.previewText)) {
+        if (b.kind == 'toc' ||
+            (_isBodyStartText(b.previewText) &&
+                !_isFrontMatterDeclarationText(b.previewText) &&
+                !_isCoverLikeText(b.previewText))) {
           detectedCoverEnd = i;
           resolvedInPass1 = true;
           break;
@@ -3610,6 +3647,12 @@ $buf</cp:coreProperties>''';
             .hasMatch(cleaned);
       }
 
+      bool isStandaloneSectionTitle(ParsedEditBlock blk, String? role) =>
+          role == 'zhAbstractTitle' ||
+          role == 'enAbstractTitle' ||
+          role == 'refAckTitle' ||
+          isTocTitleBlock(blk);
+
       bool isBreakExportBlock(ParsedEditBlock blk) =>
           blk.kind == 'page-break' || blk.kind == 'section-break';
 
@@ -3641,6 +3684,7 @@ $buf</cp:coreProperties>''';
           final currLong = isLongQuoteAt(idx);
           final needsBlankLine = !isBreakExportBlock(prev) &&
               !isBreakExportBlock(blk) &&
+              !isStandaloneSectionTitle(blk, semanticRole) &&
               ((isTocTitleBlock(prev) && blk.kind == 'toc') ||
                   (prevRole == 'refAckTitle' && hasTextExportBlock(blk)) ||
                   (blk.kind == 'heading' &&
@@ -4198,6 +4242,94 @@ $docOpenTag
     final showPn = !RegExp(r'\\n\b', caseSensitive: false).hasMatch(instr);
     final hyper = RegExp(r'\\h\b', caseSensitive: false).hasMatch(instr);
     return (minLevel: minL, maxLevel: maxL, showPageNumbers: showPn, hyperlinks: hyper);
+  }
+
+  static int? _parseTocStyleLevel(
+    String? styleId,
+    Map<String, DocxStyleDef> stylesMap,
+  ) {
+    if (styleId == null || styleId.trim().isEmpty) return null;
+    final m1 = RegExp(r'^TOC\s*([1-9])$', caseSensitive: false).firstMatch(styleId.trim());
+    if (m1 != null) return int.tryParse(m1.group(1)!);
+    final sName = stylesMap[styleId]?.name.trim() ?? '';
+    final m2 = RegExp(r'^toc\s*([1-9])$', caseSensitive: false).firstMatch(sName);
+    return m2 != null ? int.tryParse(m2.group(1)!) : null;
+  }
+
+  static bool _isTocParagraphStyle(
+    String? styleId,
+    Map<String, DocxStyleDef> stylesMap,
+  ) =>
+      _parseTocStyleLevel(styleId, stylesMap) != null;
+
+  static bool _isTocHeadingStyle(
+    String? styleId,
+    Map<String, DocxStyleDef> stylesMap,
+  ) {
+    if (styleId == null || styleId.trim().isEmpty) return false;
+    if (RegExp(r'^TOC\s*Heading$', caseSensitive: false).hasMatch(styleId.trim())) {
+      return true;
+    }
+    final sName = stylesMap[styleId]?.name.trim() ?? '';
+    return RegExp(r'^toc\s*heading$', caseSensitive: false).hasMatch(sName);
+  }
+
+  static ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})?
+      _extractTocOptionsFromElement(XmlElement root) {
+    for (final el in root.descendants.whereType<XmlElement>().where((e) => e.localName == 'fldSimple')) {
+      final instr = _attr(el, 'instr');
+      if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(instr)) {
+        return _parseTocInstrOptions(instr);
+      }
+    }
+
+    final stack = <({bool inResult, StringBuffer instr})>[];
+    for (final r in root.descendants.whereType<XmlElement>().where((e) => e.localName == 'r')) {
+      final fldChar = r.descendants
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'fldChar')
+          .firstOrNull;
+      if (fldChar != null) {
+        final ftype = _attr(fldChar, 'fldCharType');
+        if (ftype == 'begin') {
+          stack.add((inResult: false, instr: StringBuffer()));
+          continue;
+        }
+        if (ftype == 'separate') {
+          if (stack.isNotEmpty) {
+            final last = stack.removeLast();
+            stack.add((inResult: true, instr: last.instr));
+          }
+          continue;
+        }
+        if (ftype == 'end') {
+          if (stack.isNotEmpty) {
+            final frame = stack.removeLast();
+            final instrStr = frame.instr.toString();
+            if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(instrStr)) {
+              return _parseTocInstrOptions(instrStr);
+            }
+          }
+          continue;
+        }
+      }
+
+      if (stack.isNotEmpty && !stack.last.inResult) {
+        for (final instrEl in r.descendants
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 'instrText')) {
+          stack.last.instr.write(instrEl.innerText);
+        }
+      }
+    }
+
+    for (final frame in stack) {
+      final instrStr = frame.instr.toString();
+      if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(instrStr)) {
+        return _parseTocInstrOptions(instrStr);
+      }
+    }
+    return null;
   }
 
   static bool _isZhAbstractHeadingText(String text) {

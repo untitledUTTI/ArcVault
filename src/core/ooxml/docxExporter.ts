@@ -1615,6 +1615,11 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       .trim();
     return /^(?:目录|contents|tableofcontents)$/i.test(cleaned);
   };
+  const isStandaloneSectionTitle = (blk: ParsedBlockItem, role?: WordParagraphRoleKey): boolean =>
+    role === 'zhAbstractTitle' ||
+    role === 'enAbstractTitle' ||
+    role === 'refAckTitle' ||
+    isTocTitleBlock(blk);
   const isBreakExportBlock = (blk: ParsedBlockItem): boolean =>
     blk.kind === 'page-break' || blk.kind === 'section-break';
   const hasTextExportBlock = (blk: ParsedBlockItem): boolean => {
@@ -1644,6 +1649,7 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       const needsBlankLine =
         !isBreakExportBlock(prev) &&
         !isBreakExportBlock(blk) &&
+        !isStandaloneSectionTitle(blk, currRole) &&
         ((isTocTitleBlock(prev) && blk.kind === 'toc') ||
           (prevRole === 'refAckTitle' && hasTextExportBlock(blk)) ||
           (blk.kind === 'heading' &&

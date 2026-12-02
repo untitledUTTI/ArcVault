@@ -5,8 +5,10 @@ import 'package:archive/archive.dart';
 import 'package:arcvault_mobile/core/cas_store.dart';
 import 'package:arcvault_mobile/core/export_template_engine.dart';
 import 'package:arcvault_mobile/core/ooxml_engine.dart';
+import 'package:arcvault_mobile/core/table_quote_engine.dart';
 import 'package:arcvault_mobile/models/archive_models.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xml/xml.dart';
 
 Uint8List _buildSchoolTemplateDocx() {
   final archive = Archive();
@@ -563,5 +565,72 @@ void main() {
 
     expect(ExportTemplateEngine.parseTemplateBackup('invalid'), isNull);
     expect(ExportTemplateEngine.parseTemplateBackup('{"foo":"bar"}'), isNull);
+  });
+
+  test('does not insert extra blank paragraphs before Contents, Abstract, Bibliography, or Acknowledgements on export and maps Contents/目录 to refAckTitle', () {
+    const md = '''# 摘要
+
+中文摘要正文。
+
+# Abstract
+
+English abstract body.
+
+# Contents
+
+<!-- arc:toc id="toc-1" -->
+
+# 1 Introduction
+
+Main body text.
+
+# Bibliography
+
+[1] Author A. Paper. 2025.
+
+# Acknowledgements
+
+Thanks to all.''';
+
+    final roles = ExportTemplateEngine.resolveExportSemanticRoles(const [
+      ParsedEditBlock(kind: 'heading', raw: '# Contents', trimmed: '# Contents', content: 'Contents', headingLevel: 1),
+      ParsedEditBlock(kind: 'toc', raw: '<!-- arc:toc id="toc-1" -->', trimmed: '<!-- arc:toc id="toc-1" -->', content: ''),
+      ParsedEditBlock(kind: 'heading', raw: '# Bibliography', trimmed: '# Bibliography', content: 'Bibliography', headingLevel: 1),
+      ParsedEditBlock(kind: 'paragraph', raw: 'Ref entry', trimmed: 'Ref entry', content: 'Ref entry'),
+      ParsedEditBlock(kind: 'heading', raw: '# Acknowledgements', trimmed: '# Acknowledgements', content: 'Acknowledgements', headingLevel: 1),
+      ParsedEditBlock(kind: 'paragraph', raw: 'Thanks', trimmed: 'Thanks', content: 'Thanks'),
+    ]);
+    expect(roles[0], 'refAckTitle');
+    expect(roles[2], 'refAckTitle');
+    expect(roles[4], 'refAckTitle');
+
+    final exported = OoxmlEngine.exportToDocx(
+      coverXmlNodes: const [],
+      bodyText: md,
+      format: EditorFormat.markdown,
+      citationsSidecar: const [],
+      mode: 'clean',
+      title: 'No Blank Before Titles',
+      author: 'ArcVault',
+    );
+    final outArch = ZipDecoder().decodeBytes(exported);
+    final outDocXml = utf8.decode(outArch.findFile('word/document.xml')!.content as List<int>);
+    final doc = XmlDocument.parse(outDocXml);
+    final body = doc.descendants.whereType<XmlElement>().firstWhere((e) => e.localName == 'body');
+    final texts = body.childElements
+        .where((e) => e.localName == 'p')
+        .map((p) => p.descendants
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 't')
+            .map((e) => e.innerText)
+            .join()
+            .trim())
+        .toList();
+
+    for (final title in ['Abstract', 'Contents', 'Bibliography', 'Acknowledgements']) {
+      final idx = texts.indexOf(title);
+      expect(idx, greaterThan(0));
+      expect(texts[idx - 1], isNotEmpty);
+    }
   });
 }

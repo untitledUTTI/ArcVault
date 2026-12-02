@@ -131,6 +131,37 @@ export const DEFAULT_PHRASEBANK_USER_STATE: PhrasebankUserState = {
   activeTemplateId: SKELETON_TEMPLATES[0].id,
 };
 
+function normalizeSavedPoint(
+  raw?: { x: number; y: number } | null,
+): { x: number; y: number } | null {
+  if (
+    raw &&
+    typeof raw.x === 'number' &&
+    typeof raw.y === 'number' &&
+    Number.isFinite(raw.x) &&
+    Number.isFinite(raw.y)
+  ) {
+    return { x: raw.x, y: raw.y };
+  }
+  return null;
+}
+
+export function resolveDesktopCapsulePosition(
+  pbSettings: Pick<PhrasebankSettings, 'position' | 'fullscreenPosition'>,
+  isFullscreen: boolean,
+): { x: number; y: number } | null {
+  return isFullscreen
+    ? normalizeSavedPoint(pbSettings.fullscreenPosition)
+    : normalizeSavedPoint(pbSettings.position);
+}
+
+export function buildDesktopCapsulePositionPatch(
+  pos: { x: number; y: number } | null,
+  isFullscreen: boolean,
+): Partial<PhrasebankSettings> {
+  return isFullscreen ? { fullscreenPosition: pos } : { position: pos };
+}
+
 export function normalizePhrasebankSettings(
   raw?: Partial<PhrasebankSettings>,
 ): PhrasebankSettings {
@@ -147,22 +178,9 @@ export function normalizePhrasebankSettings(
     scope: raw?.scope === 'all-spaces' ? 'all-spaces' : 'paper-only',
     visibleIcons,
     collapsed: Boolean(raw?.collapsed),
-    position:
-      raw?.position &&
-      typeof raw.position.x === 'number' &&
-      typeof raw.position.y === 'number' &&
-      Number.isFinite(raw.position.x) &&
-      Number.isFinite(raw.position.y)
-        ? { x: raw.position.x, y: raw.position.y }
-        : null,
-    fabPosition:
-      raw?.fabPosition &&
-      typeof raw.fabPosition.x === 'number' &&
-      typeof raw.fabPosition.y === 'number' &&
-      Number.isFinite(raw.fabPosition.x) &&
-      Number.isFinite(raw.fabPosition.y)
-        ? { x: raw.fabPosition.x, y: raw.fabPosition.y }
-        : null,
+    position: normalizeSavedPoint(raw?.position),
+    fullscreenPosition: normalizeSavedPoint(raw?.fullscreenPosition),
+    fabPosition: normalizeSavedPoint(raw?.fabPosition),
   };
 }
 
