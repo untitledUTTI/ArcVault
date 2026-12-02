@@ -561,61 +561,58 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
 
                   // Compact Bottom Quick Format Bar (with bottom safe area inset)
                   if (layout.isCompact && doc != null && !_reviewMode)
-                    SafeArea(
-                      top: false,
-                      child: MobileQuickFormatBar(
-                        barKey: c.tourTargets.keyFor(TutorialTargetId.mobileFormatBar),
-                        snapshotBtnKey: c.tourTargets.keyFor(TutorialTargetId.mobileSnapshotBtn),
-                        scrollController: _quickFormatScroll,
-                        isZh: s.locale.isZh,
-                        cornerMode: s.displayCornerMode,
+                    MobileQuickFormatBar(
+                      barKey: c.tourTargets.keyFor(TutorialTargetId.mobileFormatBar),
+                      snapshotBtnKey: c.tourTargets.keyFor(TutorialTargetId.mobileSnapshotBtn),
+                      scrollController: _quickFormatScroll,
+                      isZh: s.locale.isZh,
+                      cornerMode: s.displayCornerMode,
+                      readOnly: doc.isSealed,
+                      activeFormat: doc.activeFormat,
+                      splitPreview: c.splitPreview,
+                      canUndo: c.canUndo,
+                      canRedo: c.canRedo,
+                      openAnnotationCount: doc.annotations
+                          .where((a) => a.status == AnnotationStatus.open)
+                          .length,
+                      phrasebankActive: s.phrasebank.enabled && !s.phrasebank.dismissed,
+                      widthFraction: s.quickBarWidthFraction,
+                      onWidthFractionChanged: (v) =>
+                          c.updateSettings(s.copyWith(quickBarWidthFraction: v)),
+                      freeCursorController: _freeCursorController,
+                      freeCursorDisabled: resolveFreeCursorDisabled(
                         readOnly: doc.isSealed,
-                        activeFormat: doc.activeFormat,
+                        inReviewMode: false,
                         splitPreview: c.splitPreview,
-                        canUndo: c.canUndo,
-                        canRedo: c.canRedo,
-                        openAnnotationCount: doc.annotations
-                            .where((a) => a.status == AnnotationStatus.open)
-                            .length,
-                        phrasebankActive: s.phrasebank.enabled && !s.phrasebank.dismissed,
-                        widthFraction: s.quickBarWidthFraction,
-                        onWidthFractionChanged: (v) =>
-                            c.updateSettings(s.copyWith(quickBarWidthFraction: v)),
-                        freeCursorController: _freeCursorController,
-                        freeCursorDisabled: resolveFreeCursorDisabled(
-                          readOnly: doc.isSealed,
-                          inReviewMode: false,
-                          splitPreview: c.splitPreview,
-                          isOfficePreview: doc.officePreview != null,
-                        ),
-                        onFreeCursorNoCursor: () => c.showToast(
-                          s.locale.isZh
-                              ? kFreeCursorNoCaretToastZh
-                              : kFreeCursorNoCaretToastEn,
-                        ),
-                        onUndo: c.undo,
-                        onRedo: c.redo,
-                        onInsertSnippet: c.insertSnippet,
-                        onToggleFormat: c.toggleActiveFormat,
-                        onToggleSplitPreview: () {
-                          c.toggleSplitPreview();
-                          c.notifyTutorialAction(TutorialActionId.togglePreview);
-                        },
-                        onOpenAnnotations: () => _setReviewMode(true),
-                        onTogglePhrasebank: () => _openModalAware(
-                          context,
-                          _InlineModalType.phrasebank,
-                          PhrasebankModalSheet(controller: c),
-                        ),
-                        onOpenDocumentLayout: () => _openDocumentLayout(context, c),
-                        onOpenCameraScan: () =>
-                            _showGlassModal(context, CameraScanModal(controller: c)),
-                        onSaveMilestone: () {
-                          c.saveMilestoneSnapshot();
-                          c.notifyTutorialAction(TutorialActionId.saveSnapshot);
-                        },
-                        onHaptic: c.triggerHaptic,
+                        isOfficePreview: doc.officePreview != null,
                       ),
+                      onFreeCursorNoCursor: () => c.showToast(
+                        s.locale.isZh
+                            ? kFreeCursorNoCaretToastZh
+                            : kFreeCursorNoCaretToastEn,
+                      ),
+                      onUndo: c.undo,
+                      onRedo: c.redo,
+                      onInsertSnippet: c.insertSnippet,
+                      onToggleFormat: c.toggleActiveFormat,
+                      onToggleSplitPreview: () {
+                        c.toggleSplitPreview();
+                        c.notifyTutorialAction(TutorialActionId.togglePreview);
+                      },
+                      onOpenAnnotations: () => _setReviewMode(true),
+                      onTogglePhrasebank: () => _openModalAware(
+                        context,
+                        _InlineModalType.phrasebank,
+                        PhrasebankModalSheet(controller: c),
+                      ),
+                      onOpenDocumentLayout: () => _openDocumentLayout(context, c),
+                      onOpenCameraScan: () =>
+                          _showGlassModal(context, CameraScanModal(controller: c)),
+                      onSaveMilestone: () {
+                        c.saveMilestoneSnapshot();
+                        c.notifyTutorialAction(TutorialActionId.saveSnapshot);
+                      },
+                      onHaptic: c.triggerHaptic,
                     ),
                 ],
               ),

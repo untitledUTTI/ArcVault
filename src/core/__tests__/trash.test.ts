@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   canMoveDocumentToTrash,
+  emptyTrash,
   getActiveDocuments,
   getTrashedDocuments,
   moveDocumentToTrash,
+  permanentlyDeleteFromTrash,
   restoreDocumentFromTrash,
 } from '../trash';
-import type { ArchiveDocument } from '../../types/archive';
+import type { ArchiveDocument, Branch, Snapshot } from '../../types/archive';
 
 function makeDoc(overrides: Partial<ArchiveDocument>): ArchiveDocument {
   return {
@@ -35,6 +37,26 @@ function makeDoc(overrides: Partial<ArchiveDocument>): ArchiveDocument {
     currentBranchId: 'br_1',
     tags: [],
     ...overrides,
+  };
+}
+
+function makeSnap(id: string, documentId: string, branchId: string): Snapshot {
+  return {
+    id,
+    documentId,
+    branchId,
+    parentId: null,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    label: 'v1',
+    isMilestone: false,
+    tags: [],
+    contentHash: `c_${id}`,
+    markdownHash: `h_${id}`,
+    latexHash: `hl_${id}`,
+    wordCount: 10,
+    deltaChars: 10,
+    aiSummary: '',
+    annotationsCount: 0,
   };
 }
 
@@ -103,5 +125,62 @@ describe('Built-in Permanent Trash', () => {
       reason: 'vault-locked',
     });
     expect(canMoveDocumentToTrash(vaultDoc, true)).toEqual({ allowed: true });
+  });
+
+  it('permanently deletes a single trashed document and its branches/snapshots without affecting active docs', () => {
+    const docs = [
+      makeDoc({ id: 'doc_active', title: '保留文档' }),
+      makeDoc({ id: 'doc_t1', title: '待删1', trashedAt: '2026-12-01T10:00:00.000Z' }),
+      makeDoc({ id: 'doc_t2', title: '待删2', trashedAt: '2026-12-01T11:00:00.000Z' }),
+    ];
+    const branches: Branch[] = [
+      { id: 'b_a', documentId: 'doc_active', name: '主线', isMain: true, createdAt: '2026-12-01T00:00:00.000Z', headSnapshotId: 's_a' },
+      { id: 'b_1', documentId: 'doc_t1', name: '主线', isMain: true, createdAt: '2026-12-01T00:00:00.000Z', headSnapshotId: 's_1' },
+      { id: 'b_2', documentId: 'doc_t2', name: '主线', isMain: true, createdAt: '2026-12-01T00:00:00.000Z', headSnapshotId: 's_2' },
+    ];
+    const snapshots: Snapshot[] = [
+      makeSnap('s_a', 'doc_active', 'b_a'),
+      makeSnap('s_1', 'doc_t1', 'b_1'),
+      makeSnap('s_2', 'doc_t2', 'b_2'),
+    ];
+
+    // Guard: active doc cannot be permanently deleted
+    const refused = permanentlyDeleteFromTrash(docs, 'doc_active', branches, snapshots);
+    expect(refused.deletedDoc).toBeNull();
+    expect(refused.documents).toHaveLength(3);
+
+    const deletedOne = permanentlyDeleteFromTrash(docs, 'doc_t1', branches, snapshots);
+    expect(deletedOne.deletedDoc?.id).toBe('doc_t1');
+    expect(deletedOne.documents.map((d) => d.id)).toEqual(['doc_active', 'doc_t2']);
+    expect(deletedOne.branches?.map((b) => b.id)).toEqual(['b_a', 'b_2']);
+    expect(deletedOne.snapshots?.map((s) => s.id)).toEqual(['s_a', 's_2']);
+  });
+
+  it('empties all trashed documents and their branches/snapshots while preserving active documents', () => {
+    const docs = [
+      makeDoc({ id: 'doc_active', title: '保留文档' }),
+      makeDoc({ id: 'doc_t1', title: '待删1', trashedAt: '2026-12-01T10:00:00.000Z' }),
+      makeDoc({ id: 'doc_t2', title: '待删2', trashedAt: '2026-12-01T11:00:00.000Z' }),
+    ];
+    const branches: Branch[] = [
+      { id: 'b_a', documentId: 'doc_active', name: '主线', isMain: true, createdAt: '2026-12-01T00:00:00.000Z', headSnapshotId: 's_a' },
+      { id: 'b_1', documentId: 'doc_t1', name: '主线', isMain: true, createdAt: '2026-12-01T00:00:00.000Z', headSnapshotId: 's_1' },
+      { id: 'b_2', documentId: 'doc_t2', name: '主线', isMain: true, createdAt: '2026-12-01T00:00:00.000Z', headSnapshotId: null },
+    ];
+    const snapshots: Snapshot[] = [
+      makeSnap('s_a', 'doc_active', 'b_a'),
+      makeSnap('s_1', 'doc_t1', 'b_1'),
+    ];
+
+    const emptied = emptyTrash(docs, branches, snapshots);
+    expect(emptied.deletedCount).toBe(2);
+    expect(emptied.deletedIds).toEqual(['doc_t1', 'doc_t2']);
+    expect(emptied.documents.map((d) => d.id)).toEqual(['doc_active']);
+    expect(emptied.branches?.map((b) => b.id)).toEqual(['b_a']);
+    expect(emptied.snapshots?.map((s) => s.id)).toEqual(['s_a']);
+
+    const alreadyEmpty = emptyTrash(emptied.documents, emptied.branches, emptied.snapshots);
+    expect(alreadyEmpty.deletedCount).toBe(0);
+    expect(alreadyEmpty.deletedIds).toEqual([]);
   });
 });

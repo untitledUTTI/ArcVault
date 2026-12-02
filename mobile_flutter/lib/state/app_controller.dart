@@ -1435,6 +1435,90 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> exportTemplateBackup(ExportTemplate tpl) async {
+    final isZh = _settings.locale.isZh;
+    final raw = ExportTemplateEngine.serializeTemplateBackup([tpl], _cas);
+    final bytes = Uint8List.fromList(utf8.encode(raw));
+    final safeName = tpl.name.replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_').trim();
+    final fileName = 'arcvault-template-${safeName.isNotEmpty ? safeName : 'template'}.json';
+
+    try {
+      final savedPath = await FilePicker.platform.saveFile(
+        dialogTitle: isZh ? '导出模板备份文件 (.json)' : 'Export Template Backup',
+        fileName: fileName,
+        bytes: bytes,
+      );
+      if (savedPath != null) {
+        showToast(isZh ? '已导出模板备份：$savedPath' : 'Exported template backup: $savedPath');
+        return true;
+      }
+    } catch (_) {
+      // Fallback to share sheet on mobile platforms
+    }
+
+    final appDir = _resolvedBackupDir.isNotEmpty ? _resolvedBackupDir : Directory.systemTemp.path;
+    final outFile = File('$appDir${Platform.pathSeparator}$fileName');
+    await outFile.writeAsBytes(bytes);
+    await Share.shareXFiles([XFile(outFile.path)], text: tpl.name);
+    showToast(isZh ? '已导出模板备份：${outFile.path}' : 'Exported template backup');
+    return true;
+  }
+
+  Future<({int importedCount, String? error})> pickAndImportTemplateBackup() async {
+    final isZh = _settings.locale.isZh;
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+      withData: true,
+    );
+    if (result == null || result.files.isEmpty) {
+      return (importedCount: 0, error: null);
+    }
+    final file = result.files.first;
+    final bytes = file.bytes ?? (file.path != null ? await File(file.path!).readAsBytes() : null);
+    if (bytes == null) {
+      return (
+        importedCount: 0,
+        error: isZh ? '无法读取所选模板备份文件' : 'Cannot read selected file',
+      );
+    }
+    final raw = utf8.decode(bytes, allowMalformed: true);
+    final parsed = ExportTemplateEngine.parseTemplateBackup(raw);
+    if (parsed == null) {
+      return (
+        importedCount: 0,
+        error: isZh
+            ? '无效的模板备份文件，请选择 ArcVault 导出的 .json 模板备份。'
+            : 'Invalid template backup file.',
+      );
+    }
+
+    _cas.importAll(parsed.casObjects);
+    final existingIds = <String>{
+      ..._exportTemplates.map((t) => t.id),
+      ...ExportTemplateEngine.builtinLatexTemplates.map((t) => t.id),
+    };
+    final now = DateTime.now().toIso8601String();
+    final imported = <ExportTemplate>[];
+    for (final tpl in parsed.templates) {
+      var nextId = tpl.id;
+      if (existingIds.contains(nextId)) {
+        nextId = 'tpl_imp_${const Uuid().v4().substring(0, 8)}';
+      }
+      existingIds.add(nextId);
+      imported.add(tpl.copyWith(id: nextId, isBuiltin: false, updatedAt: now));
+    }
+    _exportTemplates.insertAll(0, imported);
+    _scheduleAutosave();
+    showToast(
+      isZh
+          ? '已导入 ${imported.length} 个模板：${imported.map((t) => t.name).join('、')}'
+          : 'Imported ${imported.length} template(s)',
+    );
+    notifyListeners();
+    return (importedCount: imported.length, error: null);
+  }
+
   // Table Style Presets & Long Quote Rules (Phase 3)
   void upsertTableStylePreset(TableStylePreset preset) {
     final idx = _tableStylePresets.indexWhere((p) => p.id == preset.id);
@@ -1888,6 +1972,38 @@ class AppController extends ChangeNotifier {
     triggerHaptic(HapticPattern.success);
     showToast(_settings.locale.isZh ? '已一键还原文档至原空间' : 'Document restored');
     notifyListeners();
+  }
+
+  int permanentlyDeleteFromTrash(String docId) {
+    final idx = _documents.indexWhere((d) => d.id == docId);
+    if (idx < 0 || !_documents[idx].isTrashed) return 0;
+    final doc = _documents[idx];
+    _documents.removeAt(idx);
+    _branches.removeWhere((b) => b.documentId == docId);
+    _snapshots.removeWhere((s) => s.documentId == docId);
+    _scheduleAutosave();
+    triggerHaptic(HapticPattern.warning);
+    showToast(_settings.locale.isZh
+        ? '已永久删除「${doc.title}」'
+        : 'Permanently deleted "${doc.title}"');
+    notifyListeners();
+    return 1;
+  }
+
+  int emptyTrash() {
+    final trashedIds =
+        _documents.where((d) => d.isTrashed).map((d) => d.id).toSet();
+    if (trashedIds.isEmpty) return 0;
+    _documents.removeWhere((d) => trashedIds.contains(d.id));
+    _branches.removeWhere((b) => trashedIds.contains(b.documentId));
+    _snapshots.removeWhere((s) => trashedIds.contains(s.documentId));
+    _scheduleAutosave();
+    triggerHaptic(HapticPattern.warning);
+    showToast(_settings.locale.isZh
+        ? '已清空回收站（共永久删除 ${trashedIds.length} 项）'
+        : 'Emptied Trash (${trashedIds.length} items permanently deleted)');
+    notifyListeners();
+    return trashedIds.length;
   }
 
   // Vault Encryption & Biometric

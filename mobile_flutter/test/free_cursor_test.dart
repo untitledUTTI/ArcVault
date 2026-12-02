@@ -53,6 +53,7 @@ class _TestFreeCursorHarnessState extends State<_TestFreeCursorHarness>
   int? _dragFocusOffset;
   TextAffinity _dragAffinity = TextAffinity.downstream;
   bool _dragHadSelection = false;
+  bool _freeCursorActive = false;
 
   @override
   void initState() {
@@ -155,8 +156,14 @@ class _TestFreeCursorHarnessState extends State<_TestFreeCursorHarness>
     if (re != null && re.attached) {
       _savedCursorColor = re.cursorColor;
       re.cursorColor = Colors.transparent;
+      re.showCursor.value = false;
     }
     _dragEditable?.hideToolbar();
+    if (!_freeCursorActive && mounted) {
+      setState(() {
+        _freeCursorActive = true;
+      });
+    }
   }
 
   @override
@@ -180,6 +187,11 @@ class _TestFreeCursorHarnessState extends State<_TestFreeCursorHarness>
 
     if (re != null && re.attached) {
       re.cursorColor = savedColor;
+    }
+    if (_freeCursorActive && mounted) {
+      setState(() {
+        _freeCursorActive = false;
+      });
     }
     if (cancelled) {
       if (initSel != null && _textCtrl.selection != initSel) {
@@ -222,6 +234,8 @@ class _TestFreeCursorHarnessState extends State<_TestFreeCursorHarness>
                 controller: _textCtrl,
                 focusNode: _focusNode,
                 readOnly: widget.readOnly,
+                showCursor: _freeCursorActive ? false : null,
+                cursorColor: _freeCursorActive ? Colors.transparent : null,
                 maxLines: null,
                 style: const TextStyle(fontSize: 16, height: 1.5),
               ),
@@ -934,5 +948,58 @@ void main() {
       expect(resolveFreeCursorParagraphStart(paragraphs, 40), 0);
       expect(resolveFreeCursorParagraphStart(paragraphs, 500), 95);
     });
+
+    testWidgets(
+      'real caret remains hidden across cursor blink intervals while free cursor is active',
+      (tester) async {
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            const _TestFreeCursorHarness(
+              initialText: 'Alpha beta gamma delta\nSecond line of text',
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final state = tester.state<_TestFreeCursorHarnessState>(
+          find.byType(_TestFreeCursorHarness),
+        );
+
+        await tester.tap(find.byType(TextField));
+        await tester.pump();
+        state._textCtrl.selection = const TextSelection.collapsed(offset: 5);
+        await tester.pump();
+
+        final editableState = state._findEditable(state._fieldKey);
+        expect(editableState, isNotNull);
+        final renderEditable = editableState!.renderEditable;
+        expect(renderEditable.showCursor.value, isTrue);
+
+        final btnCenter =
+            tester.getCenter(find.byKey(const Key('arc_free_cursor_btn')));
+        final gesture = await tester.startGesture(btnCenter);
+        await tester.pump();
+
+        expect(find.byKey(const Key('arc_free_cursor_overlay')), findsOneWidget);
+        expect(renderEditable.showCursor.value, isFalse);
+        expect(renderEditable.cursorColor?.a ?? 0.0, 0.0);
+
+        // Advance past multiple 500ms cursor blink intervals; real caret must stay hidden.
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(renderEditable.showCursor.value, isFalse);
+        expect(renderEditable.cursorColor?.a ?? 0.0, 0.0);
+
+        await tester.pump(const Duration(milliseconds: 600));
+        expect(renderEditable.showCursor.value, isFalse);
+        expect(renderEditable.cursorColor?.a ?? 0.0, 0.0);
+
+        await gesture.up();
+        await tester.pump();
+
+        expect(find.byKey(const Key('arc_free_cursor_overlay')), findsNothing);
+        expect(renderEditable.showCursor.value, isTrue);
+        expect((renderEditable.cursorColor?.a ?? 0.0) > 0.0, isTrue);
+      },
+    );
   });
 }

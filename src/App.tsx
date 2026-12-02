@@ -64,9 +64,11 @@ import { TrashModal } from './components/TrashModal';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import {
   canMoveDocumentToTrash,
+  emptyTrash,
   getActiveDocuments,
   getTrashedDocuments,
   moveDocumentToTrash,
+  permanentlyDeleteFromTrash,
   restoreDocumentFromTrash,
 } from './core/trash';
 import {
@@ -161,7 +163,9 @@ import {
   buildWordTemplateFromInspection,
   exportLatexZipBundle,
   inspectDocxForTemplate,
+  parseTemplateBackup,
   renderLatexWithSingleTemplate,
+  serializeTemplateBackup,
   type LatexZipInspectionResult,
   type WordTemplateInspectionResult,
 } from './core/ooxml/templateEngine';
@@ -225,6 +229,7 @@ import {
 } from './core/shareIntake';
 import type {
   AiPrivacyPolicy,
+  AnnotationItem,
   AppSettings,
   ArchiveDocument,
   Branch,
@@ -1535,6 +1540,38 @@ export function App() {
     );
   };
 
+  const handleAddAnnotation = (params: {
+    anchorStart: number;
+    anchorEnd: number;
+    originalText: string;
+    commentText: string;
+  }) => {
+    if (!activeDoc) return undefined;
+    const newId = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newAnn: AnnotationItem = {
+      id: newId,
+      type: 'comment',
+      author: '我',
+      date: new Date().toISOString(),
+      commentText: params.commentText,
+      originalText: params.originalText,
+      anchorStart: params.anchorStart,
+      anchorEnd: params.anchorEnd,
+      status: 'open',
+      replies: [],
+    };
+    commitDocMutation(
+      '添加批注',
+      (cur) => ({
+        ...cur,
+        annotations: [newAnn, ...cur.annotations],
+      }),
+      { skipClone: true },
+    );
+    showToast(settings.locale === 'zh-CN' ? '已添加批注' : 'Annotation added');
+    return newId;
+  };
+
   const handleReplyComment = (annId: string, text: string) => {
     commitDocMutation(
       '回复批注',
@@ -2607,6 +2644,61 @@ export function App() {
     [showToast],
   );
 
+  const handleExportTemplateBackup = useCallback(
+    (tpl: ExportTemplate) => {
+      const payload = serializeTemplateBackup([tpl], casRef.current);
+      const safeName = tpl.name.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'template';
+      const filename = `arcvault-template-${safeName}.json`;
+      triggerBrowserDownload(filename, payload, 'application/json;charset=utf-8');
+      showToast(
+        settings.locale === 'zh-CN'
+          ? `已导出模板备份：${filename}`
+          : `Exported template backup: ${filename}`,
+      );
+    },
+    [settings.locale, showToast],
+  );
+
+  const handleImportTemplateBackup = useCallback(
+    async (rawJson: string): Promise<number> => {
+      const parsed = parseTemplateBackup(rawJson);
+      if (!parsed) {
+        throw new Error(
+          settings.locale === 'zh-CN'
+            ? '无效的模板备份文件，请选择 ArcVault 导出的 .json 模板备份。'
+            : 'Invalid template backup file.',
+        );
+      }
+      casRef.current.mergeObjects(parsed.casObjects);
+      const existingIds = new Set<string>([
+        ...exportTemplates.map((t) => t.id),
+        ...BUILTIN_LATEX_TEMPLATES.map((t) => t.id),
+      ]);
+      const now = new Date().toISOString();
+      const imported: ExportTemplate[] = parsed.templates.map((tpl) => {
+        let nextId = tpl.id;
+        if (existingIds.has(nextId)) {
+          nextId = `tpl_imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        }
+        existingIds.add(nextId);
+        return {
+          ...tpl,
+          id: nextId,
+          isBuiltin: false,
+          updatedAt: now,
+        };
+      });
+      setExportTemplates((prev) => [...imported, ...prev]);
+      showToast(
+        settings.locale === 'zh-CN'
+          ? `已导入 ${imported.length} 个模板：${imported.map((t) => t.name).join('、')}`
+          : `Imported ${imported.length} template(s)`,
+      );
+      return imported.length;
+    },
+    [exportTemplates, settings.locale, showToast],
+  );
+
   const handleExportWord = (mode: 'clean' | 'redline') => {
     if (!activeDoc) return;
     setExportModalMode(mode);
@@ -3268,6 +3360,54 @@ export function App() {
     },
     [showToast, triggerAppHaptic, tutorialMode],
   );
+
+  const handlePermanentDeleteFromTrash = useCallback(
+    (docId: string) => {
+      const res = permanentlyDeleteFromTrash(
+        documentsRef.current,
+        docId,
+        branches,
+        snapshotsRef.current,
+      );
+      if (!res.deletedDoc) return;
+      setDocuments(res.documents);
+      if (res.branches) setBranches(res.branches);
+      if (res.snapshots) setSnapshots(res.snapshots);
+      try {
+        localStorage.removeItem(`arcvault_rev_drafts_v1_${docId}`);
+      } catch {
+        // ignore storage errors
+      }
+      triggerAppHaptic('warning');
+      showToast(
+        settings.locale === 'zh-CN'
+          ? `已永久删除「${res.deletedDoc.title}」`
+          : `Permanently deleted "${res.deletedDoc.title}"`,
+      );
+    },
+    [branches, settings.locale, showToast, triggerAppHaptic],
+  );
+
+  const handleEmptyTrash = useCallback(() => {
+    const res = emptyTrash(documentsRef.current, branches, snapshotsRef.current);
+    if (res.deletedCount === 0) return;
+    setDocuments(res.documents);
+    if (res.branches) setBranches(res.branches);
+    if (res.snapshots) setSnapshots(res.snapshots);
+    try {
+      for (const id of res.deletedIds) {
+        localStorage.removeItem(`arcvault_rev_drafts_v1_${id}`);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    triggerAppHaptic('warning');
+    showToast(
+      settings.locale === 'zh-CN'
+        ? `已清空回收站（共永久删除 ${res.deletedCount} 项）`
+        : `Emptied Trash (${res.deletedCount} items permanently deleted)`,
+    );
+  }, [branches, settings.locale, showToast, triggerAppHaptic]);
 
   const syncBaseTextByDocId = useMemo(() => {
     const map: Record<string, string> = {};
@@ -3982,6 +4122,7 @@ export function App() {
           onRejectRevision={handleRejectRevision}
           onToggleResolveComment={handleToggleResolveComment}
           onReplyComment={handleReplyComment}
+          onAddAnnotation={handleAddAnnotation}
           onApplyAiSuggestion={handleApplyAiSuggestion}
           onBatchAcceptRevisions={handleBatchAcceptRevisions}
           onBatchRejectRevisions={handleBatchRejectRevisions}
@@ -4182,6 +4323,8 @@ export function App() {
           onSaveLatexTemplate={handleSaveLatexTemplate}
           onDeleteTemplate={handleDeleteTemplate}
           onDuplicateTemplate={handleDuplicateTemplate}
+          onExportTemplateBackup={handleExportTemplateBackup}
+          onImportTemplateBackup={handleImportTemplateBackup}
           tablePresetCount={tableStylePresets.length}
           onOpenTablePresetManager={() => setTablePresetManagerOpen(true)}
           onOpenLongQuoteConfig={() => setLongQuoteConfigOpen(true)}
@@ -4550,6 +4693,8 @@ export function App() {
           trashedDocs={trashedDocuments}
           snapshotCountByDoc={snapshotCountByDoc}
           onRestore={handleRestoreFromTrash}
+          onPermanentDelete={handlePermanentDeleteFromTrash}
+          onEmptyTrash={handleEmptyTrash}
           onHaptic={triggerAppHaptic}
           onClose={() => {
             if (!tutorialMode) setTrashModalOpen(false);

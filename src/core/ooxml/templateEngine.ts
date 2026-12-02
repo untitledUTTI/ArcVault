@@ -1728,3 +1728,110 @@ export async function exportLatexZipBundle(params: {
 export function getEffectiveLatexConfig(tpl?: ExportTemplate): LatexTemplateConfig | undefined {
   return tpl?.kind === 'latex' ? tpl.latex : undefined;
 }
+
+export const TEMPLATE_BACKUP_FORMAT = 'arcvault-template-backup';
+export const TEMPLATE_BACKUP_VERSION = 1;
+
+export interface TemplateBackupPayload {
+  format: typeof TEMPLATE_BACKUP_FORMAT;
+  version: number;
+  exportedAt: string;
+  templates: ExportTemplate[];
+  casObjects: Record<string, string>;
+}
+
+/**
+ * Serializes one or more ExportTemplates together with any referenced CAS binary
+ * blobs (Word base .docx or LaTeX .zip bundles) into a self-contained JSON string.
+ */
+export function serializeTemplateBackup(
+  templates: ExportTemplate[],
+  cas: CasObjectStore,
+): string {
+  const casObjects: Record<string, string> = {};
+  for (const tpl of templates) {
+    const wordHash = tpl.word?.baseDocxCasHash;
+    if (wordHash) {
+      const blob = cas.getText(wordHash);
+      if (blob !== undefined) casObjects[wordHash] = blob;
+    }
+    const latexHash = tpl.latex?.bundleZipCasHash;
+    if (latexHash) {
+      const blob = cas.getText(latexHash);
+      if (blob !== undefined) casObjects[latexHash] = blob;
+    }
+  }
+  const payload: TemplateBackupPayload = {
+    format: TEMPLATE_BACKUP_FORMAT,
+    version: TEMPLATE_BACKUP_VERSION,
+    exportedAt: new Date().toISOString(),
+    templates: templates.map((t) => ({ ...t, isBuiltin: false })),
+    casObjects,
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+function isValidExportTemplateCandidate(raw: unknown): raw is ExportTemplate {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.name !== 'string' || !obj.name.trim()) return false;
+  if (obj.kind !== 'word' && obj.kind !== 'latex') return false;
+  if (obj.kind === 'word' && (!obj.word || typeof obj.word !== 'object')) return false;
+  if (obj.kind === 'latex' && (!obj.latex || typeof obj.latex !== 'object')) return false;
+  return true;
+}
+
+/**
+ * Parses a shared template backup JSON file (supports dedicated template backups,
+ * full workspace backups containing `exportTemplates`, or a single ExportTemplate JSON).
+ */
+export function parseTemplateBackup(raw: string): {
+  templates: ExportTemplate[];
+  casObjects: Record<string, string>;
+} | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') return null;
+
+    let rawTemplates: unknown[] = [];
+    if (Array.isArray(parsed.templates)) {
+      rawTemplates = parsed.templates;
+    } else if (Array.isArray(parsed.exportTemplates)) {
+      rawTemplates = parsed.exportTemplates;
+    } else if (isValidExportTemplateCandidate(parsed)) {
+      rawTemplates = [parsed];
+    } else {
+      return null;
+    }
+
+    const now = new Date().toISOString();
+    const templates: ExportTemplate[] = [];
+    for (const item of rawTemplates) {
+      if (!isValidExportTemplateCandidate(item)) continue;
+      templates.push({
+        ...item,
+        id: typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim()
+          : `tpl_imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        isBuiltin: false,
+        createdAt: typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : now,
+        updatedAt: typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : now,
+      });
+    }
+    if (templates.length === 0) return null;
+
+    const casObjects: Record<string, string> = {};
+    if (parsed.casObjects && typeof parsed.casObjects === 'object' && !Array.isArray(parsed.casObjects)) {
+      for (const [k, v] of Object.entries(parsed.casObjects as Record<string, unknown>)) {
+        if (typeof v === 'string') {
+          casObjects[k] = v;
+        }
+      }
+    }
+
+    return { templates, casObjects };
+  } catch {
+    return null;
+  }
+}

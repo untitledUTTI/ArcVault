@@ -1,4 +1,4 @@
-import type { ArchiveDocument } from '../types/archive';
+import type { ArchiveDocument, Branch, Snapshot } from '../types/archive';
 
 export function isDocumentTrashed(doc: Pick<ArchiveDocument, 'trashedAt'>): boolean {
   return Boolean(doc.trashedAt);
@@ -90,5 +90,62 @@ export function restoreDocumentFromTrash(
   return {
     documents: documents.map((d) => (d.id === docId ? restoredDoc : d)),
     restoredDoc,
+  };
+}
+
+export function permanentlyDeleteFromTrash(
+  documents: ArchiveDocument[],
+  docId: string,
+  branches?: Branch[],
+  snapshots?: Snapshot[],
+): {
+  documents: ArchiveDocument[];
+  deletedDoc: ArchiveDocument | null;
+  branches?: Branch[];
+  snapshots?: Snapshot[];
+} {
+  const target = documents.find((d) => d.id === docId);
+  if (!target || !isDocumentTrashed(target)) {
+    return { documents, deletedDoc: null, branches, snapshots };
+  }
+
+  return {
+    documents: documents.filter((d) => d.id !== docId),
+    deletedDoc: target,
+    branches: branches?.filter((b) => b.documentId !== docId),
+    snapshots: snapshots?.filter((s) => s.documentId !== docId),
+  };
+}
+
+export function emptyTrash(
+  documents: ArchiveDocument[],
+  branches?: Branch[],
+  snapshots?: Snapshot[],
+): {
+  documents: ArchiveDocument[];
+  deletedCount: number;
+  deletedIds: string[];
+  branches?: Branch[];
+  snapshots?: Snapshot[];
+} {
+  const trashedIds = new Set(
+    documents.filter((d) => isDocumentTrashed(d)).map((d) => d.id),
+  );
+  if (trashedIds.size === 0) {
+    return {
+      documents,
+      deletedCount: 0,
+      deletedIds: [],
+      branches,
+      snapshots,
+    };
+  }
+
+  return {
+    documents: documents.filter((d) => !trashedIds.has(d.id)),
+    deletedCount: trashedIds.size,
+    deletedIds: Array.from(trashedIds),
+    branches: branches?.filter((b) => !trashedIds.has(b.documentId)),
+    snapshots: snapshots?.filter((s) => !trashedIds.has(s.documentId)),
   };
 }

@@ -122,6 +122,16 @@ class ArcStrings {
       ? '点击左侧栏任意文档卡片上的回收站图标，即可将文档安全移入此处永久保管。'
       : 'Tap the trash icon on any document card in the sidebar to move it here safely.';
   String get restoreBtn => isZh ? '一键还原' : 'Restore';
+  String get permanentDeleteBtn => isZh ? '永久删除' : 'Delete Forever';
+  String get emptyTrashBtn => isZh ? '清空回收站' : 'Empty Trash';
+  String get confirmDeleteBtn => isZh ? '确认永久删除' : 'Delete Permanently';
+  String get cancelBtn => isZh ? '取消' : 'Cancel';
+  String confirmDeleteSingle(String title) => isZh
+      ? '确认永久删除「$title」？此操作不可撤销，文档及其版本历史将被彻底清除。'
+      : 'Permanently delete "$title"? This action cannot be undone and will remove the document and its version history.';
+  String confirmEmptyTrash(int count) => isZh
+      ? '确认永久清空回收站中的全部 $count 项文档？此操作不可撤销。'
+      : 'Permanently delete all $count items in Trash? This action cannot be undone.';
 
   // Timeline
   String get timelineTitle => isZh ? '版本穹顶时间轴' : 'Arc Dome Timeline';

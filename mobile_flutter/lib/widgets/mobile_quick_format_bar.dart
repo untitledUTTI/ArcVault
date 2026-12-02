@@ -78,9 +78,6 @@ class MobileQuickFormatBar extends StatefulWidget {
 }
 
 class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
-  double? _dragFraction;
-  bool _dragging = false;
-
   bool get _isFreeCursorEnabled => !(widget.freeCursorDisabled ??
       resolveFreeCursorDisabled(
         readOnly: widget.readOnly,
@@ -101,113 +98,31 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
   Widget build(BuildContext context) {
     final t = context.arcTheme;
     final layout = DeviceLayoutInfo.fromContext(context, cornerMode: widget.cornerMode);
-    if (widget.inReviewMode) {
-      return TextFieldTapRegion(
-        child: Material(
-          key: widget.barKey,
-          color: t.bgSurface.withValues(alpha: 0.96),
-          child: Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              border: Border(top: BorderSide(color: t.borderSubtle)),
-            ),
-            padding: EdgeInsets.fromLTRB(
-              widget.keyboardDocked
-                  ? math.max(8.0, layout.leftPadding)
-                  : math.max(8.0, layout.bottomBarLeftInset - 2),
-              5,
-              widget.keyboardDocked
-                  ? math.max(8.0, layout.rightPadding)
-                  : math.max(8.0, layout.bottomBarRightInset - 2),
-              5,
-            ),
-            child: _buildButtonsScroll(t),
-          ),
-        ),
-      );
-    }
-
-    final activeFraction = (_dragFraction ?? widget.widthFraction).clamp(0.55, 1.0);
+    final inner = Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: t.borderSubtle)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        widget.keyboardDocked
+            ? math.max(8.0, layout.leftPadding)
+            : math.max(8.0, layout.bottomBarLeftInset - 2),
+        widget.inReviewMode ? 5 : 6,
+        widget.keyboardDocked
+            ? math.max(8.0, layout.rightPadding)
+            : math.max(8.0, layout.bottomBarRightInset - 2),
+        widget.inReviewMode ? 5 : 6,
+      ),
+      child: _buildButtonsScroll(t),
+    );
 
     return TextFieldTapRegion(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final hPad = layout.bottomBarLeftInset + layout.bottomBarRightInset;
-          final maxAvailable = (constraints.maxWidth - hPad).clamp(200.0, double.infinity);
-          final barWidth =
-              (maxAvailable * activeFraction).clamp(220.0, maxAvailable);
-
-          void handleEdgeDrag(double deltaPx) {
-            final next = ((_dragFraction ?? widget.widthFraction) + deltaPx / maxAvailable)
-                .clamp(0.55, 1.0);
-            setState(() => _dragFraction = next);
-          }
-
-          void finishDrag() {
-            final finalVal = (_dragFraction ?? widget.widthFraction).clamp(0.55, 1.0);
-            setState(() {
-              _dragging = false;
-              _dragFraction = null;
-            });
-            widget.onWidthFractionChanged?.call(finalVal);
-          }
-
-          return Padding(
-            padding: EdgeInsets.fromLTRB(
-              layout.bottomBarLeftInset,
-              4,
-              layout.bottomBarRightInset,
-              layout.bottomBarExtraBottomPadding,
-            ),
-            child: Center(
-              child: SizedBox(
-                width: barWidth,
-                child: ArcSurface(
-                  key: widget.barKey,
-                  borderRadius: layout.bottomBarCornerRadius,
-                  borderColor: _dragging ? t.accent : null,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    children: [
-                      _WidthDragHandle(
-                        color: _dragging ? t.accent : t.textMuted.withValues(alpha: 0.45),
-                        tooltip: widget.isZh ? '拖拽调节底栏宽度（双击恢复）' : 'Drag to resize (double-tap reset)',
-                        onDragStart: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          setState(() => _dragging = true);
-                        },
-                        onDragDelta: (dx) => handleEdgeDrag(-dx * 2),
-                        onDragEnd: finishDrag,
-                        onDoubleTap: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          widget.onWidthFractionChanged?.call(1.0);
-                        },
-                      ),
-                      Expanded(child: _buildButtonsScroll(t)),
-                      _WidthDragHandle(
-                        color: _dragging ? t.accent : t.textMuted.withValues(alpha: 0.45),
-                        tooltip: widget.isZh ? '拖拽调节底栏宽度（双击恢复）' : 'Drag to resize (double-tap reset)',
-                        onDragStart: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          setState(() => _dragging = true);
-                        },
-                        onDragDelta: (dx) => handleEdgeDrag(dx * 2),
-                        onDragEnd: finishDrag,
-                        onDoubleTap: () {
-                          widget.onHaptic(HapticPattern.selection);
-                          widget.onWidthFractionChanged?.call(1.0);
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
+      child: Material(
+        key: widget.barKey,
+        color: t.bgSurface.withValues(alpha: 0.96),
+        child: widget.keyboardDocked
+            ? inner
+            : SafeArea(top: false, child: inner),
       ),
     );
   }
@@ -571,52 +486,6 @@ class _EagerFreeCursorDragRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   String get debugDescription => 'eagerFreeCursorDrag';
-}
-
-class _WidthDragHandle extends StatelessWidget {
-  const _WidthDragHandle({
-    required this.color,
-    required this.tooltip,
-    required this.onDragStart,
-    required this.onDragDelta,
-    required this.onDragEnd,
-    required this.onDoubleTap,
-  });
-
-  final Color color;
-  final String tooltip;
-  final VoidCallback onDragStart;
-  final ValueChanged<double> onDragDelta;
-  final VoidCallback onDragEnd;
-  final VoidCallback onDoubleTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onHorizontalDragStart: (_) => onDragStart(),
-        onHorizontalDragUpdate: (d) => onDragDelta(d.delta.dx),
-        onHorizontalDragEnd: (_) => onDragEnd(),
-        onDoubleTap: onDoubleTap,
-        child: SizedBox(
-          width: 14,
-          height: 34,
-          child: Center(
-            child: Container(
-              width: 3,
-              height: 16,
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _Sep extends StatelessWidget {

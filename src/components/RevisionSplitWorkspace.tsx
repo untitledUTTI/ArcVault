@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  ArrowLeft,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -40,6 +41,12 @@ import { StickerPickerTabs } from './StickerPickerTabs';
 import { StickerTextStyleControls } from './StickerTextStyleControls';
 import { StickerOverlayText, StickerVisual } from './StickerVisual';
 import { registerBackHandler, shouldStartBoardPan } from '../platform/backProtection';
+import {
+  BLACKBOARD_NOTES_PER_ROW,
+  buildBlackboardGridPartitions,
+  chunkBlackboardNotes,
+  computeBlackboardGridDimensions,
+} from '../core/reviewBlackboardGrid';
 import type {
   AiPrivacyPolicy,
   AnnotationItem,
@@ -93,7 +100,7 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
   onUpdateArchiveSticker,
   onSelect,
   onLocate,
-  onJumpToPosition,
+  onJumpToPosition: _onJumpToPosition,
   onAcceptRevision,
   onRejectRevision,
   onToggleResolveComment,
@@ -107,7 +114,9 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
   const [boardPan, setBoardPan] = useState({ x: 0, y: 0 });
   const [boardSearch, setBoardSearch] = useState('');
   const [showListOverview, setShowListOverview] = useState(false);
-  const [activeSectionPos, setActiveSectionPos] = useState<number | null>(null);
+  const [activeGridSectionId, setActiveGridSectionId] = useState<string | null>(null);
+  const capsuleRef = useRef<HTMLDivElement>(null);
+  const capsuleSectionsRef = useRef<HTMLDivElement>(null);
 
   const [aiLoading, setAiLoading] = useState(false);
   const [aiPreview, setAiPreview] = useState<{
@@ -171,6 +180,7 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
       setDraftsByAnnId({});
     }
     setShowListOverview(false);
+    setActiveGridSectionId(null);
   }, [docId]);
 
   useEffect(() => {
@@ -197,20 +207,6 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
     ordered.findIndex((a) => a.id === selectedId),
   );
   const current = ordered[activeIdx] ?? null;
-
-  const sections = useMemo(() => {
-    const out: Array<{ title: string; pos: number }> = [];
-    const lines = documentText.split('\n');
-    let offset = 0;
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (/^#{1,3}\s+/.test(trimmed)) {
-        out.push({ title: trimmed.replace(/^#{1,3}\s+/, ''), pos: offset });
-      }
-      offset += line.length + 1;
-    }
-    return out;
-  }, [documentText]);
 
   const currentDraftText = current ? (draftsByAnnId[current.id]?.text ?? '') : '';
 
@@ -344,6 +340,38 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
     };
   }, []);
 
+  const enterGridPartition = (sectionId: string) => {
+    setActiveGridSectionId(sectionId);
+    setBoardZoom(1);
+    setBoardPan({ x: 0, y: 0 });
+  };
+
+  const exitGridPartition = () => {
+    setActiveGridSectionId(null);
+    setBoardZoom(1);
+    setBoardPan({ x: 0, y: 0 });
+  };
+
+  useEffect(() => {
+    if (!blackboardMode) return;
+    const capsuleEl = capsuleRef.current;
+    if (!capsuleEl) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const scroller = capsuleSectionsRef.current;
+      if (!scroller) return;
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (delta !== 0) {
+        scroller.scrollLeft += delta;
+      }
+    };
+    capsuleEl.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      capsuleEl.removeEventListener('wheel', onWheel);
+    };
+  }, [blackboardMode]);
+
   useEffect(() => {
     if (!blackboardMode) return;
     return registerBackHandler(() => {
@@ -359,10 +387,20 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
         setStickerLibraryOpen(false);
         return true;
       }
+      if (activeGridSectionId !== null) {
+        exitGridPartition();
+        return true;
+      }
       setBlackboardMode(false);
       return true;
     }, 60);
-  }, [blackboardMode, editingStickerArchive, viewingStickerArchive, stickerLibraryOpen]);
+  }, [
+    blackboardMode,
+    editingStickerArchive,
+    viewingStickerArchive,
+    stickerLibraryOpen,
+    activeGridSectionId,
+  ]);
 
   const handleBoardTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length === 2) {
@@ -554,6 +592,34 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
   const revisionNotes = useMemo(
     () => filteredNotes.filter((a) => a.type === 'revision'),
     [filteredNotes],
+  );
+
+  const gridPartitions = useMemo(
+    () =>
+      buildBlackboardGridPartitions({
+        documentText,
+        notes: filteredNotes,
+        isZh,
+      }),
+    [documentText, filteredNotes, isZh],
+  );
+
+  const capsuleSections = useMemo(
+    () => gridPartitions.filter((p) => p.isHeading),
+    [gridPartitions],
+  );
+
+  const gridDims = useMemo(
+    () => computeBlackboardGridDimensions(gridPartitions.length),
+    [gridPartitions.length],
+  );
+
+  const activeGridPartition = useMemo(
+    () =>
+      activeGridSectionId
+        ? gridPartitions.find((p) => p.id === activeGridSectionId) ?? null
+        : null,
+    [activeGridSectionId, gridPartitions],
   );
 
   const renderBlackboardPortal = (node: React.ReactNode) =>
@@ -777,13 +843,52 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
       >
         <div className="arc-blackboard-toolbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-            <StickyNote size={14} color="#fbbf24" />
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap' }}>
-              {isZh ? '审阅黑板' : 'Review Board'}
-            </span>
-            <span style={{ fontSize: 10.5, color: 'rgba(248,250,252,0.6)', whiteSpace: 'nowrap' }}>
-              {commentNotes.length} · {revisionNotes.length}
-            </span>
+            {activeGridPartition ? (
+              <>
+                <button
+                  type="button"
+                  className="arc-bb-icon-btn arc-bb-back-btn"
+                  onClick={() => {
+                    onHaptic('light');
+                    exitGridPartition();
+                  }}
+                  aria-label={isZh ? '返回宫格视图' : 'Back to Grid'}
+                  title={isZh ? '返回宫格视图' : 'Back to Grid'}
+                >
+                  <ArrowLeft size={13} />
+                </button>
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: '#f8fafc',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    maxWidth: 220,
+                  }}
+                  title={activeGridPartition.title}
+                >
+                  {activeGridPartition.title}
+                </span>
+                <span style={{ fontSize: 10.5, color: 'rgba(248,250,252,0.6)', whiteSpace: 'nowrap' }}>
+                  {activeGridPartition.commentNotes.length} · {activeGridPartition.revisionNotes.length}
+                </span>
+              </>
+            ) : (
+              <>
+                <StickyNote size={14} color="#fbbf24" />
+                <span style={{ fontSize: 12, fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap' }}>
+                  {isZh ? '审阅黑板' : 'Review Board'}
+                </span>
+                <span style={{ fontSize: 10.5, color: 'rgba(248,250,252,0.6)', whiteSpace: 'nowrap' }}>
+                  {commentNotes.length} · {revisionNotes.length}
+                </span>
+                <span className="arc-bb-grid-badge">
+                  {gridDims.cols}×{gridDims.rows}
+                </span>
+              </>
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
             <button
@@ -844,36 +949,125 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
               transform: `translate3d(${boardPan.x}px, ${boardPan.y}px, 0) scale(${boardZoom})`,
             }}
           >
-            <div className="arc-caseboard-row-section">
-              <div className="arc-blackboard-row-label">
-                {isZh ? 'ROW 01 · 批注便签' : 'ROW 01 · COMMENTS'}
+            {activeGridPartition === null ? (
+              <div
+                className="arc-caseboard-grid"
+                style={{
+                  gridTemplateColumns: `repeat(${gridDims.cols}, minmax(210px, 250px))`,
+                }}
+              >
+                {gridPartitions.map((part, idx) => {
+                  const hasCurrent =
+                    current !== null &&
+                    (part.commentNotes.some((n) => n.id === current.id) ||
+                      part.revisionNotes.some((n) => n.id === current.id));
+                  const totalNotes = part.commentNotes.length + part.revisionNotes.length;
+                  const isDimmed = boardSearch.trim().length > 0 && totalNotes === 0;
+                  return (
+                    <button
+                      key={part.id}
+                      type="button"
+                      className={`arc-caseboard-grid-card ${hasCurrent ? 'has-current' : ''} ${
+                        isDimmed ? 'is-dimmed' : ''
+                      }`}
+                      onClick={() => {
+                        if (boardDidDragRef.current) {
+                          boardDidDragRef.current = false;
+                          return;
+                        }
+                        onHaptic('selection');
+                        enterGridPartition(part.id);
+                      }}
+                    >
+                      <div className="arc-caseboard-grid-card-head">
+                        <span className="arc-caseboard-grid-index">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        {hasCurrent && (
+                          <span className="arc-caseboard-grid-current-dot" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="arc-caseboard-grid-title">{part.title}</div>
+                      <div className="arc-caseboard-grid-counts">
+                        <span className="arc-caseboard-grid-count is-comment">
+                          {isZh ? '批注' : 'Comments'} {part.commentNotes.length}
+                        </span>
+                        <span className="arc-caseboard-grid-count is-revision">
+                          {isZh ? '修订' : 'Revisions'} {part.revisionNotes.length}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
-              <div className="arc-blackboard-row">
-                {commentNotes.length === 0 ? (
-                  <div className="arc-blackboard-empty">{isZh ? '暂无批注便签' : 'No comment notes'}</div>
-                ) : (
-                  commentNotes.map((ann, idx) => renderBoardNode(ann, 'comment', idx))
-                )}
-              </div>
-            </div>
+            ) : (
+              <>
+                <div className="arc-caseboard-row-section">
+                  <div className="arc-blackboard-row-label">
+                    {isZh ? 'ROW 01 · 批注便签' : 'ROW 01 · COMMENTS'}
+                  </div>
+                  {activeGridPartition.commentNotes.length === 0 ? (
+                    <div className="arc-blackboard-empty">
+                      {isZh ? '该章节暂无批注便签' : 'No comment notes in this section'}
+                    </div>
+                  ) : (
+                    <div className="arc-blackboard-rows-stack">
+                      {chunkBlackboardNotes(
+                        activeGridPartition.commentNotes,
+                        BLACKBOARD_NOTES_PER_ROW,
+                      ).map((rowItems, rowIdx) => (
+                        <div key={`c-row-${rowIdx}`} className="arc-blackboard-row">
+                          {rowItems.map((ann, colIdx) =>
+                            renderBoardNode(
+                              ann,
+                              'comment',
+                              rowIdx * BLACKBOARD_NOTES_PER_ROW + colIdx,
+                            ),
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
 
-            <div className="arc-caseboard-row-section is-second-row">
-              <div className="arc-blackboard-row-label">
-                {isZh ? 'ROW 02 · 修订便签' : 'ROW 02 · REVISIONS'}
-              </div>
-              <div className="arc-blackboard-row">
-                {revisionNotes.length === 0 ? (
-                  <div className="arc-blackboard-empty">{isZh ? '暂无修订便签' : 'No revision notes'}</div>
-                ) : (
-                  revisionNotes.map((ann, idx) => renderBoardNode(ann, 'revision', idx))
-                )}
-              </div>
-            </div>
+                <div className="arc-caseboard-row-section is-second-row">
+                  <div className="arc-blackboard-row-label">
+                    {isZh ? 'ROW 02 · 修订便签' : 'ROW 02 · REVISIONS'}
+                  </div>
+                  {activeGridPartition.revisionNotes.length === 0 ? (
+                    <div className="arc-blackboard-empty">
+                      {isZh ? '该章节暂无修订便签' : 'No revision notes in this section'}
+                    </div>
+                  ) : (
+                    <div className="arc-blackboard-rows-stack">
+                      {chunkBlackboardNotes(
+                        activeGridPartition.revisionNotes,
+                        BLACKBOARD_NOTES_PER_ROW,
+                      ).map((rowItems, rowIdx) => (
+                        <div key={`r-row-${rowIdx}`} className="arc-blackboard-row">
+                          {rowItems.map((ann, colIdx) =>
+                            renderBoardNode(
+                              ann,
+                              'revision',
+                              rowIdx * BLACKBOARD_NOTES_PER_ROW + colIdx,
+                            ),
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
 
         {/* Fade-in Bottom Capsule */}
-        <div className="arc-blackboard-capsule">
+        <div
+          ref={capsuleRef}
+          className="arc-blackboard-capsule"
+          onWheel={(e) => e.stopPropagation()}
+        >
           <div className="arc-bb-capsule-search">
             <Search size={13} color="rgba(248,250,252,0.72)" />
             <input
@@ -884,18 +1078,17 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
               className="arc-bb-capsule-input"
             />
           </div>
-          {sections.length > 0 && (
-            <div className="arc-bb-capsule-sections">
+          {capsuleSections.length > 0 && (
+            <div ref={capsuleSectionsRef} className="arc-bb-capsule-sections">
               <Layers size={13} color="#fbbf24" style={{ flexShrink: 0 }} />
-              {sections.map((sec, i) => (
+              {capsuleSections.map((sec) => (
                 <button
-                  key={`${sec.pos}-${i}`}
+                  key={sec.id}
                   type="button"
-                  className={`arc-bb-sec-pill ${activeSectionPos === sec.pos ? 'is-active' : ''}`}
+                  className={`arc-bb-sec-pill ${activeGridPartition?.id === sec.id ? 'is-active' : ''}`}
                   onClick={() => {
                     onHaptic('selection');
-                    setActiveSectionPos(sec.pos);
-                    onJumpToPosition(sec.pos);
+                    enterGridPartition(sec.id);
                   }}
                 >
                   {sec.title}

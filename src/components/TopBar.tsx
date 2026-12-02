@@ -252,7 +252,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Menu size={17} />
           </button>
 
-          <ArcVaultLogo size={22} theme={theme} />
+          <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+            <ArcVaultLogo size={32} theme={theme} />
+          </div>
 
           <span
             style={{
@@ -565,7 +567,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
-          <ArcVaultLogo size={26} theme={theme} />
+          <ArcVaultLogo size={isTabletPortrait ? 30 : 26} theme={theme} />
           {!isTabletPortrait && (
             <strong style={{ fontSize: 14, letterSpacing: 0.2 }}>
               {dict.topbar.brandShort}

@@ -114,6 +114,17 @@ class _TemplateManagerModalState extends State<TemplateManagerModal> {
     });
   }
 
+  Future<void> _importTemplateBackup() async {
+    setState(() => _notice = null);
+    final res = await widget.controller.pickAndImportTemplateBackup();
+    if (!mounted) return;
+    if (res.error != null) {
+      setState(() => _notice = res.error);
+    } else if (res.importedCount > 0) {
+      setState(() {});
+    }
+  }
+
   void _openNewLatex() {
     setState(() {
       _editingLatex = true;
@@ -242,6 +253,11 @@ class _TemplateManagerModalState extends State<TemplateManagerModal> {
                     onPressed: _openNewLatex,
                     icon: const Icon(LucideIcons.plus, size: 14),
                     label: Text(isZh ? '新建 LaTeX' : 'New LaTeX'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _importTemplateBackup,
+                    icon: const Icon(LucideIcons.upload, size: 14),
+                    label: Text(isZh ? '导入模板备份 (.json)' : 'Import Backup'),
                   ),
                   OutlinedButton.icon(
                     onPressed: () async {
@@ -475,6 +491,11 @@ class _TemplateManagerModalState extends State<TemplateManagerModal> {
                                   },
                                   icon: const Icon(LucideIcons.pencil, size: 15),
                                 ),
+                              IconButton(
+                                tooltip: isZh ? '导出为备份文件 (.json)' : 'Export Backup (.json)',
+                                onPressed: () => c.exportTemplateBackup(tpl),
+                                icon: const Icon(LucideIcons.download, size: 15),
+                              ),
                               if (!tpl.isBuiltin) ...[
                                 IconButton(
                                   tooltip: isZh ? '复制' : 'Duplicate',

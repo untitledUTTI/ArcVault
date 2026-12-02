@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -301,6 +302,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
   int? _dragInitialFocusOffset;
   TextAffinity _dragInitialAffinity = TextAffinity.downstream;
   bool _dragHadSelection = false;
+  bool _freeCursorActive = false;
+  bool _disposed = false;
 
   String? _lastDocId;
   EditorFormat? _lastFmt;
@@ -435,6 +438,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
 
   @override
   void dispose() {
+    _disposed = true;
     widget.freeCursorController?.detachTarget(this);
     widget.onRegisterReviewBackHandler?.call(null);
     widget.onRegisterExitReviewGuard?.call(null);
@@ -566,14 +570,27 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
     );
   }
 
+  void _setFreeCursorActive(bool active) {
+    if (_freeCursorActive == active) return;
+    _freeCursorActive = active;
+    if (!_disposed &&
+        mounted &&
+        SchedulerBinding.instance.schedulerPhase !=
+            SchedulerPhase.persistentCallbacks) {
+      setState(() {});
+    }
+  }
+
   @override
   void beginDrag() {
     final re = _dragRenderEditable;
     if (re != null && re.attached) {
       _savedCursorColor = re.cursorColor;
       re.cursorColor = Colors.transparent;
+      re.showCursor.value = false;
     }
     _dragEditableState?.hideToolbar();
+    _setFreeCursorActive(true);
   }
 
   @override
@@ -601,6 +618,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
     if (re != null && re.attached) {
       re.cursorColor = savedColor;
     }
+    _setFreeCursorActive(false);
 
     if (ctrl == null) return;
 
@@ -1716,6 +1734,11 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
                                         key: _paraTextFieldKey,
                                         controller: _paraEditCtrl,
                                         focusNode: _paraFocusNode,
+                                        showCursor:
+                                            _freeCursorActive ? false : null,
+                                        cursorColor: _freeCursorActive
+                                            ? Colors.transparent
+                                            : null,
                                         maxLines: null,
                                         keyboardType: TextInputType.multiline,
                                         style: paraTextStyle,
@@ -2341,6 +2364,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
             controller: _textController,
             focusNode: _editorFocusNode,
             readOnly: doc.isSealed,
+            showCursor: _freeCursorActive ? false : null,
+            cursorColor: _freeCursorActive ? Colors.transparent : null,
           maxLines: null,
           keyboardType: TextInputType.multiline,
           onTap: _checkSelectionForAnnotation,

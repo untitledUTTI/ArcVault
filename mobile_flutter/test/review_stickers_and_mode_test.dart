@@ -257,11 +257,17 @@ void main() {
       expect(archived.first.annId, 'a1');
       expect(archived.first.draftText, '补充两组消融实验');
 
-      // Open Blackboard view
+      // Open Blackboard view (opens Grid Overview first)
       await tester.tap(find.text('黑板'));
       await tester.pumpAndSettle();
 
       expect(find.text('审阅黑板'), findsOneWidget);
+      expect(find.byKey(const Key('arc_blackboard_grid_overview')), findsOneWidget);
+
+      // Tap the chapter grid card to enter the partition detail view
+      await tester.tap(find.byKey(const Key('arc_bb_grid_card_h1-0-0')));
+      await tester.pumpAndSettle();
+
       expect(find.text('ROW 01 · 批注便签'), findsOneWidget);
       expect(find.text('ROW 02 · 修订便签'), findsOneWidget);
 
@@ -270,10 +276,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('贴纸库（手帐贴纸 & 文字叠加）'), findsOneWidget);
 
-      // Back closes Sticker Library first, then closes Blackboard
+      // Back closes Sticker Library first, then returns to Grid Overview, then closes Blackboard
       expect(backFn?.call(), true);
       await tester.pumpAndSettle();
-      expect(find.text('审阅黑板'), findsOneWidget);
+      expect(find.text('ROW 01 · 批注便签'), findsOneWidget);
+
+      expect(backFn?.call(), true);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('arc_blackboard_grid_overview')), findsOneWidget);
 
       expect(backFn?.call(), true);
       await tester.pumpAndSettle();

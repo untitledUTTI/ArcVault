@@ -533,4 +533,35 @@ void main() {
     expect(outNumXml.lastIndexOf('<w:abstractNum '), lessThan(outNumXml.indexOf('<w:num ')));
     expect(RegExp(r'<w:numId w:val="8"\s*/>').allMatches(outDocXml).length, greaterThanOrEqualTo(3));
   });
+
+  test('serializes and parses self-contained template backup files including CAS blobs', () {
+    final zipBytes = Uint8List.fromList([1, 2, 3, 4]);
+    final cas = CasObjectStore();
+    final put = cas.putBytes(zipBytes);
+    const now = '2026-12-02T00:00:00.000Z';
+    final tpl = ExportTemplate(
+      id: 'tpl_share_1',
+      name: '可分享 LaTeX 模板',
+      kind: 'latex',
+      createdAt: now,
+      updatedAt: now,
+      latex: LatexTemplateConfig(
+        mode: 'zip-bundle',
+        preambleTex: r'\documentclass{article}\begin{document}{{BODY}}\end{document}',
+        entryTexPath: 'main.tex',
+        bundleZipCasHash: put.hash,
+      ),
+    );
+
+    final raw = ExportTemplateEngine.serializeTemplateBackup([tpl], cas);
+    final parsed = ExportTemplateEngine.parseTemplateBackup(raw);
+    expect(parsed, isNotNull);
+    expect(parsed!.templates.length, 1);
+    expect(parsed.templates.first.name, '可分享 LaTeX 模板');
+    expect(parsed.templates.first.isBuiltin, isFalse);
+    expect(parsed.casObjects[put.hash], cas.get(put.hash));
+
+    expect(ExportTemplateEngine.parseTemplateBackup('invalid'), isNull);
+    expect(ExportTemplateEngine.parseTemplateBackup('{"foo":"bar"}'), isNull);
+  });
 }

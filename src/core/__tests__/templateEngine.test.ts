@@ -10,7 +10,9 @@ import {
   exportLatexZipBundle,
   inspectDocxForTemplate,
   inspectLatexZipTemplate,
+  parseTemplateBackup,
   renderLatexWithSingleTemplate,
+  serializeTemplateBackup,
 } from '../ooxml/templateEngine';
 import { parseWorkspaceState, serializeWorkspaceState, WORKSPACE_BACKUP_VERSION } from '../workspaceBackup';
 import type { ArchiveDocument } from '../../types/archive';
@@ -762,5 +764,30 @@ describe('Phase 2 Template Engine & Cross-Package Migration', () => {
     expect(outNumXml).toContain('w:numId="8"');
     expect(outNumXml.lastIndexOf('<w:abstractNum ')).toBeLessThan(outNumXml.indexOf('<w:num '));
     expect((outDocXml.match(/<w:numId w:val="8"\/>/g) ?? []).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('serializes and parses self-contained template backup files including CAS blobs', async () => {
+    const tplBytes = await buildSchoolTemplateDocx();
+    const cas = new CasObjectStore();
+    const inspection = await inspectDocxForTemplate(tplBytes, 'school_template.docx');
+    const tpl = await buildWordTemplateFromInspection({
+      inspection,
+      cas,
+      name: '可分享模板',
+      coverEndBlockIndex: inspection.detectedCoverEndIndex,
+      assignments: inspection.initialAssignments,
+    });
+
+    const json = serializeTemplateBackup([tpl], cas);
+    const parsed = parseTemplateBackup(json);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.templates).toHaveLength(1);
+    expect(parsed!.templates[0].name).toBe('可分享模板');
+    expect(parsed!.templates[0].isBuiltin).toBe(false);
+    const hash = tpl.word!.baseDocxCasHash!;
+    expect(parsed!.casObjects[hash]).toBe(cas.getText(hash));
+
+    expect(parseTemplateBackup('not json')).toBeNull();
+    expect(parseTemplateBackup('{"foo": "bar"}')).toBeNull();
   });
 });

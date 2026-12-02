@@ -77,7 +77,15 @@ interface DocumentEditorProps {
   onClickAnnotation: (id: string) => void;
   onEditStructureAnchor?: (target: { kind: 'section-break' | 'toc'; id: string }) => void;
   onDeleteStructureAnchor?: (from: number, to: number) => void;
-  onLongPressMenu?: (info: { x: number; y: number; annotationId: string | null }) => void;
+  onLongPressMenu?: (info: {
+    x: number;
+    y: number;
+    annotationId: string | null;
+    hasSelection?: boolean;
+    selectedText?: string;
+    selectionFrom?: number;
+    selectionTo?: number;
+  }) => void;
   onAnchorsMeasured: (geometries: Record<string, AnchorGeometry>) => void;
   onSelectionChange?: (info: EditorSelectionInfo) => void;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -1161,10 +1169,18 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
               const target = event.target as HTMLElement | null;
               const annEl = target?.closest('[data-ann-id]') as HTMLElement | null;
               const id = annEl?.getAttribute('data-ann-id') ?? null;
+              const main = view.state.selection.main;
+              const from = Math.min(main.from, main.to);
+              const to = Math.max(main.from, main.to);
+              const selectedText = from !== to ? view.state.doc.sliceString(from, to) : '';
               latestPropsRef.current.onLongPressMenu({
                 x: event.clientX,
                 y: event.clientY,
                 annotationId: id,
+                hasSelection: selectedText.length > 0,
+                selectedText,
+                selectionFrom: from,
+                selectionTo: to,
               });
             },
           }),

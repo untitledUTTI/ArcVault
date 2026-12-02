@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Eye,
   EyeOff,
   RotateCcw,
@@ -18,6 +19,8 @@ interface TrashModalProps {
   trashedDocs: ArchiveDocument[];
   snapshotCountByDoc: Record<string, number>;
   onRestore: (docId: string) => void;
+  onPermanentDelete: (docId: string) => void;
+  onEmptyTrash: () => void;
   onHaptic?: (pattern: HapticPattern) => void;
   onClose: () => void;
 }
@@ -29,11 +32,16 @@ export const TrashModal: React.FC<TrashModalProps> = ({
   trashedDocs,
   snapshotCountByDoc,
   onRestore,
+  onPermanentDelete,
+  onEmptyTrash,
   onHaptic,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [confirmTarget, setConfirmTarget] = useState<
+    { kind: 'single'; doc: ArchiveDocument } | { kind: 'all'; count: number } | null
+  >(null);
 
   const filteredDocs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -76,14 +84,35 @@ export const TrashModal: React.FC<TrashModalProps> = ({
               {dict.trash.permanentBadge}
             </span>
           </div>
-          <button
-            type="button"
-            className="arc-btn arc-icon-btn"
-            onClick={onClose}
-            aria-label={locale === 'zh-CN' ? '关闭回收站' : 'Close Trash'}
-          >
-            <X size={14} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {trashedDocs.length > 0 && (
+              <button
+                type="button"
+                className="arc-btn"
+                style={{
+                  height: 28,
+                  fontSize: 12,
+                  color: '#dc2626',
+                  borderColor: 'rgba(220, 38, 38, 0.4)',
+                }}
+                onClick={() => {
+                  onHaptic?.('warning');
+                  setConfirmTarget({ kind: 'all', count: trashedDocs.length });
+                }}
+              >
+                <Trash2 size={13} />
+                <span>{dict.trash.emptyTrashBtn}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="arc-btn arc-icon-btn"
+              onClick={onClose}
+              aria-label={locale === 'zh-CN' ? '关闭回收站' : 'Close Trash'}
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
 
         <div className="arc-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -91,6 +120,67 @@ export const TrashModal: React.FC<TrashModalProps> = ({
             <ShieldCheck size={16} color="var(--accent)" style={{ flexShrink: 0, marginTop: 1 }} />
             <span>{dict.trash.noticeText}</span>
           </div>
+
+          {confirmTarget && (
+            <div
+              role="alertdialog"
+              aria-live="assertive"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                flexWrap: 'wrap',
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid rgba(220, 38, 38, 0.45)',
+                background: 'rgba(220, 38, 38, 0.08)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 260px', fontSize: 12.5 }}>
+                <AlertTriangle size={16} color="#dc2626" style={{ flexShrink: 0 }} />
+                <span>
+                  {confirmTarget.kind === 'single'
+                    ? dict.trash.confirmDeleteSingle.replace('{title}', confirmTarget.doc.title)
+                    : dict.trash.confirmEmptyTrash.replace('{count}', String(confirmTarget.count))}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="arc-btn"
+                  style={{ height: 28, fontSize: 12 }}
+                  onClick={() => setConfirmTarget(null)}
+                >
+                  {dict.trash.cancelBtn}
+                </button>
+                <button
+                  type="button"
+                  className="arc-btn"
+                  style={{
+                    height: 28,
+                    fontSize: 12,
+                    background: '#dc2626',
+                    borderColor: '#dc2626',
+                    color: '#ffffff',
+                  }}
+                  onClick={() => {
+                    const target = confirmTarget;
+                    setConfirmTarget(null);
+                    if (target.kind === 'single') {
+                      if (previewDocId === target.doc.id) setPreviewDocId(null);
+                      onPermanentDelete(target.doc.id);
+                    } else {
+                      setPreviewDocId(null);
+                      onEmptyTrash();
+                    }
+                  }}
+                >
+                  {dict.trash.confirmDeleteBtn}
+                </button>
+              </div>
+            </div>
+          )}
 
           {trashedDocs.length > 0 && (
             <div style={{ position: 'relative' }}>
@@ -171,7 +261,7 @@ export const TrashModal: React.FC<TrashModalProps> = ({
                         </div>
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
                         <button
                           type="button"
                           className="arc-btn"
@@ -197,6 +287,23 @@ export const TrashModal: React.FC<TrashModalProps> = ({
                         >
                           <RotateCcw size={13} />
                           <span>{dict.trash.restoreBtn}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="arc-btn"
+                          style={{
+                            height: 28,
+                            fontSize: 12,
+                            color: '#dc2626',
+                            borderColor: 'rgba(220, 38, 38, 0.4)',
+                          }}
+                          onClick={() => {
+                            onHaptic?.('warning');
+                            setConfirmTarget({ kind: 'single', doc });
+                          }}
+                        >
+                          <Trash2 size={13} />
+                          <span>{dict.trash.permanentDeleteBtn}</span>
                         </button>
                       </div>
                     </div>

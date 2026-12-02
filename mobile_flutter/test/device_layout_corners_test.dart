@@ -213,9 +213,14 @@ void main() {
       );
       await tester.pump();
 
-      final barSurfaceRect = tester.getRect(find.byType(ArcSurface).last);
-      expect(barSurfaceRect.left, greaterThanOrEqualTo(18));
-      expect(390 - barSurfaceRect.right, greaterThanOrEqualTo(18));
+      final barContentRect = tester.getRect(
+        find.descendant(
+          of: find.byType(MobileQuickFormatBar),
+          matching: find.byType(SingleChildScrollView),
+        ),
+      );
+      expect(barContentRect.left, greaterThanOrEqualTo(16));
+      expect(390 - barContentRect.right, greaterThanOrEqualTo(16));
 
       // 2. Large-R Tablet Landscape (1180x800, hardware 28dp corners & 44dp extreme corners)
       tester.view.physicalSize = const Size(1180, 800);

@@ -820,4 +820,93 @@ class ExportTemplateEngine {
     outArchive.addFile(ArchiveFile(entryTexPath, outBytes.length, outBytes));
     return Uint8List.fromList(ZipEncoder().encode(outArchive));
   }
+
+  static const String templateBackupFormat = 'arcvault-template-backup';
+  static const int templateBackupVersion = 1;
+
+  /// Serializes one or more [ExportTemplate] items along with their referenced
+  /// CAS binary blobs into a cross-platform self-contained JSON string.
+  static String serializeTemplateBackup(
+    List<ExportTemplate> templates,
+    CasObjectStore cas,
+  ) {
+    final casObjects = <String, String>{};
+    for (final tpl in templates) {
+      final wordHash = tpl.word?.baseDocxCasHash;
+      if (wordHash != null) {
+        final blob = cas.get(wordHash);
+        if (blob != null) casObjects[wordHash] = blob;
+      }
+      final latexHash = tpl.latex?.bundleZipCasHash;
+      if (latexHash != null) {
+        final blob = cas.get(latexHash);
+        if (blob != null) casObjects[latexHash] = blob;
+      }
+    }
+    final payload = <String, dynamic>{
+      'format': templateBackupFormat,
+      'version': templateBackupVersion,
+      'exportedAt': DateTime.now().toIso8601String(),
+      'templates': templates.map((t) => t.copyWith(isBuiltin: false).toJson()).toList(),
+      'casObjects': casObjects,
+    };
+    return const JsonEncoder.withIndent('  ').convert(payload);
+  }
+
+  static bool _isValidTemplateMap(Map<String, dynamic> map) {
+    final name = map['name']?.toString().trim() ?? '';
+    final kind = map['kind']?.toString() ?? '';
+    if (name.isEmpty) return false;
+    if (kind == 'word') return map['word'] is Map;
+    if (kind == 'latex') return map['latex'] is Map;
+    return false;
+  }
+
+  /// Parses a shared template backup JSON (supports dedicated template backups,
+  /// full workspace backups containing `exportTemplates`, or a single template JSON).
+  static ({List<ExportTemplate> templates, Map<String, String> casObjects})?
+      parseTemplateBackup(String raw) {
+    if (raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final map = Map<String, dynamic>.from(decoded);
+
+      final rawList = <dynamic>[];
+      if (map['templates'] is List) {
+        rawList.addAll(map['templates'] as List);
+      } else if (map['exportTemplates'] is List) {
+        rawList.addAll(map['exportTemplates'] as List);
+      } else if (_isValidTemplateMap(map)) {
+        rawList.add(map);
+      } else {
+        return null;
+      }
+
+      final templates = <ExportTemplate>[];
+      for (final item in rawList) {
+        if (item is! Map) continue;
+        final itemMap = Map<String, dynamic>.from(item);
+        if (!_isValidTemplateMap(itemMap)) continue;
+        final parsed = ExportTemplate.fromJson(itemMap);
+        final id = parsed.id.trim().isNotEmpty
+            ? parsed.id.trim()
+            : 'tpl_imp_${const Uuid().v4().substring(0, 8)}';
+        templates.add(parsed.copyWith(id: id, isBuiltin: false));
+      }
+      if (templates.isEmpty) return null;
+
+      final casObjects = <String, String>{};
+      if (map['casObjects'] is Map) {
+        for (final entry in (map['casObjects'] as Map).entries) {
+          if (entry.value is String) {
+            casObjects[entry.key.toString()] = entry.value as String;
+          }
+        }
+      }
+      return (templates: templates, casObjects: casObjects);
+    } catch (_) {
+      return null;
+    }
+  }
 }

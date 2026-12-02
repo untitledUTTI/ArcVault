@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import katex from 'katex';
-import { Check, GraduationCap, Layers, Pencil, Plus, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { Check, ClipboardPaste, Copy, GraduationCap, Layers, MessageSquarePlus, Pencil, Plus, Scissors, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
 import {
   createDefaultSectionConfig,
   createDefaultTocConfig,
@@ -125,6 +125,12 @@ interface EditorWorkspaceProps {
   onRejectRevision: (id: string) => void;
   onToggleResolveComment: (id: string) => void;
   onReplyComment: (id: string, text: string) => void;
+  onAddAnnotation?: (params: {
+    anchorStart: number;
+    anchorEnd: number;
+    originalText: string;
+    commentText: string;
+  }) => string | void;
   onApplyAiSuggestion: (id: string, rewrite: string) => void;
   onBatchAcceptRevisions?: (targetIds?: string[]) => void;
   onBatchRejectRevisions?: (targetIds?: string[]) => void;
@@ -388,6 +394,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   onRejectRevision,
   onToggleResolveComment,
   onReplyComment,
+  onAddAnnotation,
   onApplyAiSuggestion,
   onBatchAcceptRevisions,
   onBatchRejectRevisions,
@@ -461,6 +468,16 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     x: number;
     y: number;
     annotationId: string | null;
+    hasSelection?: boolean;
+    selectedText?: string;
+    selectionFrom?: number;
+    selectionTo?: number;
+  } | null>(null);
+  const [pendingCommentDraft, setPendingCommentDraft] = useState<{
+    anchorStart: number;
+    anchorEnd: number;
+    originalText: string;
+    commentText: string;
   } | null>(null);
   const [fallbackKeyboardOpen, setFallbackKeyboardOpen] = useState(false);
   const [keyboardFocusZone, setKeyboardFocusZone] = useState<'original' | 'revision' | null>(null);
@@ -2037,9 +2054,22 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               const target = e.target as HTMLElement | null;
               const annEl = target?.closest('[data-ann-id]') as HTMLElement | null;
               const annId = annEl?.getAttribute('data-ann-id') ?? null;
+              const activeEl = document.activeElement;
+              let selectedText = '';
+              if (activeEl instanceof HTMLTextAreaElement && activeEl.selectionStart !== activeEl.selectionEnd) {
+                selectedText = activeEl.value.slice(activeEl.selectionStart, activeEl.selectionEnd);
+              } else {
+                selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+              }
               onHaptic?.('medium');
               if (annId) setSelectedId(annId);
-              setLongPressMenu({ x: e.clientX, y: e.clientY, annotationId: annId });
+              setLongPressMenu({
+                x: e.clientX,
+                y: e.clientY,
+                annotationId: annId,
+                hasSelection: selectedText.length > 0,
+                selectedText,
+              });
             }}
             onPointerDown={(e) => {
               if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -3187,11 +3217,157 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           <div
             className="arc-longpress-capsule"
             style={{
-              left: Math.max(12, Math.min((typeof window !== 'undefined' ? window.innerWidth : 400) - 240, longPressMenu.x - 90)),
+              left: Math.max(
+                12,
+                Math.min(
+                  (typeof window !== 'undefined' ? window.innerWidth : 400) -
+                    (longPressMenu.hasSelection ? 460 : 240),
+                  longPressMenu.x - 90,
+                ),
+              ),
               top: Math.max(56, Math.min((typeof window !== 'undefined' ? window.innerHeight : 800) - 70, longPressMenu.y - 54)),
             }}
             onClick={(e) => e.stopPropagation()}
           >
+            {longPressMenu.hasSelection && (
+              <>
+                <button
+                  type="button"
+                  className="arc-btn"
+                  style={{ height: 30, fontSize: 12, borderRadius: 999 }}
+                  onClick={async () => {
+                    onHaptic?.('selection');
+                    const text = longPressMenu.selectedText ?? '';
+                    try {
+                      if (text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(text);
+                      } else {
+                        document.execCommand('copy');
+                      }
+                      onNotify(settings.locale === 'zh-CN' ? '已复制选中文本' : 'Copied');
+                    } catch {
+                      try {
+                        document.execCommand('copy');
+                      } catch {
+                        // ignore
+                      }
+                    }
+                    setLongPressMenu(null);
+                  }}
+                >
+                  <Copy size={12} />
+                  <span>{settings.locale === 'zh-CN' ? '复制' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="arc-btn"
+                  disabled={doc.isSealed}
+                  style={{ height: 30, fontSize: 12, borderRadius: 999 }}
+                  onClick={async () => {
+                    onHaptic?.('selection');
+                    if (doc.isSealed) return;
+                    let clipText = '';
+                    try {
+                      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+                        clipText = await navigator.clipboard.readText();
+                      }
+                    } catch {
+                      // fallback below
+                    }
+                    if (
+                      clipText &&
+                      documentEditorRef.current &&
+                      longPressMenu.selectionFrom !== undefined &&
+                      longPressMenu.selectionTo !== undefined
+                    ) {
+                      documentEditorRef.current.replaceRange(
+                        longPressMenu.selectionFrom,
+                        longPressMenu.selectionTo,
+                        clipText,
+                      );
+                      documentEditorRef.current.focus();
+                    } else {
+                      try {
+                        document.execCommand('paste');
+                      } catch {
+                        onNotify(
+                          settings.locale === 'zh-CN'
+                            ? '无法读取剪贴板，请使用 Ctrl+V 粘贴'
+                            : 'Clipboard read blocked; press Ctrl+V',
+                        );
+                      }
+                    }
+                    setLongPressMenu(null);
+                  }}
+                >
+                  <ClipboardPaste size={12} />
+                  <span>{settings.locale === 'zh-CN' ? '粘贴' : 'Paste'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="arc-btn"
+                  disabled={doc.isSealed}
+                  style={{ height: 30, fontSize: 12, borderRadius: 999 }}
+                  onClick={async () => {
+                    onHaptic?.('selection');
+                    if (doc.isSealed) return;
+                    const text = longPressMenu.selectedText ?? '';
+                    try {
+                      if (text && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(text);
+                      }
+                    } catch {
+                      // ignore
+                    }
+                    if (
+                      documentEditorRef.current &&
+                      longPressMenu.selectionFrom !== undefined &&
+                      longPressMenu.selectionTo !== undefined
+                    ) {
+                      documentEditorRef.current.replaceRange(
+                        longPressMenu.selectionFrom,
+                        longPressMenu.selectionTo,
+                        '',
+                      );
+                      documentEditorRef.current.focus();
+                    } else {
+                      try {
+                        document.execCommand('cut');
+                      } catch {
+                        // ignore
+                      }
+                    }
+                    setLongPressMenu(null);
+                  }}
+                >
+                  <Scissors size={12} />
+                  <span>{settings.locale === 'zh-CN' ? '剪切' : 'Cut'}</span>
+                </button>
+                {onAddAnnotation && (
+                  <button
+                    type="button"
+                    className="arc-btn"
+                    style={{ height: 30, fontSize: 12, borderRadius: 999 }}
+                    onClick={() => {
+                      onHaptic?.('medium');
+                      const from = longPressMenu.selectionFrom ?? selectionInfo?.from ?? 0;
+                      const to = longPressMenu.selectionTo ?? selectionInfo?.to ?? from;
+                      const orig = longPressMenu.selectedText ?? selectionInfo?.selectedText ?? '';
+                      setLongPressMenu(null);
+                      setPendingCommentDraft({
+                        anchorStart: from,
+                        anchorEnd: to,
+                        originalText: orig,
+                        commentText: '',
+                      });
+                    }}
+                  >
+                    <MessageSquarePlus size={12} />
+                    <span>{settings.locale === 'zh-CN' ? '添加批注' : 'Add Note'}</span>
+                  </button>
+                )}
+              </>
+            )}
             <button
               type="button"
               className="arc-btn arc-btn-primary"
@@ -3227,6 +3403,82 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 {settings.locale === 'zh-CN' ? '选中批注' : 'Focus Note'}
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {pendingCommentDraft && (
+        <div className="arc-bb-modal-backdrop" onClick={() => setPendingCommentDraft(null)}>
+          <div className="arc-bb-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <strong style={{ fontSize: 14 }}>
+                {settings.locale === 'zh-CN' ? '添加批注' : 'Add Annotation'}
+              </strong>
+              <button
+                type="button"
+                className="arc-btn"
+                style={{ height: 26, padding: '0 8px' }}
+                onClick={() => setPendingCommentDraft(null)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <div
+              style={{
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+                padding: '6px 9px',
+                borderRadius: 'var(--arc-radius-sm)',
+                background: 'var(--bg-subtle)',
+                borderLeft: '3px solid var(--accent)',
+                marginBottom: 10,
+                maxHeight: 80,
+                overflowY: 'auto',
+              }}
+            >
+              “{pendingCommentDraft.originalText}”
+            </div>
+            <textarea
+              className="arc-input"
+              rows={3}
+              autoFocus
+              placeholder={settings.locale === 'zh-CN' ? '输入批注内容…' : 'Enter annotation comment…'}
+              value={pendingCommentDraft.commentText}
+              onChange={(e) =>
+                setPendingCommentDraft((prev) =>
+                  prev ? { ...prev, commentText: e.target.value } : null,
+                )
+              }
+              style={{ width: '100%', resize: 'vertical', marginBottom: 10 }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                className="arc-btn"
+                onClick={() => setPendingCommentDraft(null)}
+              >
+                {settings.locale === 'zh-CN' ? '取消' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                className="arc-btn arc-btn-primary"
+                disabled={!pendingCommentDraft.commentText.trim()}
+                onClick={() => {
+                  const createdId = onAddAnnotation?.({
+                    anchorStart: pendingCommentDraft.anchorStart,
+                    anchorEnd: pendingCommentDraft.anchorEnd,
+                    originalText: pendingCommentDraft.originalText,
+                    commentText: pendingCommentDraft.commentText.trim(),
+                  });
+                  if (typeof createdId === 'string') {
+                    setSelectedId(createdId);
+                  }
+                  setPendingCommentDraft(null);
+                }}
+              >
+                {settings.locale === 'zh-CN' ? '保存批注' : 'Save'}
+              </button>
+            </div>
           </div>
         </div>
       )}

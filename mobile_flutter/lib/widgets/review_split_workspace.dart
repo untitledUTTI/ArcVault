@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../core/academic_engines.dart';
+import '../core/review_blackboard_grid.dart';
 import '../core/review_stickers.dart';
 import '../models/archive_models.dart';
 import '../theme/arc_theme.dart';
@@ -79,9 +81,10 @@ class ReviewSplitWorkspace extends StatefulWidget {
 class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   bool _blackboardMode = false;
   final TransformationController _boardTransformCtrl = TransformationController();
+  final ScrollController _capsuleScrollCtrl = ScrollController();
   String _boardSearch = '';
   bool _showListOverview = false;
-  int? _activeSectionPos;
+  String? _activeGridSectionId;
 
   bool _aiLoading = false;
   ({String annId, String text, String? source, bool error})? _aiPreview;
@@ -128,6 +131,7 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
       _boardSearch = '';
       _boardSearchCtrl.clear();
       _showListOverview = false;
+      _activeGridSectionId = null;
       _aiPreview = null;
       _lastSyncedDraftAnnId = null;
       _loadDraftsForDoc(widget.docId);
@@ -141,6 +145,7 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
   void dispose() {
     widget.onRegisterBackHandler?.call(null);
     _boardTransformCtrl.dispose();
+    _capsuleScrollCtrl.dispose();
     _boardSearchCtrl.dispose();
     _draftCtrl.dispose();
     _customNameCtrl.dispose();
@@ -154,6 +159,20 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
     setState(() {
       _draftsByAnnId = loaded;
       _lastSyncedDraftAnnId = null;
+    });
+  }
+
+  void _enterGridPartition(String sectionId) {
+    setState(() {
+      _activeGridSectionId = sectionId;
+      _boardTransformCtrl.value = Matrix4.identity();
+    });
+  }
+
+  void _exitGridPartition() {
+    setState(() {
+      _activeGridSectionId = null;
+      _boardTransformCtrl.value = Matrix4.identity();
     });
   }
 
@@ -171,6 +190,10 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
       setState(() => _stickerLibraryOpen = false);
       return true;
     }
+    if (_activeGridSectionId != null) {
+      _exitGridPartition();
+      return true;
+    }
     setState(() => _blackboardMode = false);
     return true;
   }
@@ -181,24 +204,6 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
     final rest =
         filtered.where((a) => a.status != AnnotationStatus.open).toList();
     return [...openFirst, ...rest];
-  }
-
-  List<({String title, int pos})> _extractSections() {
-    final out = <({String title, int pos})>[];
-    final lines = widget.documentText.split('\n');
-    var offset = 0;
-    final headingReg = RegExp(r'^#{1,3}\s+');
-    for (final line in lines) {
-      final trimmed = line.trim();
-      if (headingReg.hasMatch(trimmed)) {
-        out.add((
-          title: trimmed.replaceFirst(headingReg, ''),
-          pos: offset,
-        ));
-      }
-      offset += line.length + 1;
-    }
-    return out;
   }
 
   void _updateCurrentDraft(String annId, String text) {
@@ -1003,7 +1008,22 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
         filteredNotes.where((a) => a.type == AnnotationType.comment).toList();
     final revisionNotes =
         filteredNotes.where((a) => a.type == AnnotationType.revision).toList();
-    final sections = _extractSections();
+    final partitions = buildBlackboardGridPartitions(
+      documentText: widget.documentText,
+      notes: filteredNotes,
+      isZh: isZh,
+    );
+    final capsuleSections = partitions.where((p) => p.isHeading).toList();
+    final gridDims = computeBlackboardGridDimensions(partitions.length);
+    BlackboardGridPartition? activePartition;
+    if (_activeGridSectionId != null) {
+      for (final p in partitions) {
+        if (p.id == _activeGridSectionId) {
+          activePartition = p;
+          break;
+        }
+      }
+    }
 
     return Container(
       key: widget.tourKey,
@@ -1023,61 +1043,120 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
           ),
           Column(
             children: [
-              // Blackboard Top Toolbar
+              // Blackboard Top Toolbar (single-line, no wrapping)
               Container(
+                key: const Key('arc_blackboard_toolbar'),
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
                 decoration: const BoxDecoration(
                   color: Color(0xC70F1115),
                   border: Border(
                     bottom: BorderSide(color: Color(0x17FFFFFF)),
                   ),
                 ),
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 8,
-                  runSpacing: 6,
+                child: Row(
                   children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          if (activePartition != null) ...[
+                            Tooltip(
+                              message: isZh ? '返回宫格视图' : 'Back to Grid',
+                              child: _BbToolbarBtn(
+                                key: const Key('arc_bb_grid_back_btn'),
+                                icon: LucideIcons.arrowLeft,
+                                compact: true,
+                                onTap: () {
+                                  widget.onHaptic(HapticPattern.light);
+                                  _exitGridPartition();
+                                },
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Flexible(
+                              child: Text(
+                                activePartition.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFF8FAFC),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              '${activePartition.commentNotes.length}·${activePartition.revisionNotes.length}',
+                              maxLines: 1,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: Color(0x99F8FAFC),
+                              ),
+                            ),
+                          ] else ...[
+                            const Icon(LucideIcons.stickyNote, size: 13, color: Color(0xFFFBBF24)),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                isZh ? '审阅黑板' : 'Review Board',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFF8FAFC),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              '${commentNotes.length}·${revisionNotes.length}',
+                              maxLines: 1,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                color: Color(0x99F8FAFC),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: const Color(0x1FFBBF24),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: const Color(0x4DFBBF24)),
+                              ),
+                              child: Text(
+                                '${gridDims.cols}×${gridDims.rows}',
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFFCD34D),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
                     Row(
                       mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(LucideIcons.stickyNote, size: 14, color: Color(0xFFFBBF24)),
-                        const SizedBox(width: 6),
-                        Text(
-                          isZh ? '审阅黑板' : 'Review Board',
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFFF8FAFC),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '${commentNotes.length} · ${revisionNotes.length}',
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            color: Color(0x99F8FAFC),
-                          ),
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 4,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         _BbToolbarBtn(
                           icon: LucideIcons.palette,
                           label: isZh ? '贴纸库' : 'Stickers',
+                          compact: true,
                           onTap: () {
                             widget.onHaptic(HapticPattern.selection);
                             setState(() => _stickerLibraryOpen = true);
                           },
                         ),
+                        const SizedBox(width: 3),
                         _BbToolbarBtn(
                           icon: LucideIcons.locateFixed,
                           label: isZh ? '回到中心' : 'Center',
+                          compact: true,
                           onTap: () {
                             widget.onHaptic(HapticPattern.selection);
                             setState(() {
@@ -1085,14 +1164,19 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
                             });
                           },
                         ),
+                        const SizedBox(width: 3),
                         _BbToolbarBtn(
                           icon: LucideIcons.zoomOut,
+                          compact: true,
                           onTap: () => _zoomBlackboard(-0.15),
                         ),
+                        const SizedBox(width: 3),
                         _BbToolbarBtn(
                           icon: LucideIcons.zoomIn,
+                          compact: true,
                           onTap: () => _zoomBlackboard(0.15),
                         ),
+                        const SizedBox(width: 3),
                         InkWell(
                           borderRadius: BorderRadius.circular(7),
                           onTap: () {
@@ -1101,7 +1185,7 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
                           },
                           child: Container(
                             height: 26,
-                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                            padding: const EdgeInsets.symmetric(horizontal: 7),
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
                               color: const Color(0xFFD97706),
@@ -1109,8 +1193,9 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
                             ),
                             child: Text(
                               isZh ? '返回编辑' : 'Edit',
+                              maxLines: 1,
                               style: const TextStyle(
-                                fontSize: 11,
+                                fontSize: 10,
                                 fontWeight: FontWeight.w700,
                                 color: Colors.white,
                               ),
@@ -1126,6 +1211,7 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
               // 2D Interactive Caseboard World
               Expanded(
                 child: InteractiveViewer(
+                  key: const Key('arc_blackboard_interactive_viewer'),
                   transformationController: _boardTransformCtrl,
                   constrained: false,
                   boundaryMargin: const EdgeInsets.all(600),
@@ -1133,79 +1219,18 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
                   maxScale: 1.9,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(28, 24, 48, 120),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          isZh ? 'ROW 01 · 批注便签' : 'ROW 01 · COMMENTS',
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.0,
-                            color: Color(0xC7FBBF24),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        if (commentNotes.isEmpty)
-                          _EmptyBoardBadge(
-                            label: isZh ? '暂无批注便签' : 'No comment notes',
+                    child: activePartition == null
+                        ? _buildBlackboardGridOverview(
+                            partitions: partitions,
+                            cols: gridDims.cols,
+                            isZh: isZh,
+                            current: current,
                           )
-                        else
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (var i = 0; i < commentNotes.length; i++) ...[
-                                if (i > 0) const SizedBox(width: 28),
-                                _buildBoardNode(
-                                  ann: commentNotes[i],
-                                  isComment: true,
-                                  idx: i,
-                                  isZh: isZh,
-                                  current: current,
-                                ),
-                              ],
-                            ],
+                        : _buildBlackboardPartitionDetail(
+                            partition: activePartition,
+                            isZh: isZh,
+                            current: current,
                           ),
-                        const SizedBox(height: 44),
-                        Container(
-                          width: 480,
-                          height: 1,
-                          color: const Color(0x38FBBF24),
-                        ),
-                        const SizedBox(height: 22),
-                        Text(
-                          isZh ? 'ROW 02 · 修订便签' : 'ROW 02 · REVISIONS',
-                          style: const TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.0,
-                            color: Color(0xC7FBBF24),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        if (revisionNotes.isEmpty)
-                          _EmptyBoardBadge(
-                            label: isZh ? '暂无修订便签' : 'No revision notes',
-                          )
-                        else
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              for (var i = 0; i < revisionNotes.length; i++) ...[
-                                if (i > 0) const SizedBox(width: 28),
-                                _buildBoardNode(
-                                  ann: revisionNotes[i],
-                                  isComment: false,
-                                  idx: i,
-                                  isZh: isZh,
-                                  current: current,
-                                ),
-                              ],
-                            ],
-                          ),
-                      ],
-                    ),
                   ),
                 ),
               ),
@@ -1220,93 +1245,127 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
             child: Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 680),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xE014171E),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: const Color(0x28FFFFFF)),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x55000000),
-                        blurRadius: 14,
-                        offset: Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(LucideIcons.search, size: 13, color: Color(0xB8F8FAFC)),
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 128,
-                        child: TextField(
-                          controller: _boardSearchCtrl,
-                          onChanged: (val) => setState(() => _boardSearch = val),
-                          style: const TextStyle(fontSize: 11.5, color: Color(0xFFF8FAFC)),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            border: InputBorder.none,
-                            contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                            hintText: isZh ? '搜索便签/草稿...' : 'Search notes...',
-                            hintStyle: const TextStyle(
-                              fontSize: 11.5,
-                              color: Color(0x88F8FAFC),
+                child: Listener(
+                  key: const Key('arc_blackboard_capsule'),
+                  behavior: HitTestBehavior.opaque,
+                  onPointerSignal: (event) {
+                    if (event is PointerScrollEvent) {
+                      GestureBinding.instance.pointerSignalResolver.register(
+                        event,
+                        (_) {
+                          if (!_capsuleScrollCtrl.hasClients) return;
+                          final delta =
+                              event.scrollDelta.dx.abs() > event.scrollDelta.dy.abs()
+                                  ? event.scrollDelta.dx
+                                  : event.scrollDelta.dy;
+                          if (delta == 0) return;
+                          final maxExtent =
+                              _capsuleScrollCtrl.position.maxScrollExtent;
+                          final next = (_capsuleScrollCtrl.offset + delta)
+                              .clamp(0.0, maxExtent);
+                          _capsuleScrollCtrl.jumpTo(next);
+                        },
+                      );
+                    }
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xE014171E),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: const Color(0x28FFFFFF)),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x55000000),
+                          blurRadius: 14,
+                          offset: Offset(0, 4),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(LucideIcons.search,
+                            size: 13, color: Color(0xB8F8FAFC)),
+                        const SizedBox(width: 6),
+                        SizedBox(
+                          width: 128,
+                          child: TextField(
+                            controller: _boardSearchCtrl,
+                            onChanged: (val) =>
+                                setState(() => _boardSearch = val),
+                            style: const TextStyle(
+                                fontSize: 11.5, color: Color(0xFFF8FAFC)),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              border: InputBorder.none,
+                              contentPadding:
+                                  const EdgeInsets.symmetric(vertical: 4),
+                              hintText:
+                                  isZh ? '搜索便签/草稿...' : 'Search notes...',
+                              hintStyle: const TextStyle(
+                                fontSize: 11.5,
+                                color: Color(0x88F8FAFC),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      if (sections.isNotEmpty) ...[
-                        Container(
-                          width: 1,
-                          height: 16,
-                          color: const Color(0x28FFFFFF),
-                          margin: const EdgeInsets.symmetric(horizontal: 6),
-                        ),
-                        const Icon(LucideIcons.layers, size: 13, color: Color(0xFFFBBF24)),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: sections.map((sec) {
-                                final isAct = _activeSectionPos == sec.pos;
-                                return Padding(
-                                  padding: const EdgeInsets.only(right: 5),
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(999),
-                                    onTap: () {
-                                      widget.onHaptic(HapticPattern.selection);
-                                      setState(() => _activeSectionPos = sec.pos);
-                                      widget.onJumpToPosition(sec.pos);
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: isAct
-                                            ? const Color(0xFFD97706)
-                                            : const Color(0x14FFFFFF),
-                                        borderRadius: BorderRadius.circular(999),
-                                      ),
-                                      child: Text(
-                                        sec.title,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight:
-                                              isAct ? FontWeight.w700 : FontWeight.w500,
-                                          color: const Color(0xFFF8FAFC),
+                        if (capsuleSections.isNotEmpty) ...[
+                          Container(
+                            width: 1,
+                            height: 16,
+                            color: const Color(0x28FFFFFF),
+                            margin: const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          const Icon(LucideIcons.layers,
+                              size: 13, color: Color(0xFFFBBF24)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              controller: _capsuleScrollCtrl,
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: capsuleSections.map((sec) {
+                                  final isAct = activePartition?.id == sec.id;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 5),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(999),
+                                      onTap: () {
+                                        widget.onHaptic(
+                                            HapticPattern.selection);
+                                        _enterGridPartition(sec.id);
+                                      },
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: isAct
+                                              ? const Color(0xFFD97706)
+                                              : const Color(0x14FFFFFF),
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                        ),
+                                        child: Text(
+                                          sec.title,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: isAct
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: const Color(0xFFF8FAFC),
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                );
-                              }).toList(),
+                                  );
+                                }).toList(),
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -1330,6 +1389,291 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
             _buildEditingStickerOverlay(isZh: isZh),
         ],
       ),
+    );
+  }
+
+  Widget _buildBlackboardGridOverview({
+    required List<BlackboardGridPartition> partitions,
+    required int cols,
+    required bool isZh,
+    required AnnotationItem? current,
+  }) {
+    final gridRows = chunkBlackboardNotes(partitions, maxPerRow: cols);
+    return Column(
+      key: const Key('arc_blackboard_grid_overview'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var r = 0; r < gridRows.length; r++) ...[
+          if (r > 0) const SizedBox(height: 18),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var c = 0; c < gridRows[r].length; c++) ...[
+                if (c > 0) const SizedBox(width: 18),
+                _buildGridPartitionCard(
+                  partition: gridRows[r][c],
+                  index: r * cols + c,
+                  isZh: isZh,
+                  current: current,
+                ),
+              ],
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildGridPartitionCard({
+    required BlackboardGridPartition partition,
+    required int index,
+    required bool isZh,
+    required AnnotationItem? current,
+  }) {
+    final hasCurrent = current != null &&
+        (partition.commentNotes.any((n) => n.id == current.id) ||
+            partition.revisionNotes.any((n) => n.id == current.id));
+    final totalNotes =
+        partition.commentNotes.length + partition.revisionNotes.length;
+    final isDimmed = _boardSearch.trim().isNotEmpty && totalNotes == 0;
+
+    return Opacity(
+      opacity: isDimmed ? 0.42 : 1.0,
+      child: InkWell(
+        key: Key('arc_bb_grid_card_${partition.id}'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          widget.onHaptic(HapticPattern.selection);
+          _enterGridPartition(partition.id);
+        },
+        child: Container(
+          width: 214,
+          constraints: const BoxConstraints(minHeight: 124),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xEB1E232D), Color(0xF0141820)],
+            ),
+            border: Border.all(
+              color: hasCurrent
+                  ? const Color(0xB8FBBF24)
+                  : const Color(0x29FEF3C7),
+            ),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x55000000),
+                blurRadius: 16,
+                offset: Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0x24FBBF24),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      (index + 1).toString().padLeft(2, '0'),
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                        color: Color(0xFFFBBF24),
+                      ),
+                    ),
+                  ),
+                  if (hasCurrent)
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFFBBF24),
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                partition.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  height: 1.35,
+                  color: Color(0xFFF8FAFC),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0x382563EB),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: const Color(0x473B82F6)),
+                    ),
+                    child: Text(
+                      '${isZh ? '批注' : 'Comments'} ${partition.commentNotes.length}',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF93C5FD),
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0x38DC2626),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: const Color(0x47EF4444)),
+                    ),
+                    child: Text(
+                      '${isZh ? '修订' : 'Revisions'} ${partition.revisionNotes.length}',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFFCA5A5),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBlackboardPartitionDetail({
+    required BlackboardGridPartition partition,
+    required bool isZh,
+    required AnnotationItem? current,
+  }) {
+    final commentRows = chunkBlackboardNotes(
+      partition.commentNotes,
+      maxPerRow: kBlackboardNotesPerRow,
+    );
+    final revisionRows = chunkBlackboardNotes(
+      partition.revisionNotes,
+      maxPerRow: kBlackboardNotesPerRow,
+    );
+
+    return Column(
+      key: Key('arc_blackboard_partition_${partition.id}'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          isZh ? 'ROW 01 · 批注便签' : 'ROW 01 · COMMENTS',
+          style: const TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.0,
+            color: Color(0xC7FBBF24),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (commentRows.isEmpty)
+          _EmptyBoardBadge(
+            label: isZh ? '该章节暂无批注便签' : 'No comment notes in this section',
+          )
+        else
+          Column(
+            key: const Key('arc_bb_comment_rows'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var r = 0; r < commentRows.length; r++) ...[
+                if (r > 0) const SizedBox(height: 28),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var c = 0; c < commentRows[r].length; c++) ...[
+                      if (c > 0) const SizedBox(width: 28),
+                      _buildBoardNode(
+                        ann: commentRows[r][c],
+                        isComment: true,
+                        idx: r * kBlackboardNotesPerRow + c,
+                        isZh: isZh,
+                        current: current,
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
+        const SizedBox(height: 44),
+        Container(
+          width: 480,
+          height: 1,
+          color: const Color(0x38FBBF24),
+        ),
+        const SizedBox(height: 22),
+        Text(
+          isZh ? 'ROW 02 · 修订便签' : 'ROW 02 · REVISIONS',
+          style: const TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.0,
+            color: Color(0xC7FBBF24),
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (revisionRows.isEmpty)
+          _EmptyBoardBadge(
+            label: isZh ? '该章节暂无修订便签' : 'No revision notes in this section',
+          )
+        else
+          Column(
+            key: const Key('arc_bb_revision_rows'),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var r = 0; r < revisionRows.length; r++) ...[
+                if (r > 0) const SizedBox(height: 28),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var c = 0; c < revisionRows[r].length; c++) ...[
+                      if (c > 0) const SizedBox(width: 28),
+                      _buildBoardNode(
+                        ann: revisionRows[r][c],
+                        isComment: false,
+                        idx: r * kBlackboardNotesPerRow + c,
+                        isZh: isZh,
+                        current: current,
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ],
+          ),
+      ],
     );
   }
 
@@ -2362,13 +2706,16 @@ class _EmptyBoardBadge extends StatelessWidget {
 
 class _BbToolbarBtn extends StatelessWidget {
   const _BbToolbarBtn({
+    super.key,
     this.icon,
     this.label,
+    this.compact = false,
     required this.onTap,
   });
 
   final IconData? icon;
   final String? label;
+  final bool compact;
   final VoidCallback onTap;
 
   @override
@@ -2378,7 +2725,7 @@ class _BbToolbarBtn extends StatelessWidget {
       onTap: onTap,
       child: Container(
         height: 26,
-        padding: const EdgeInsets.symmetric(horizontal: 7),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 5 : 7),
         decoration: BoxDecoration(
           color: const Color(0x12FFFFFF),
           borderRadius: BorderRadius.circular(7),
@@ -2387,15 +2734,17 @@ class _BbToolbarBtn extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (icon != null) Icon(icon, size: 12, color: const Color(0xFFFEF3C7)),
-            if (icon != null && label != null) const SizedBox(width: 4),
+            if (icon != null)
+              Icon(icon, size: compact ? 11 : 12, color: const Color(0xFFFEF3C7)),
+            if (icon != null && label != null) SizedBox(width: compact ? 2.5 : 4),
             if (label != null)
               Text(
                 label!,
-                style: const TextStyle(
-                  fontSize: 11,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: compact ? 10 : 11,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xFFFEF3C7),
+                  color: const Color(0xFFFEF3C7),
                 ),
               ),
           ],

@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   Copy,
+  Download,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -44,6 +45,8 @@ interface TemplateManagerModalProps {
   }) => Promise<void>;
   onDeleteTemplate: (id: string) => void;
   onDuplicateTemplate: (tpl: ExportTemplate) => void;
+  onExportTemplateBackup?: (tpl: ExportTemplate) => void;
+  onImportTemplateBackup?: (rawJson: string) => Promise<number>;
   tablePresetCount?: number;
   onOpenTablePresetManager?: () => void;
   onOpenLongQuoteConfig?: () => void;
@@ -61,6 +64,8 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
   onSaveLatexTemplate,
   onDeleteTemplate,
   onDuplicateTemplate,
+  onExportTemplateBackup,
+  onImportTemplateBackup,
   tablePresetCount = 0,
   onOpenTablePresetManager,
   onOpenLongQuoteConfig,
@@ -68,6 +73,7 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
 }) => {
   const wordInputRef = useRef<HTMLInputElement>(null);
   const latexInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   const [filterKind, setFilterKind] = useState<'all' | 'word' | 'latex'>('all');
   const [docNotice, setDocNotice] = useState<string | null>(null);
@@ -140,6 +146,22 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
           existingSourceFileName: file.name,
         });
       }
+    } catch (err) {
+      setDocNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBackupFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportTemplateBackup) return;
+    setDocNotice(null);
+    setBusy(true);
+    try {
+      const rawJson = await file.text();
+      await onImportTemplateBackup(rawJson);
     } catch (err) {
       setDocNotice(err instanceof Error ? err.message : String(err));
     } finally {
@@ -239,6 +261,13 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
             style={{ display: 'none' }}
             onChange={handleLatexFilePicked}
           />
+          <input
+            ref={backupInputRef}
+            type="file"
+            accept=".json,application/json"
+            style={{ display: 'none' }}
+            onChange={handleBackupFilePicked}
+          />
 
           {/* Action Toolbar */}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -279,6 +308,17 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
               <Plus size={14} />
               <span>{isZh ? '新建 LaTeX 导言区模板' : 'New LaTeX Template'}</span>
             </button>
+            {onImportTemplateBackup && (
+              <button
+                type="button"
+                className="arc-btn"
+                disabled={busy}
+                onClick={() => backupInputRef.current?.click()}
+              >
+                <Upload size={14} />
+                <span>{isZh ? '导入模板备份 (.json)' : 'Import Backup (.json)'}</span>
+              </button>
+            )}
             {onOpenTablePresetManager && (
               <button type="button" className="arc-btn" onClick={onOpenTablePresetManager}>
                 <FileSpreadsheet size={14} />
@@ -516,6 +556,17 @@ export const TemplateManagerModal: React.FC<TemplateManagerModalProps> = ({
                         onClick={() => openEditLatex(tpl)}
                       >
                         <span>{tpl.isBuiltin ? (isZh ? '基于此新建' : 'Clone & Edit') : isZh ? '编辑' : 'Edit'}</span>
+                      </button>
+                    )}
+                    {onExportTemplateBackup && (
+                      <button
+                        type="button"
+                        className="arc-btn"
+                        style={{ height: 28, padding: '0 8px' }}
+                        title={isZh ? '导出为备份文件 (.json)' : 'Export Backup (.json)'}
+                        onClick={() => onExportTemplateBackup(tpl)}
+                      >
+                        <Download size={13} />
                       </button>
                     )}
                     {!tpl.isBuiltin && (

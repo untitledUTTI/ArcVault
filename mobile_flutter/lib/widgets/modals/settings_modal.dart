@@ -1103,27 +1103,6 @@ class _SettingsModalState extends State<SettingsModal> {
             ),
             const Divider(height: 22),
             ScrubberSectionAnchor(
-              title: isZh ? '底部快捷功能栏' : 'Bottom Quick Format Bar',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(isZh ? '底部快捷功能栏' : 'Bottom Quick Format Bar',
-                      style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: t.textPrimary)),
-                  _sliderRow(
-                    label: isZh ? '功能栏宽度比例（也可直接拖拽栏边缘调节）' : 'Bar Width Ratio (or drag bar edges)',
-                    valueLabel: '${(s.quickBarWidthFraction * 100).round()}%',
-                    value: s.quickBarWidthFraction,
-                    min: 0.55,
-                    max: 1.0,
-                    onChanged: (v) => c.updateSettings(
-                      s.copyWith(quickBarWidthFraction: v),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 22),
-            ScrubberSectionAnchor(
               title: isZh ? '侧边滑动组件外观与尺寸' : 'Touch Scroll Scrubber Appearance',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
