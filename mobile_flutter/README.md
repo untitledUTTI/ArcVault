@@ -1,4 +1,4 @@
-# ArcVault · 穹档 Mobile (Flutter Edition)
+# ArcVault · 文溯 Mobile (Flutter Edition)
 
 面向 **Android（手机 + 平板）** 与 **iOS / iPadOS** 的纯 Dart / Flutter 移动端，界面与核心功能 1:1 复刻桌面端，并针对移动端进行了沉浸式状态栏、触控滚动手柄、手势批注抽屉与全新 **液态玻璃（Liquid Glass）** 主题适配。
 

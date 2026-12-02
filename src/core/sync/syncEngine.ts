@@ -61,7 +61,7 @@ export const DEFAULT_SYNC_SETTINGS: SyncSettings = {
   enabled: false,
   mode: 'lan',
   deviceId: 'dev_local_primary',
-  deviceName: '我的穹档工作站',
+  deviceName: '我的文溯工作站',
   e2eePassphrase: '',
   lanPort: 47820,
   lanPeerUrl: '',

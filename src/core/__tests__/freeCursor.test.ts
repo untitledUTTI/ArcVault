@@ -9,7 +9,9 @@ import {
   computeFreeCursorScrollStep,
   detectFreeCursorEdgeZone,
   isCaretVisibleInBounds,
+  normalizeFreeCursorMaxScrollSpeed,
   resolveFreeCursorDisabled,
+  resolveFreeCursorParagraphStart,
   smoothFreeCursorHorizontalSpeed,
   type FreeCursorBounds,
 } from '../freeCursor';
@@ -343,5 +345,48 @@ describe('Free Cursor core helpers', () => {
       delta: 0,
       reachedBoundary: true,
     });
+  });
+
+  it('normalizes customizable maxScrollSpeed within [400, 4000] and applies it to auto-scroll', () => {
+    expect(normalizeFreeCursorMaxScrollSpeed(undefined)).toBe(1600);
+    expect(normalizeFreeCursorMaxScrollSpeed(Number.NaN)).toBe(1600);
+    expect(normalizeFreeCursorMaxScrollSpeed(150)).toBe(400);
+    expect(normalizeFreeCursorMaxScrollSpeed(9999)).toBe(4000);
+    expect(normalizeFreeCursorMaxScrollSpeed(2450.6)).toBe(2451);
+
+    const customFast = computeFreeCursorAutoScrollSpeed({
+      cursorY: 480,
+      caretHeight: 20,
+      bounds,
+      smoothedAbsVx: 50000,
+      config: { maxScrollSpeed: normalizeFreeCursorMaxScrollSpeed(3200) },
+    });
+    expect(customFast.speed).toBe(3200);
+
+    const customGentle = computeFreeCursorAutoScrollSpeed({
+      cursorY: 480,
+      caretHeight: 20,
+      bounds,
+      smoothedAbsVx: 50000,
+      config: { maxScrollSpeed: normalizeFreeCursorMaxScrollSpeed(800) },
+    });
+    expect(customGentle.speed).toBe(800);
+  });
+
+  it('resolves target paragraph start for split-review free cursor drops', () => {
+    const paragraphs = [
+      { paraStart: 0, top: 100, bottom: 180 },
+      { paraStart: 42, top: 210, bottom: 300 },
+      { paraStart: 95, top: 340, bottom: 420 },
+    ];
+    expect(resolveFreeCursorParagraphStart([], 200)).toBeNull();
+    expect(resolveFreeCursorParagraphStart(paragraphs, 140)).toBe(0);
+    expect(resolveFreeCursorParagraphStart(paragraphs, 250)).toBe(42);
+    // In gap between para 0 (bottom 180) and para 42 (top 210):
+    expect(resolveFreeCursorParagraphStart(paragraphs, 190)).toBe(0);
+    expect(resolveFreeCursorParagraphStart(paragraphs, 200)).toBe(42);
+    // Above first / below last:
+    expect(resolveFreeCursorParagraphStart(paragraphs, 40)).toBe(0);
+    expect(resolveFreeCursorParagraphStart(paragraphs, 500)).toBe(95);
   });
 });

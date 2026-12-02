@@ -1,5 +1,5 @@
 name: arcvault_mobile
-description: "ArcVault (穹档) - Local-First E2EE Personal Digital Archive & Academic Writing Studio (Mobile & Tablet Flutter Edition)"
+description: "ArcVault (文溯) - Local-First E2EE Personal Digital Archive & Academic Writing Studio (Mobile & Tablet Flutter Edition)"
 publish_to: 'none'
 version: 0.4.0+1
 

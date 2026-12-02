@@ -71,7 +71,9 @@ import {
   computeFreeCursorScrollStep,
   detectFreeCursorEdgeZone,
   isCaretVisibleInBounds,
+  normalizeFreeCursorMaxScrollSpeed,
   resolveFreeCursorDisabled,
+  resolveFreeCursorParagraphStart,
   smoothFreeCursorHorizontalSpeed,
 } from '../core/freeCursor';
 import type {
@@ -445,6 +447,16 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
   const [selectionInfo, setSelectionInfo] = useState<EditorSelectionInfo | null>(null);
   const [splitRatio, setSplitRatio] = useState(0.5);
+  const [splitLayoutOverride, setSplitLayoutOverride] = useState<'left-right' | 'top-bottom' | null>(() => {
+    try {
+      const saved = localStorage.getItem('arcvault_revision_split_layout_v1');
+      return saved === 'left-right' || saved === 'top-bottom' ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+  const [splitLayoutMenu, setSplitLayoutMenu] = useState<{ x: number; y: number } | null>(null);
+  const splitLayoutMenuRef = useRef<HTMLDivElement>(null);
   const [longPressMenu, setLongPressMenu] = useState<{
     x: number;
     y: number;
@@ -937,7 +949,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
   const showPreview = !isPhone && splitPreview && !isFullscreen;
   const showPhonePreviewOnly = isPhone && splitPreview && !isFullscreen;
-  const showAnnotations = !useMobileSheets && (isFullscreen || !rightSidebarCollapsed);
+  const showAnnotations = !useMobileSheets && !revisionMode && (isFullscreen || !rightSidebarCollapsed);
   const typoKey = JSON.stringify(settings.typography ?? {});
   const openAnnotationCount = useMemo(
     () => doc.annotations.filter((a) => a.status === 'open').length,
@@ -961,7 +973,33 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     [doc.isSealed, selectionInfo],
   );
 
-  const isLandscapeSplit = deviceEnv?.isTabletLandscape ?? false;
+  const isLandscapeSplit =
+    splitLayoutOverride === 'left-right'
+      ? true
+      : splitLayoutOverride === 'top-bottom'
+        ? false
+        : (deviceEnv?.isTabletLandscape ?? false);
+
+  useEffect(() => {
+    if (!splitLayoutMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (splitLayoutMenuRef.current?.contains(e.target as Node)) return;
+      setSplitLayoutMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSplitLayoutMenu(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [splitLayoutMenu]);
+
+  useEffect(() => {
+    if (!revisionMode) setSplitLayoutMenu(null);
+  }, [revisionMode]);
   const hideRevisionPane = shouldHideRevisionPaneForKeyboard({
     revisionMode,
     isLandscapeSplit,
@@ -1224,6 +1262,14 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
 
   const fakeCursorElRef = useRef<HTMLDivElement | null>(null);
   const freeCursorRafRef = useRef<number | null>(null);
+  const startParaEditRef = useRef<
+    ((
+      p: (typeof annotatedParagraphs)[number],
+      cursorOffset?: number,
+      annIdHint?: string,
+    ) => void) | null
+  >(null);
+  const triggerDirtyParaConfirmRef = useRef<((exitRevisionAfter?: boolean) => boolean) | null>(null);
   const freeCursorSessionRef = useRef<{
     mode: 'normal' | 'revision';
     x: number;
@@ -1244,6 +1290,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     scrollRemainder: number;
     textareaEl?: HTMLTextAreaElement | null;
     mirrorEl?: HTMLElement | null;
+    originParaStart?: number;
   } | null>(null);
 
   const flushFakeCursorTransform = useCallback(() => {
@@ -1296,15 +1343,19 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           : Math.min(0.05, Math.max(0.001, (now - sess.lastScrollFrameTs) / 1000));
       sess.lastScrollFrameTs = now;
 
+      const maxScrollSpeed = normalizeFreeCursorMaxScrollSpeed(settings.freeCursorMaxScrollSpeed);
       const rawAbsVx = sess.pendingAbsDx / dt;
       sess.pendingAbsDx = 0;
-      sess.smoothedAbsVx = smoothFreeCursorHorizontalSpeed(sess.smoothedAbsVx, rawAbsVx, dt);
+      sess.smoothedAbsVx = smoothFreeCursorHorizontalSpeed(sess.smoothedAbsVx, rawAbsVx, dt, {
+        maxScrollSpeed,
+      });
 
       const vel = computeFreeCursorAutoScrollSpeed({
         cursorY: sess.y,
         caretHeight: sess.height,
         bounds: sess.bounds,
         smoothedAbsVx: sess.smoothedAbsVx,
+        config: { maxScrollSpeed },
       });
 
       if (sess.lastScrollDir !== vel.direction) {
@@ -1337,7 +1388,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
       sess.scrollRemainder = Math.max(-2, Math.min(2, step.nextScrollOffset - actual));
       freeCursorRafRef.current = requestAnimationFrame(stepFreeCursorFrame);
     },
-    [flushFakeCursorTransform],
+    [flushFakeCursorTransform, settings.freeCursorMaxScrollSpeed],
   );
 
   const scheduleFreeCursorFrame = useCallback(() => {
@@ -1464,6 +1515,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         scrollRemainder: 0,
         textareaEl: ta,
         mirrorEl: mirror,
+        originParaStart: editingParaStart,
       };
       flushFakeCursorTransform();
       return true;
@@ -1552,19 +1604,62 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             if (ta.selectionStart !== minSel || ta.selectionEnd !== maxSel) {
               ta.setSelectionRange(minSel, maxSel, sess.selectionDirection ?? 'none');
             }
-          } else if (mirror) {
-            const targetOffset =
-              sess.didMove || sess.didScroll
-                ? resolveRevisionOffsetAtPoint(mirror, ta, sess.x, sess.y + sess.height * 0.5)
-                : sess.focusPos;
-            if (sess.didMove || sess.didScroll || sess.hadSelection) {
-              const clampedOffset = Math.max(0, Math.min(ta.value.length, targetOffset));
-              ta.setSelectionRange(clampedOffset, clampedOffset);
+          } else {
+            const dropY = sess.y + sess.height * 0.5;
+            if ((sess.didMove || sess.didScroll) && sess.originParaStart !== undefined) {
+              const paraRects = annotatedParagraphs
+                .map((p) => {
+                  const m = paraMirrorMapRef.current.get(p.start);
+                  if (!m) return null;
+                  const rect = m.getBoundingClientRect();
+                  return { paraStart: p.start, top: rect.top, bottom: rect.bottom };
+                })
+                .filter((item): item is { paraStart: number; top: number; bottom: number } => item !== null);
+              const hitParaStart = resolveFreeCursorParagraphStart(paraRects, dropY);
+              if (hitParaStart !== null && hitParaStart !== sess.originParaStart) {
+                const targetPara = annotatedParagraphs.find((p) => p.start === hitParaStart);
+                const targetMirror = paraMirrorMapRef.current.get(hitParaStart);
+                const targetTa = paraTextareaMapRef.current.get(hitParaStart);
+                if (targetPara && targetMirror && targetTa) {
+                  const isCurrentDirty = Boolean(
+                    paraSessionRef.current &&
+                      paraSessionRef.current.paraStart === sess.originParaStart &&
+                      paraSessionRef.current.dirty,
+                  );
+                  if (isCurrentDirty) {
+                    triggerDirtyParaConfirmRef.current?.(false);
+                    return;
+                  }
+                  const targetOffset = resolveRevisionOffsetAtPoint(
+                    targetMirror,
+                    targetTa,
+                    sess.x,
+                    dropY,
+                  );
+                  suppressBlurConfirmRef.current = true;
+                  startParaEditRef.current?.(targetPara, targetOffset);
+                  window.setTimeout(() => {
+                    suppressBlurConfirmRef.current = false;
+                  }, 60);
+                  onHaptic?.('selection');
+                  return;
+                }
+              }
             }
-            if (document.activeElement !== ta) {
-              ta.focus({ preventScroll: true });
+            if (mirror) {
+              const targetOffset =
+                sess.didMove || sess.didScroll
+                  ? resolveRevisionOffsetAtPoint(mirror, ta, sess.x, dropY)
+                  : sess.focusPos;
+              if (sess.didMove || sess.didScroll || sess.hadSelection) {
+                const clampedOffset = Math.max(0, Math.min(ta.value.length, targetOffset));
+                ta.setSelectionRange(clampedOffset, clampedOffset);
+              }
+              if (document.activeElement !== ta) {
+                ta.focus({ preventScroll: true });
+              }
+              onHaptic?.('selection');
             }
-            onHaptic?.('selection');
           }
         }
         return;
@@ -1586,7 +1681,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         onHaptic?.('selection');
       }
     },
-    [onHaptic, resolveRevisionOffsetAtPoint],
+    [annotatedParagraphs, onHaptic, resolveRevisionOffsetAtPoint],
   );
 
   useEffect(() => {
@@ -1671,6 +1766,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     },
     [pendingParaConfirm, buildParaConfirmState, onHaptic],
   );
+  triggerDirtyParaConfirmRef.current = triggerDirtyParaConfirm;
 
   useEffect(() => {
     if (!onExitRevisionGuardRef) return;
@@ -1911,6 +2007,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     }
     focusParaEditor(p.start, cursorOffset);
   };
+  startParaEditRef.current = startParagraphEditSession;
 
   const renderOriginalEditorPane = () => {
     if (revisionMode) {
@@ -2430,8 +2527,13 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           {!hideRevisionPane && (
             <ResizeSash
               orientation={isLandscapeSplit ? 'vertical' : 'horizontal'}
-              title={settings.locale === 'zh-CN' ? '拖动调整分屏比例' : 'Drag to resize split'}
+              title={
+                settings.locale === 'zh-CN'
+                  ? '拖动调整分屏比例 · 右键切换左右/上下分屏'
+                  : 'Drag to resize · Right-click to switch split layout'
+              }
               onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
                 const box = revisionSplitRef.current?.getBoundingClientRect();
                 const total = isLandscapeSplit ? (box?.width ?? window.innerWidth) : (box?.height ?? window.innerHeight);
                 const initialPx = splitRatio * total;
@@ -2445,6 +2547,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     setSplitRatio(Math.max(0.24, Math.min(0.76, nextPx / Math.max(1, total))));
                   },
                 });
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onHaptic?.('medium');
+                setSplitLayoutMenu({ x: e.clientX, y: e.clientY });
               }}
             />
           )}
@@ -3166,6 +3274,62 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           onHaptic={(p) => onHaptic?.(p)}
         />
       )}
+
+      {typeof document !== 'undefined' &&
+        splitLayoutMenu &&
+        revisionMode &&
+        !hideRevisionPane &&
+        createPortal(
+          <div
+            ref={splitLayoutMenuRef}
+            className="arc-revision-split-menu"
+            role="menu"
+            style={{
+              left: Math.max(8, Math.min(splitLayoutMenu.x, window.innerWidth - 168)),
+              top: Math.max(8, Math.min(splitLayoutMenu.y, window.innerHeight - 86)),
+            }}
+          >
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={isLandscapeSplit}
+              className={`arc-revision-split-menu-item ${isLandscapeSplit ? 'is-active' : ''}`}
+              onClick={() => {
+                onHaptic?.('selection');
+                setSplitLayoutOverride('left-right');
+                try {
+                  localStorage.setItem('arcvault_revision_split_layout_v1', 'left-right');
+                } catch {
+                  // ignore storage quota
+                }
+                setSplitLayoutMenu(null);
+              }}
+            >
+              <span>{settings.locale === 'zh-CN' ? '左右分屏' : 'Left-Right Split'}</span>
+              {isLandscapeSplit && <Check size={13} />}
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              aria-checked={!isLandscapeSplit}
+              className={`arc-revision-split-menu-item ${!isLandscapeSplit ? 'is-active' : ''}`}
+              onClick={() => {
+                onHaptic?.('selection');
+                setSplitLayoutOverride('top-bottom');
+                try {
+                  localStorage.setItem('arcvault_revision_split_layout_v1', 'top-bottom');
+                } catch {
+                  // ignore storage quota
+                }
+                setSplitLayoutMenu(null);
+              }}
+            >
+              <span>{settings.locale === 'zh-CN' ? '上下分屏' : 'Top-Bottom Split'}</span>
+              {!isLandscapeSplit && <Check size={13} />}
+            </button>
+          </div>,
+          document.body,
+        )}
 
       {typeof document !== 'undefined' &&
         createPortal(

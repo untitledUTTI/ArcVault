@@ -51,17 +51,23 @@ import type {
   TableStylePreset,
   WordParagraphRoleKey,
   WordParagraphStyleSpec,
+  WorkTitleExportDecision,
 } from '../../types/archive';
 import {
+  applyKeywordPrefixBoldToOoxml,
+  detectKeywordLabelPrefix,
   emitTypographyRunsXml,
+  mergeRPrXml,
   normalizeSmartQuotesAcrossSegments,
   postProcessOoxmlNodeTypography,
   resolveBlockQuoteLanguage,
   resolveBodyTypographyFonts,
   resolveEffectivePaperLanguage,
-  RPR_CHILD_ORDER,
+  W_NS,
+  type InlineFormatFlags,
   type RunTypographyOptions,
 } from './exportTypography';
+import { applyWorkTitlesToBlockText, applyWorkTitlesToOoxml } from './exportWorkTitles';
 import {
   buildSectPrXml,
   buildTocFieldXml,
@@ -98,6 +104,7 @@ export interface ExportDocxParams {
   longQuoteConfig?: LongQuoteConfig;
   longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
   paperLanguage?: ExportPaperLanguage;
+  workTitleDecisions?: WorkTitleExportDecision[];
 }
 
 function escapeXml(str: string): string {
@@ -125,88 +132,6 @@ function childElements(node: XmlNode): XmlElement[] {
   return out;
 }
 
-interface InlineFormatFlags {
-  bold?: boolean;
-  italic?: boolean;
-  strike?: boolean;
-}
-
-const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-
-/**
- * Safely merges Markdown/LaTeX inline formatting flags (<w:b/>, <w:i/>, <w:strike/>)
- * into an existing <w:rPr>...</w:rPr> XML string while preserving ECMA-376 CT_RPr element ordering
- * and without clobbering original fonts/sizes/colors.
- */
-function mergeRPrXml(
-  baseRPrXml: string | undefined,
-  fmt: InlineFormatFlags,
-): string {
-  const needsBold = Boolean(fmt.bold);
-  const needsItalic = Boolean(fmt.italic);
-  const needsStrike = Boolean(fmt.strike);
-
-  if (!needsBold && !needsItalic && !needsStrike) {
-    return baseRPrXml ?? '';
-  }
-
-  let inner = '';
-  if (baseRPrXml) {
-    const m = baseRPrXml.match(/^<w:rPr(?:\s[^>]*)?>([\s\S]*)<\/w:rPr>$/);
-    if (m) inner = m[1];
-  }
-
-  try {
-    const parser = new DOMParser();
-    const serializer = new XMLSerializer();
-    const doc = parser.parseFromString(`<w:rPr xmlns:w="${W_NS}">${inner}</w:rPr>`, 'application/xml');
-    const rPrEl = doc.documentElement;
-    if (rPrEl && localName(rPrEl) === 'rPr') {
-      const children = childElements(rPrEl);
-      const hasChild = (name: string) => children.some((c) => localName(c) === name);
-
-      if (needsBold && !hasChild('b')) {
-        children.push(doc.createElementNS(W_NS, 'w:b'));
-      }
-      if (needsItalic && !hasChild('i')) {
-        children.push(doc.createElementNS(W_NS, 'w:i'));
-      }
-      if (needsStrike && !hasChild('strike')) {
-        children.push(doc.createElementNS(W_NS, 'w:strike'));
-      }
-
-      const indexed = children.map((el, origIdx) => {
-        const orderIdx = RPR_CHILD_ORDER.indexOf(localName(el));
-        return { el, origIdx, orderIdx: orderIdx === -1 ? RPR_CHILD_ORDER.length : orderIdx };
-      });
-      indexed.sort((a, b) => (a.orderIdx !== b.orderIdx ? a.orderIdx - b.orderIdx : a.origIdx - b.origIdx));
-
-      const sortedInner = indexed
-        .map(({ el }) =>
-          serializer
-            .serializeToString(el)
-            .replace(/\s+xmlns:w="http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main"/g, ''),
-        )
-        .join('');
-      return sortedInner ? `<w:rPr>${sortedInner}</w:rPr>` : '';
-    }
-  } catch {
-    // Fallback below if baseRPrXml contains unexpected XML fragments
-  }
-
-  if (needsBold && !/<w:b(?:\s|\/|>)/.test(inner)) {
-    inner += '<w:b/>';
-  }
-  if (needsItalic && !/<w:i(?:\s|\/|>)/.test(inner)) {
-    inner += '<w:i/>';
-  }
-  if (needsStrike && !/<w:strike(?:\s|\/|>)/.test(inner)) {
-    inner += '<w:strike/>';
-  }
-
-  return inner ? `<w:rPr>${inner}</w:rPr>` : '';
-}
-
 function makeRunXml(text: string, rPrXml?: string): string {
   const rPr = rPrXml || '';
   return `<w:r>${rPr}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
@@ -225,8 +150,8 @@ function tokenizeInlineContent(
   const tokens: StyledToken[] = [];
   const pattern =
     format === 'markdown'
-      ? /(\$[^$\n]+\$|\[@(?:zotero|endnote):\d{3}\]|\[\^fn\d+\]|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)/g
-      : /(\$[^$\n]+\$|\[@(?:zotero|endnote):\d{3}\]|\[\^fn\d+\]|\\textbf\{[^{}]+\}|\\textit\{[^{}]+\})/g;
+      ? /(\$[^$\n]+\$|\[@(?:zotero|endnote):\d{3}\]|\[\^fn\d+\]|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)/g
+      : /(\$[^$\n]+\$|\[@(?:zotero|endnote):\d{3}\]|\[\^fn\d+\]|\\textbf\{[^{}]+\}|\\(?:textit|emph)\{[^{}]+\})/g;
 
   let lastIndex = 0;
   for (const match of text.matchAll(pattern)) {
@@ -246,6 +171,8 @@ function tokenizeInlineContent(
     } else if (/^\[\^fn(\d+)\]$/.test(raw)) {
       const m = raw.match(/^\[\^fn(\d+)\]$/);
       if (m) tokens.push({ kind: 'footnote', id: m[1] });
+    } else if (format === 'markdown' && raw.startsWith('***') && raw.endsWith('***')) {
+      tokens.push({ kind: 'text', text: raw.slice(3, -3), fmt: { bold: true, italic: true } });
     } else if (format === 'markdown' && raw.startsWith('**') && raw.endsWith('**')) {
       tokens.push({ kind: 'text', text: raw.slice(2, -2), fmt: { bold: true } });
     } else if (format === 'markdown' && raw.startsWith('~~') && raw.endsWith('~~')) {
@@ -256,6 +183,8 @@ function tokenizeInlineContent(
       tokens.push({ kind: 'text', text: raw.slice(8, -1), fmt: { bold: true } });
     } else if (format === 'latex' && raw.startsWith('\\textit{')) {
       tokens.push({ kind: 'text', text: raw.slice(8, -1), fmt: { italic: true } });
+    } else if (format === 'latex' && raw.startsWith('\\emph{')) {
+      tokens.push({ kind: 'text', text: raw.slice(6, -1), fmt: { italic: true } });
     }
     lastIndex = idx + raw.length;
   }
@@ -817,6 +746,7 @@ function buildBlockXml(params: {
   onPreservedSourceRef?: () => void;
   resolvedPaperLang: ResolvedPaperLanguage;
   bodyFonts: { westernFont: string; eastAsiaFont?: string };
+  workTitleDecisions?: WorkTitleExportDecision[];
 }): string {
   const {
     block,
@@ -851,6 +781,7 @@ function buildBlockXml(params: {
     onPreservedSourceRef,
     resolvedPaperLang,
     bodyFonts,
+    workTitleDecisions = [],
   } = params;
 
   const wordTpl = exportTemplate?.kind === 'word' ? exportTemplate.word : undefined;
@@ -925,6 +856,12 @@ function buildBlockXml(params: {
 
   // 2. Table block
   if (block.kind === 'table' && block.tableRows && block.tableRows.length > 0) {
+    const effectiveRows =
+      workTitleDecisions.length > 0
+        ? block.tableRows.map((row) =>
+            row.map((cell) => applyWorkTitlesToBlockText(cell, format, workTitleDecisions)),
+          )
+        : block.tableRows;
     const overridePresetId = tableKey ? tablePresetOverrides?.[tableKey] : undefined;
     const preserveSourceTable = overridePresetId === '__source__';
     const effectivePresetId = preserveSourceTable
@@ -935,7 +872,7 @@ function buildBlockXml(params: {
     if (activePreset) {
       onUsedTablePreset?.(activePreset);
       return buildStyledTableXml({
-        rows: block.tableRows,
+        rows: effectiveRows,
         preset: activePreset,
         renderCellInline: (cellText, defaultRPrXml) =>
           renderStyledInlineToOoxml(
@@ -953,7 +890,7 @@ function buildBlockXml(params: {
     if (!preserveSourceTable && hasWordTemplate && wordTpl?.tableSampleXml) {
       const tplPatched = patchOriginalTableXml(
         wordTpl.tableSampleXml,
-        block.tableRows,
+        effectiveRows,
         format,
         citationMap,
         hasFootnotesPart,
@@ -969,14 +906,18 @@ function buildBlockXml(params: {
         matched.rawXml.includes('<w:tblPr') &&
         matched.rawXml.includes('<w:tblGrid')
       ) {
-        return postProcessOoxmlNodeTypography(matched.rawXml, {
+        const titledTbl =
+          workTitleDecisions.length > 0
+            ? applyWorkTitlesToOoxml(matched.rawXml, workTitleDecisions)
+            : matched.rawXml;
+        return postProcessOoxmlNodeTypography(titledTbl, {
           ...typographyOpts,
           normalizeQuotes: Boolean(quoteLang),
         });
       }
       const patched = patchOriginalTableXml(
         matched.rawXml,
-        block.tableRows,
+        effectiveRows,
         format,
         citationMap,
         hasFootnotesPart,
@@ -985,13 +926,13 @@ function buildBlockXml(params: {
       if (patched) return patched;
     }
 
-    const colCount = Math.max(1, ...block.tableRows.map((r) => r.length));
+    const colCount = Math.max(1, ...effectiveRows.map((r) => r.length));
     const colW = Math.max(800, Math.floor(9000 / colCount));
     const tblGrid = `<w:tblGrid>${`<w:gridCol w:w="${colW}"/>`.repeat(colCount)}</w:tblGrid>`;
     const tblStyleXml = wordTpl?.tableStyleId
       ? `<w:tblStyle w:val="${escapeXml(wordTpl.tableStyleId)}"/>`
       : '';
-    const trs = block.tableRows
+    const trs = effectiveRows
       .map(
         (row) =>
           `<w:tr>${row
@@ -1004,6 +945,12 @@ function buildBlockXml(params: {
       .join('');
     return `<w:tbl><w:tblPr>${tblStyleXml}<w:tblW w:w="5000" w:type="pct"/></w:tblPr>${tblGrid}${trs}</w:tbl>`;
   }
+
+  const isKeywordBlock =
+    block.kind === 'paragraph' &&
+    (semanticRole === 'zhAbstractKeywords' ||
+      semanticRole === 'enAbstractKeywords' ||
+      detectKeywordLabelPrefix(block.content, semanticRole) !== null);
 
   const preserveSourceRef =
     semanticRole === 'refBody' &&
@@ -1023,7 +970,14 @@ function buildBlockXml(params: {
     matched.originalBlockText === block.trimmed
   ) {
     if (preserveSourceRef) onPreservedSourceRef?.();
-    return postProcessOoxmlNodeTypography(matched.rawXml, {
+    let xml = matched.rawXml;
+    if (isKeywordBlock) {
+      xml = applyKeywordPrefixBoldToOoxml(xml, semanticRole);
+    }
+    if (workTitleDecisions.length > 0) {
+      xml = applyWorkTitlesToOoxml(xml, workTitleDecisions);
+    }
+    return postProcessOoxmlNodeTypography(xml, {
       ...typographyOpts,
       normalizeQuotes: Boolean(quoteLang),
     });
@@ -1148,6 +1102,11 @@ function buildBlockXml(params: {
       ? []
       : (matched?.runs ?? []);
 
+  const effectiveContent =
+    workTitleDecisions.length > 0
+      ? applyWorkTitlesToBlockText(block.content, format, workTitleDecisions)
+      : block.content;
+
   // 5. Redline Track Changes Mode (<w:ins> / <w:del> with inherited <w:rPr>)
   if (mode === 'redline' && redlineBaseline !== undefined && redlineBaseline !== block.trimmed) {
     const cleanBaseRaw = redlineBaseline
@@ -1158,8 +1117,8 @@ function buildBlockXml(params: {
       ? normalizeInlineTextPreservingTokens(cleanBaseRaw, format)
       : cleanBaseRaw;
     const redlineContent = quoteLang
-      ? normalizeInlineTextPreservingTokens(block.content, format)
-      : block.content;
+      ? normalizeInlineTextPreservingTokens(effectiveContent, format)
+      : effectiveContent;
     const hasCjk = /[\u4e00-\u9fff]/.test(cleanBase + redlineContent);
     const parts = hasCjk
       ? diffChars(cleanBase, redlineContent)
@@ -1184,12 +1143,13 @@ function buildBlockXml(params: {
         );
       })
       .join('');
-    return `<w:p>${pPr}${revRuns}</w:p>`;
+    const pXml = `<w:p>${pPr}${revRuns}</w:p>`;
+    return isKeywordBlock ? applyKeywordPrefixBoldToOoxml(pXml, semanticRole) : pXml;
   }
 
   // 6. Clean reconstructed paragraph with character-level run style inheritance
   const runsXml = renderStyledInlineToOoxml(
-    block.content,
+    effectiveContent,
     format,
     citationMap,
     originalRuns,
@@ -1197,7 +1157,8 @@ function buildBlockXml(params: {
     hasFootnotesPart,
     typographyOpts,
   );
-  return `<w:p>${pPr}${runsXml}</w:p>`;
+  const pXml = `<w:p>${pPr}${runsXml}</w:p>`;
+  return isKeywordBlock ? applyKeywordPrefixBoldToOoxml(pXml, semanticRole) : pXml;
 }
 
 async function createMinimalDocxZip(title: string): Promise<JSZip> {
@@ -1382,6 +1343,7 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
     longQuoteConfig,
     longQuoteOverrides,
     paperLanguage = 'auto',
+    workTitleDecisions = [],
   } = params;
 
   const resolvedPaperLang = resolveEffectivePaperLanguage(paperLanguage, bodyText, format);
@@ -1629,18 +1591,91 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
   let tableCounter = 0;
 
   const preservedRefPartIndices: number[] = [];
+  const workTitleByBlock = new Map<number, WorkTitleExportDecision[]>();
+  for (const dec of workTitleDecisions) {
+    const arr = workTitleByBlock.get(dec.blockIndex) ?? [];
+    arr.push(dec);
+    workTitleByBlock.set(dec.blockIndex, arr);
+  }
+
+  const tplRoleStyles = exportTemplate?.kind === 'word' ? exportTemplate.word?.roleStyles : undefined;
+  const bodyRoleSpec = tplRoleStyles?.bodyIndent ?? tplRoleStyles?.body;
+  const blankBodyPPrXml = bodyRoleSpec
+    ? resolveSpecXml(bodyRoleSpec).pPr
+    : (effectiveStyleSidecar?.bodyTemplate?.pPrXml ?? '');
+  const blankBodyParagraphXml = `<w:p>${blankBodyPPrXml}</w:p>`;
+
+  type ParsedBlockItem = (typeof parsedBlocks)[number];
+  const isTocTitleBlock = (blk: ParsedBlockItem): boolean => {
+    if (blk.kind !== 'heading' && blk.kind !== 'paragraph') return false;
+    const cleaned = blk.content
+      .replace(/^#{1,6}\s+/, '')
+      .replace(/^\\(?:section|subsection|subsubsection)\{(.+)\}$/s, '$1')
+      .replace(/[:：\s]+/g, '')
+      .trim();
+    return /^(?:目录|contents|tableofcontents)$/i.test(cleaned);
+  };
+  const isBreakExportBlock = (blk: ParsedBlockItem): boolean =>
+    blk.kind === 'page-break' || blk.kind === 'section-break';
+  const hasTextExportBlock = (blk: ParsedBlockItem): boolean => {
+    if (blk.kind === 'table') return true;
+    if (blk.kind !== 'heading' && blk.kind !== 'paragraph' && blk.kind !== 'math-block') {
+      return false;
+    }
+    return blk.content.trim().length > 0;
+  };
+  const isLongQuoteAt = (blockIdx: number): boolean => {
+    const blk = parsedBlocks[blockIdx];
+    if (!blk) return false;
+    return longQuoteAnalysis
+      ? longQuoteAnalysis.effectiveBlockIndices.has(blockIdx)
+      : effectiveLongQuoteConfig?.enabled === false
+        ? false
+        : Boolean(blk.isQuote);
+  };
 
   parsedBlocks.forEach((blk, idx) => {
+    if (idx > 0) {
+      const prev = parsedBlocks[idx - 1];
+      const prevRole = semanticRoles[idx - 1];
+      const currRole = semanticRoles[idx];
+      const prevLong = isLongQuoteAt(idx - 1);
+      const currLong = isLongQuoteAt(idx);
+      const needsBlankLine =
+        !isBreakExportBlock(prev) &&
+        !isBreakExportBlock(blk) &&
+        ((isTocTitleBlock(prev) && blk.kind === 'toc') ||
+          (prevRole === 'refAckTitle' && hasTextExportBlock(blk)) ||
+          (blk.kind === 'heading' &&
+            blk.headingLevel !== undefined &&
+            blk.headingLevel >= 1 &&
+            blk.headingLevel <= 5 &&
+            hasTextExportBlock(prev)) ||
+          (prevLong && !currLong && hasTextExportBlock(blk)) ||
+          (currLong && !prevLong && hasTextExportBlock(prev)) ||
+          (prevRole === 'zhAbstractBody' &&
+            currRole !== 'zhAbstractBody' &&
+            hasTextExportBlock(blk)) ||
+          (currRole === 'zhAbstractBody' &&
+            prevRole !== 'zhAbstractBody' &&
+            hasTextExportBlock(prev)) ||
+          (prevRole === 'enAbstractBody' &&
+            currRole !== 'enAbstractBody' &&
+            hasTextExportBlock(blk)) ||
+          (currRole === 'enAbstractBody' &&
+            prevRole !== 'enAbstractBody' &&
+            hasTextExportBlock(prev)));
+      if (needsBlankLine) {
+        bodyXmlParts.push(blankBodyParagraphXml);
+      }
+    }
+
     const matched = alignedSidecar[idx];
     const baseBlk = mode === 'redline' ? (baseBlocks[idx] ?? '') : undefined;
     const tableKey = blk.kind === 'table' ? `tbl-${tableCounter++}` : undefined;
     const semanticRole = semanticRoles[idx];
     let didPreserveRef = false;
-    const isEffectiveLongQuote = longQuoteAnalysis
-      ? longQuoteAnalysis.effectiveBlockIndices.has(idx)
-      : effectiveLongQuoteConfig?.enabled === false
-        ? false
-        : Boolean(blk.isQuote);
+    const isEffectiveLongQuote = isLongQuoteAt(idx);
     const isExcludedExplicitQuote = Boolean(
       longQuoteAnalysis?.excludedExplicitBlockIndices.has(idx),
     );
@@ -1683,6 +1718,7 @@ export async function exportToDocx(params: ExportDocxParams): Promise<Uint8Array
       },
       resolvedPaperLang,
       bodyFonts,
+      workTitleDecisions: workTitleByBlock.get(idx),
     });
     if (xml) {
       if (didPreserveRef) preservedRefPartIndices.push(bodyXmlParts.length);

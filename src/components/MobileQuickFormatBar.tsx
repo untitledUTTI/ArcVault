@@ -342,15 +342,23 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
 
         <button
           type="button"
-          className="arc-quick-btn arc-quick-pill"
+          className={`arc-quick-btn arc-quick-pill ${inRevisionMode ? 'is-active' : ''}`}
           onClick={() => {
             onHaptic('light');
             onOpenAnnotations();
           }}
         >
           <MessageSquare size={14} />
-          <span>{isZh ? '批注' : 'Notes'}</span>
-          {openAnnotationCount > 0 && (
+          <span>
+            {inRevisionMode
+              ? isZh
+                ? '退出审阅模式'
+                : 'Exit Review Mode'
+              : isZh
+                ? '审阅'
+                : 'Review'}
+          </span>
+          {!inRevisionMode && openAnnotationCount > 0 && (
             <span className="arc-quick-badge">{openAnnotationCount}</span>
           )}
         </button>

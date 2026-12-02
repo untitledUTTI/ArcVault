@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  Menu,
+  Copy,
   Minimize2,
+  Minus,
   Monitor,
   PanelLeftOpen,
   PanelRightOpen,
   ShieldAlert,
   Smartphone,
+  Square,
   Tablet,
   X,
 } from 'lucide-react';
@@ -15,6 +17,10 @@ import { buildThemedFaviconDataUrl } from './components/ArcVaultLogo';
 import { GlobalTooltipHost } from './components/GlobalTooltipHost';
 import { ResizeSash } from './components/ResizeSash';
 import { TouchScrollScrubber } from './components/TouchScrollScrubber';
+import {
+  DEFAULT_FREE_CURSOR_SCROLL_CONFIG,
+  normalizeFreeCursorMaxScrollSpeed,
+} from './core/freeCursor';
 import {
   installGlobalBackDispatcher,
   type BackActionResult,
@@ -141,6 +147,15 @@ import { isZipHeader, parseDocBytes } from './core/ooxml/docParser';
 import { syncFormatText } from './core/ooxml/formatConverter';
 import { exportToDocx } from './core/ooxml/docxExporter';
 import {
+  applyKeywordPrefixBoldToDocumentText,
+  resolveEffectivePaperLanguage,
+} from './core/ooxml/exportTypography';
+import {
+  analyzeWorkTitles,
+  applyWorkTitlesToDocumentText,
+  detectWorkTitlesWithAi,
+} from './core/ooxml/exportWorkTitles';
+import {
   BUILTIN_LATEX_TEMPLATES,
   buildLatexZipTemplateFromInspection,
   buildWordTemplateFromInspection,
@@ -172,6 +187,7 @@ import {
 import { buildSamplePaperDocx } from './core/ooxml/sampleDocxBuilder';
 import { DEFAULT_SPACES, seedInitialWorkspace } from './core/demoSeed';
 import {
+  isTauriRuntime,
   nativeConvertDocToDocx,
   nativeGetRuntimeInfo,
   nativeLoadWorkspaceBackup,
@@ -183,6 +199,11 @@ import {
   nativeSetCustomVaultDir,
   nativeStartWatchFolder,
   nativeStopWatchFolder,
+  nativeWindowClose,
+  nativeWindowIsMaximized,
+  nativeWindowMinimize,
+  nativeWindowToggleMaximize,
+  subscribeNativeWindowResized,
   triggerBrowserDownload,
 } from './platform/bridge';
 import {
@@ -207,6 +228,7 @@ import type {
   AppSettings,
   ArchiveDocument,
   Branch,
+  CustomWorkTitleTerm,
   DeletedDarling,
   DocEditableState,
   DocumentLayoutSidecar,
@@ -229,6 +251,8 @@ import type {
   TemplateRoleKey,
   WordParagraphRoleKey,
   WordParagraphStyleSpec,
+  WorkTitleExportDecision,
+  WorkTitleOverrideDecision,
   WritingActivityDay,
 } from './types/archive';
 
@@ -263,6 +287,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   weather: { ...DEFAULT_WEATHER },
   haptics: { ...DEFAULT_HAPTICS },
   gyroscope: { ...DEFAULT_GYROSCOPE },
+  freeCursorMaxScrollSpeed: DEFAULT_FREE_CURSOR_SCROLL_CONFIG.maxScrollSpeed,
   reviewEditStrategy: 'smart-split',
   devicePreview: 'auto',
   displayCornerMode: 'auto',
@@ -293,6 +318,7 @@ function loadSavedSettings(): AppSettings {
       weather: { ...DEFAULT_WEATHER, ...(parsed.weather ?? {}) },
       haptics: normalizeHapticsSettings(parsed.haptics),
       gyroscope: normalizeGyroscopeSettings(parsed.gyroscope),
+      freeCursorMaxScrollSpeed: normalizeFreeCursorMaxScrollSpeed(parsed.freeCursorMaxScrollSpeed),
       reviewEditStrategy: parsed.reviewEditStrategy === 'double-tap' ? 'double-tap' : 'smart-split',
       devicePreview: parsed.devicePreview ?? 'auto',
       displayCornerMode: parsed.displayCornerMode ?? 'auto',
@@ -392,8 +418,9 @@ export function App() {
   const vaultPassRef = useRef<string | null>(null);
 
   // Phase 4: Cross-platform device environment, haptics, mobile drawers/sheets, sync & native intake
+  const isTauriApp = isTauriRuntime();
   const deviceEnv = useDeviceEnvironment(
-    settings.devicePreview ?? 'auto',
+    isTauriApp ? 'auto' : (settings.devicePreview ?? 'auto'),
     settings.displayCornerMode ?? 'auto',
   );
   const hapticsConfig = useMemo(
@@ -413,6 +440,7 @@ export function App() {
   const [mobileTimelineOpen, setMobileTimelineOpen] = useState(false);
   const [revisionMode, setRevisionMode] = useState(false);
   const [revisionOrbMenuOpen, setRevisionOrbMenuOpen] = useState(false);
+  const [isWindowMaximized, setIsWindowMaximized] = useState(false);
   const revisionExitGuardRef = useRef<(() => boolean) | null>(null);
   const [backGuardVisible, setBackGuardVisible] = useState(false);
   const [backGuardCycle, setBackGuardCycle] = useState(0);
@@ -2007,6 +2035,8 @@ export function App() {
         tablePresetOverrides?: Record<string, string>;
         longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
         exportPaperLanguage?: ExportPaperLanguage;
+        workTitleOverrides?: Record<string, WorkTitleOverrideDecision>;
+        customWorkTitles?: CustomWorkTitleTerm[];
       },
     ) => {
       setDocuments((prev) =>
@@ -2022,6 +2052,12 @@ export function App() {
                   : {}),
                 ...(patch.exportPaperLanguage !== undefined
                   ? { exportPaperLanguage: patch.exportPaperLanguage }
+                  : {}),
+                ...(patch.workTitleOverrides !== undefined
+                  ? { workTitleOverrides: patch.workTitleOverrides }
+                  : {}),
+                ...(patch.customWorkTitles !== undefined
+                  ? { customWorkTitles: patch.customWorkTitles }
                   : {}),
               }
             : d,
@@ -2204,13 +2240,18 @@ export function App() {
     tablePresetOverrides?: Record<string, string>;
     longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
     paperLanguage?: ExportPaperLanguage;
+    workTitleOverrides?: Record<string, WorkTitleOverrideDecision>;
+    customWorkTitles?: CustomWorkTitleTerm[];
+    workTitleDecisions?: WorkTitleExportDecision[];
   }) => {
     if (!activeDoc) return;
     let syncedDoc = syncDocFormatsIfDirty(activeDoc);
     if (
       opts.tablePresetOverrides !== undefined ||
       opts.longQuoteOverrides !== undefined ||
-      opts.paperLanguage !== undefined
+      opts.paperLanguage !== undefined ||
+      opts.workTitleOverrides !== undefined ||
+      opts.customWorkTitles !== undefined
     ) {
       syncedDoc = {
         ...syncedDoc,
@@ -2223,11 +2264,36 @@ export function App() {
         ...(opts.paperLanguage !== undefined
           ? { exportPaperLanguage: opts.paperLanguage }
           : {}),
+        ...(opts.workTitleOverrides !== undefined
+          ? { workTitleOverrides: opts.workTitleOverrides }
+          : {}),
+        ...(opts.customWorkTitles !== undefined
+          ? { customWorkTitles: opts.customWorkTitles }
+          : {}),
       };
     }
     if (syncedDoc !== activeDoc) {
       setDocuments((prev) => prev.map((d) => (d.id === syncedDoc.id ? syncedDoc : d)));
     }
+
+    const effectivePaperLangPref = opts.paperLanguage ?? syncedDoc.exportPaperLanguage ?? 'auto';
+    const activeBodyForAnalysis =
+      syncedDoc.activeFormat === 'markdown' ? syncedDoc.markdownText : syncedDoc.latexText;
+    const resolvedPaperLang = resolveEffectivePaperLanguage(
+      effectivePaperLangPref,
+      activeBodyForAnalysis,
+      syncedDoc.activeFormat,
+    );
+    const effectiveWorkTitleDecisions =
+      opts.workTitleDecisions ??
+      analyzeWorkTitles({
+        bodyText: activeBodyForAnalysis,
+        format: syncedDoc.activeFormat,
+        paperLanguage: resolvedPaperLang,
+        overrides: opts.workTitleOverrides ?? syncedDoc.workTitleOverrides,
+        customTerms: opts.customWorkTitles ?? syncedDoc.customWorkTitles,
+        styleSidecar: syncedDoc.styleSidecar,
+      }).effectiveDecisions;
 
     const allTemplates = [
       ...exportTemplates,
@@ -2240,10 +2306,20 @@ export function App() {
     let data: Uint8Array | string;
     let mime: string;
     if (opts.mode === 'markdown') {
-      data = syncedDoc.markdownText;
+      const mdWithTitles = applyWorkTitlesToDocumentText(
+        syncedDoc.markdownText,
+        'markdown',
+        effectiveWorkTitleDecisions,
+      );
+      data = applyKeywordPrefixBoldToDocumentText(mdWithTitles, 'markdown');
       mime = 'text/plain;charset=utf-8';
     } else if (opts.mode === 'latex') {
-      let effectiveBodyTex = syncedDoc.latexText;
+      let effectiveBodyTex = applyWorkTitlesToDocumentText(
+        syncedDoc.latexText,
+        'latex',
+        effectiveWorkTitleDecisions,
+      );
+      effectiveBodyTex = applyKeywordPrefixBoldToDocumentText(effectiveBodyTex, 'latex');
       if (longQuoteConfig.enabled) {
         const analysis = analyzeLongQuotes({
           bodyText: effectiveBodyTex,
@@ -2333,7 +2409,8 @@ export function App() {
         tablePresetOverrides: opts.tablePresetOverrides ?? syncedDoc.tablePresetOverrides,
         longQuoteConfig,
         longQuoteOverrides: opts.longQuoteOverrides ?? syncedDoc.longQuoteOverrides,
-        paperLanguage: opts.paperLanguage ?? syncedDoc.exportPaperLanguage ?? 'auto',
+        paperLanguage: effectivePaperLangPref,
+        workTitleDecisions: effectiveWorkTitleDecisions,
       });
       mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     }
@@ -3234,7 +3311,7 @@ export function App() {
   }) => {
     const docId = `doc_scan_${Date.now()}`;
     const assetId = `scan_img_${Date.now()}`;
-    const md = `# ${params.title}\n\n![扫描文档](${assetId})\n\n> 通过穹档移动端拍照扫描与文档清晰滤镜入库（${new Date().toLocaleString()}）。`;
+    const md = `# ${params.title}\n\n![扫描文档](${assetId})\n\n> 通过文溯移动端拍照扫描与文档清晰滤镜入库（${new Date().toLocaleString()}）。`;
     const newDoc: ArchiveDocument = {
       id: docId,
       spaceId: params.spaceId,
@@ -3409,11 +3486,36 @@ export function App() {
     showToast(`已解决「${item.title}」同步冲突`);
   };
 
+  const isDesktopReviewMode = revisionMode && !isDrawerMode && !isTimelineSheetMode;
+  const isDesktopTauri = isTauriRuntime() && !deviceEnv.isPhone && !deviceEnv.isTablet;
+  const isMacOverlay = isDesktopTauri && deviceEnv.os === 'macos';
+  const showCustomWinControls = isDesktopTauri && deviceEnv.os !== 'macos';
+
+  useEffect(() => {
+    if (!showCustomWinControls) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    nativeWindowIsMaximized().then((max) => {
+      if (active) setIsWindowMaximized(max);
+    });
+    subscribeNativeWindowResized((max) => {
+      if (active) setIsWindowMaximized(max);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [showCustomWinControls]);
+
   const shellClass = [
     'arc-app-shell',
-    !isDrawerMode && leftSidebarCollapsed ? 'left-collapsed' : '',
-    !isTimelineSheetMode && timelineCollapsed ? 'timeline-collapsed' : '',
+    !isDrawerMode && (leftSidebarCollapsed || isDesktopReviewMode) ? 'left-collapsed' : '',
+    !isTimelineSheetMode && (timelineCollapsed || isDesktopReviewMode) ? 'timeline-collapsed' : '',
     isFullscreen ? 'fullscreen-mode' : '',
+    isDesktopReviewMode ? 'desktop-revision-mode' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -3462,69 +3564,147 @@ export function App() {
       )}
 
       {revisionMode ? (
-        <div className="arc-revision-topbar-orb-wrap">
-          <button
-            type="button"
-            className="arc-revision-topbar-orb"
-            onClick={() => {
-              triggerAppHaptic('light');
-              setRevisionOrbMenuOpen((v) => !v);
-            }}
-            aria-label={settings.locale === 'zh-CN' ? '审阅模式菜单' : 'Review Mode Menu'}
-            title={settings.locale === 'zh-CN' ? '审阅模式菜单' : 'Review Mode Menu'}
+        isDesktopReviewMode ? (
+          <header
+            className={[
+              'arc-revision-desktop-topbar',
+              isDesktopTauri ? 'is-immersive' : '',
+              isMacOverlay ? 'is-macos-overlay' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            data-tauri-drag-region={isDesktopTauri ? '' : undefined}
           >
-            {deviceEnv.isPhone || deviceEnv.isTabletPortrait ? (
-              <Menu size={16} />
-            ) : (
-              <>
-                <span className="arc-orb-dot" />
-                <span>{settings.locale === 'zh-CN' ? '审阅' : 'Review'}</span>
-                {openAnnotationCount > 0 && (
-                  <span className="arc-orb-badge">{openAnnotationCount}</span>
-                )}
-              </>
-            )}
-          </button>
-          {revisionOrbMenuOpen && (
-            <div className="arc-revision-orb-menu">
-              <button
-                type="button"
-                className="arc-btn arc-btn-primary"
-                style={{ height: 30, fontSize: 12, width: '100%', justifyContent: 'flex-start' }}
-                onClick={() => {
-                  triggerAppHaptic('medium');
-                  setRevisionOrbMenuOpen(false);
-                  if (revisionExitGuardRef.current?.()) return;
-                  setRevisionMode(false);
+            <div
+              className="arc-toolbar-group"
+              style={{ minWidth: 0, flex: '1 1 0' }}
+              data-tauri-drag-region={isDesktopTauri ? '' : undefined}
+            >
+              <span
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                  flexShrink: 0,
                 }}
+                data-tauri-drag-region={isDesktopTauri ? '' : undefined}
               >
-                {settings.locale === 'zh-CN' ? '退出审阅模式' : 'Exit Review Mode'}
-              </button>
-              <button
-                type="button"
-                className="arc-btn"
-                style={{ height: 30, fontSize: 12, width: '100%', justifyContent: 'flex-start' }}
-                onClick={() => {
-                  setRevisionOrbMenuOpen(false);
-                  handleSaveMilestone();
-                }}
-              >
-                {settings.locale === 'zh-CN' ? '保存里程碑' : 'Save Milestone'}
-              </button>
-              <button
-                type="button"
-                className="arc-btn"
-                style={{ height: 30, fontSize: 12, width: '100%', justifyContent: 'flex-start' }}
-                onClick={() => {
-                  setRevisionOrbMenuOpen(false);
-                  setSettingsOpen(true);
-                }}
-              >
-                {settings.locale === 'zh-CN' ? '打开设置' : 'Settings'}
-              </button>
+                {settings.locale === 'zh-CN' ? '分屏审阅' : 'Split Review'}
+              </span>
+              {activeDoc && (
+                <span
+                  style={{
+                    fontSize: 12.5,
+                    fontWeight: 500,
+                    color: 'var(--text-secondary)',
+                    borderLeft: '1px solid var(--border-subtle)',
+                    paddingLeft: 10,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    minWidth: 0,
+                  }}
+                  title={activeDoc.title}
+                  data-tauri-drag-region={isDesktopTauri ? '' : undefined}
+                >
+                  {activeDoc.title}
+                </span>
+              )}
             </div>
-          )}
-        </div>
+
+            <div className="arc-toolbar-group" style={{ flexShrink: 0 }}>
+              <div className="arc-revision-topbar-orb-wrap">
+                <button
+                  type="button"
+                  className="arc-revision-topbar-orb"
+                  onClick={() => {
+                    triggerAppHaptic('light');
+                    setRevisionOrbMenuOpen((v) => !v);
+                  }}
+                  aria-label={settings.locale === 'zh-CN' ? '审阅模式菜单' : 'Review Mode Menu'}
+                  title={settings.locale === 'zh-CN' ? '审阅模式菜单' : 'Review Mode Menu'}
+                >
+                  <span className="arc-orb-dot" />
+                  <span>{settings.locale === 'zh-CN' ? '审阅' : 'Review'}</span>
+                  {openAnnotationCount > 0 && (
+                    <span className="arc-orb-badge">{openAnnotationCount}</span>
+                  )}
+                </button>
+                {revisionOrbMenuOpen && (
+                  <div className="arc-revision-orb-menu">
+                    <button
+                      type="button"
+                      className="arc-btn arc-btn-primary"
+                      style={{ height: 30, fontSize: 12, width: '100%', justifyContent: 'flex-start' }}
+                      onClick={() => {
+                        triggerAppHaptic('medium');
+                        setRevisionOrbMenuOpen(false);
+                        if (revisionExitGuardRef.current?.()) return;
+                        setRevisionMode(false);
+                      }}
+                    >
+                      {settings.locale === 'zh-CN' ? '退出审阅模式' : 'Exit Review Mode'}
+                    </button>
+                    <button
+                      type="button"
+                      className="arc-btn"
+                      style={{ height: 30, fontSize: 12, width: '100%', justifyContent: 'flex-start' }}
+                      onClick={() => {
+                        setRevisionOrbMenuOpen(false);
+                        handleSaveMilestone();
+                      }}
+                    >
+                      {settings.locale === 'zh-CN' ? '保存里程碑' : 'Save Milestone'}
+                    </button>
+                    <button
+                      type="button"
+                      className="arc-btn"
+                      style={{ height: 30, fontSize: 12, width: '100%', justifyContent: 'flex-start' }}
+                      onClick={() => {
+                        setRevisionOrbMenuOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                    >
+                      {settings.locale === 'zh-CN' ? '打开设置' : 'Settings'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {showCustomWinControls && (
+                <div className="arc-win-controls" role="group" aria-label={dict.topbar.winControls}>
+                  <button
+                    type="button"
+                    className="arc-win-ctrl-btn"
+                    onClick={() => void nativeWindowMinimize()}
+                    title={dict.topbar.winMinimize}
+                    aria-label={dict.topbar.winMinimize}
+                  >
+                    <Minus size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="arc-win-ctrl-btn"
+                    onClick={async () => setIsWindowMaximized(await nativeWindowToggleMaximize())}
+                    title={isWindowMaximized ? dict.topbar.winRestore : dict.topbar.winMaximize}
+                    aria-label={isWindowMaximized ? dict.topbar.winRestore : dict.topbar.winMaximize}
+                  >
+                    {isWindowMaximized ? <Copy size={12} /> : <Square size={12} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="arc-win-ctrl-btn is-close"
+                    onClick={() => void nativeWindowClose()}
+                    title={dict.topbar.winClose}
+                    aria-label={dict.topbar.winClose}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+            </div>
+          </header>
+        ) : null
       ) : (
         <TopBar
           dict={dict}
@@ -3658,7 +3838,7 @@ export function App() {
         onOpenTrash={() => setTrashModalOpen(true)}
       />
 
-      {!isFullscreen && !isDrawerMode && !leftSidebarCollapsed && (
+      {!isFullscreen && !isDesktopReviewMode && !isDrawerMode && !leftSidebarCollapsed && (
         <ResizeSash
           orientation="vertical"
           className="arc-shell-resizer"
@@ -3682,7 +3862,7 @@ export function App() {
         />
       )}
 
-      {!isFullscreen && !isTimelineSheetMode && !timelineCollapsed && (
+      {!isFullscreen && !isDesktopReviewMode && !isTimelineSheetMode && !timelineCollapsed && (
         <ResizeSash
           orientation="horizontal"
           className="arc-shell-resizer"
@@ -3707,7 +3887,7 @@ export function App() {
         />
       )}
 
-      {!isFullscreen && !isDrawerMode && leftSidebarCollapsed && (
+      {!isFullscreen && !isDesktopReviewMode && !isDrawerMode && leftSidebarCollapsed && (
         <button
           className="arc-edge-expand left"
           onClick={() => setLeftSidebarCollapsed(false)}
@@ -3718,6 +3898,7 @@ export function App() {
       )}
 
       {!isFullscreen &&
+        !isDesktopReviewMode &&
         !deviceEnv.isPhone &&
         !deviceEnv.isTabletPortrait &&
         rightSidebarCollapsed &&
@@ -3826,7 +4007,7 @@ export function App() {
         />
       ) : (
         <main className="arc-workspace" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <div style={{ color: 'var(--text-muted)' }}>请选择或导入一篇文档开始使用穹档</div>
+          <div style={{ color: 'var(--text-muted)' }}>请选择或导入一篇文档开始使用文溯</div>
         </main>
       )}
 
@@ -3839,12 +4020,14 @@ export function App() {
         motivationCountBySnap={motivationCountBySnap}
         assetCountBySnap={assetCountBySnap}
         cas={casRef.current}
-        collapsed={timelineCollapsed}
+        collapsed={isDesktopReviewMode ? true : timelineCollapsed}
         isSheetMode={isTimelineSheetMode}
         sheetOpen={mobileTimelineOpen}
         onCloseSheet={() => setMobileTimelineOpen(false)}
         onHaptic={triggerAppHaptic}
-        onToggleCollapse={() => setTimelineCollapsed((c) => !c)}
+        onToggleCollapse={() => {
+          if (!isDesktopReviewMode) setTimelineCollapsed((c) => !c);
+        }}
         onOpenBranches={() => setBranchModalOpen(true)}
         onCompareSnapshots={(leftId, rightId) => {
           const left = docSnapshots.find((s) => s.id === leftId) ?? null;
@@ -3939,6 +4122,22 @@ export function App() {
             setLayoutModalState({ open: true, tab: 'sections' })
           }
           onUpdateDocExportOverrides={handleUpdateDocExportOverrides}
+          effectiveAiPolicy={effectiveAiPolicy}
+          aiProvider={settings.aiProvider}
+          onAiDetectWorkTitles={async (paperLang) => {
+            const synced = syncDocFormatsIfDirty(activeDoc);
+            const body =
+              synced.activeFormat === 'markdown' ? synced.markdownText : synced.latexText;
+            return detectWorkTitlesWithAi({
+              bodyText: body,
+              format: synced.activeFormat,
+              paperLanguage: paperLang,
+              settings,
+              spacePolicy: activeSpace.aiPolicy,
+              docPolicyOverride: synced.aiPolicyOverride,
+              isVaultSpace: activeSpace.kind === 'vault',
+            });
+          }}
           onConfirmExport={handleExecuteExport}
           onClose={() => setExportModalMode(null)}
         />
@@ -4378,7 +4577,7 @@ export function App() {
           <div className="arc-back-guard-copy">
             <span className="arc-back-guard-title">
               {settings.locale === 'zh-CN'
-                ? '再按一次返回键退出穹档'
+                ? '再按一次返回键退出文溯'
                 : 'Press Back again to exit ArcVault'}
             </span>
           </div>
@@ -4446,7 +4645,7 @@ export function App() {
             markOnboardingCompleted();
             finishTutorialCleanup(false);
             setTutorialMode(null);
-            showToast('欢迎使用 ArcVault · 穹档！可随时在「工具箱 / 设置」中重播使用教程');
+            showToast('欢迎使用 ArcVault · 文溯！可随时在「工具箱 / 设置」中重播使用教程');
           }}
           onCloseReplay={() => {
             finishTutorialCleanup(true);

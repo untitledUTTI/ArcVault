@@ -365,7 +365,7 @@ class TutorialFlow {
               '高亮按钮就是位于左侧栏最底部的「回收站」入口！放入回收站的文档项目将永久保留、永不自动清理，随时可预览或一键还原到原空间。请点击「回收站」按钮打开查看：',
           bullets: [
             '所有从左侧栏移入的文档都会集中保存在这里，版本历史、分支与批注完整无损。',
-            '不同于普通系统回收站，穹档回收站支持永久保留，不会因时间过期而自动清空。',
+            '不同于普通系统回收站，文溯回收站支持永久保留，不会因时间过期而自动清空。',
           ],
           scene: TutorialSceneId.workspaceSidebar,
           targetIds: [TutorialTargetId.sidebarTrashBtn],
@@ -539,7 +539,7 @@ class TutorialFlow {
           moduleId: TutorialModuleId.versionDome,
           title: '穹顶弧形时间轴与跨版本考古',
           description:
-              '高亮区就是穹档的核心时间轴：上方搜索框可跨历史上任意旧版本直接搜出曾写过的段落；下方弧形卡片支持多选任意两个版本生成逐行 Diff，或一键回滚至历史节点。',
+              '高亮区就是文溯的核心时间轴：上方搜索框可跨历史上任意旧版本直接搜出曾写过的段落；下方弧形卡片支持多选任意两个版本生成逐行 Diff，或一键回滚至历史节点。',
           scene: TutorialSceneId.timelineDome,
           targetIds: [TutorialTargetId.timelinePanel],
           preferredPlacement: SpotlightPlacement.top,

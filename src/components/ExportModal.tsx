@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -8,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  Plus,
   Quote,
   RotateCcw,
   Search,
@@ -24,15 +26,28 @@ import {
   getAllTableStylePresets,
 } from '../core/ooxml/tableQuoteEngine';
 import { detectPaperLanguage } from '../core/ooxml/exportTypography';
+import {
+  analyzeWorkTitles,
+  suggestWorkTitleStyle,
+  type AiDetectedWorkTitle,
+  type WorkTitleCandidate,
+} from '../core/ooxml/exportWorkTitles';
 import type {
+  AiPrivacyPolicy,
+  AppSettings,
   ArchiveDocument,
+  CustomWorkTitleTerm,
   DocxCoreProperties,
   ExportCoverPolicy,
   ExportPaperLanguage,
   ExportTemplate,
   LongQuoteConfig,
   LongQuoteOverrideDecision,
+  ResolvedPaperLanguage,
   TableStylePreset,
+  WorkTitleExportDecision,
+  WorkTitleFormatStyle,
+  WorkTitleOverrideDecision,
 } from '../types/archive';
 
 export type ExportFormatMode = 'clean' | 'redline' | 'markdown' | 'latex';
@@ -56,8 +71,13 @@ interface ExportModalProps {
       tablePresetOverrides?: Record<string, string>;
       longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
       exportPaperLanguage?: ExportPaperLanguage;
+      workTitleOverrides?: Record<string, WorkTitleOverrideDecision>;
+      customWorkTitles?: CustomWorkTitleTerm[];
     },
   ) => void;
+  effectiveAiPolicy?: AiPrivacyPolicy;
+  aiProvider?: AppSettings['aiProvider'];
+  onAiDetectWorkTitles?: (paperLang: ResolvedPaperLanguage) => Promise<AiDetectedWorkTitle[]>;
   onConfirmExport: (opts: {
     mode: ExportFormatMode;
     filename: string;
@@ -68,6 +88,9 @@ interface ExportModalProps {
     tablePresetOverrides?: Record<string, string>;
     longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
     paperLanguage?: ExportPaperLanguage;
+    workTitleOverrides?: Record<string, WorkTitleOverrideDecision>;
+    customWorkTitles?: CustomWorkTitleTerm[];
+    workTitleDecisions?: WorkTitleExportDecision[];
   }) => Promise<void> | void;
   onClose: () => void;
 }
@@ -99,10 +122,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onOpenLongQuoteConfig,
   onOpenDocumentLayout,
   onUpdateDocExportOverrides,
+  effectiveAiPolicy,
+  aiProvider,
+  onAiDetectWorkTitles,
   onConfirmExport,
   onClose,
 }) => {
-  const [step, setStep] = useState<'config' | 'quotes'>('config');
+  const [step, setStep] = useState<'config' | 'quotes' | 'titles'>('config');
   const [mode, setMode] = useState<ExportFormatMode>(initialMode);
   const [stem, setStem] = useState<string>(() => defaultStemFor(doc.title, initialMode));
   const [dir, setDir] = useState<string>(lastExportDir ?? '');
@@ -114,6 +140,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const [quoteOverrides, setQuoteOverrides] = useState<Record<string, LongQuoteOverrideDecision>>(
     () => ({ ...(doc.longQuoteOverrides ?? {}) }),
   );
+  const [workTitleOverrides, setWorkTitleOverrides] = useState<
+    Record<string, WorkTitleOverrideDecision>
+  >(() => ({ ...(doc.workTitleOverrides ?? {}) }));
+  const [customWorkTitles, setCustomWorkTitles] = useState<CustomWorkTitleTerm[]>(
+    () => [...(doc.customWorkTitles ?? [])],
+  );
+  const [aiWorkTitles, setAiWorkTitles] = useState<AiDetectedWorkTitle[]>([]);
+  const [aiScanningTitles, setAiScanningTitles] = useState(false);
+  const [aiTitleStatus, setAiTitleStatus] = useState<string | null>(null);
+  const [newTitleInput, setNewTitleInput] = useState('');
+  const [newTitleStyle, setNewTitleStyle] = useState<WorkTitleFormatStyle>('guillemet');
+  const [expandedTitleGroups, setExpandedTitleGroups] = useState<Record<string, boolean>>({});
+  const [ignoredTitlesOpen, setIgnoredTitlesOpen] = useState(false);
   const [allParagraphsOpen, setAllParagraphsOpen] = useState(false);
   const [paraSearch, setParaSearch] = useState('');
 
@@ -206,6 +245,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     [activeBodyText, doc.activeFormat, effectiveLongQuoteConfig, doc.styleSidecar, quoteOverrides],
   );
 
+  const workTitleAnalysis = useMemo(
+    () =>
+      analyzeWorkTitles({
+        bodyText: activeBodyText,
+        format: doc.activeFormat,
+        paperLanguage: effectivePaperLang,
+        overrides: workTitleOverrides,
+        customTerms: customWorkTitles,
+        aiCandidates: aiWorkTitles,
+        styleSidecar: doc.styleSidecar,
+      }),
+    [
+      activeBodyText,
+      doc.activeFormat,
+      effectivePaperLang,
+      workTitleOverrides,
+      customWorkTitles,
+      aiWorkTitles,
+      doc.styleSidecar,
+    ],
+  );
+
   const handleTemplateSelect = (nextId: string) => {
     if (mode === 'latex') {
       setSelectedLatexTplId(nextId);
@@ -270,6 +331,68 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     onUpdateDocExportOverrides?.(doc.id, { longQuoteOverrides: next });
   };
 
+  const setWorkTitleActionForKeys = (
+    keys: string[],
+    decision: WorkTitleOverrideDecision | null,
+  ) => {
+    const next = { ...workTitleOverrides };
+    for (const k of keys) {
+      if (!decision) delete next[k];
+      else next[k] = decision;
+    }
+    setWorkTitleOverrides(next);
+    onUpdateDocExportOverrides?.(doc.id, { workTitleOverrides: next });
+  };
+
+  const includeAllSuspectedWorkTitles = () => {
+    const next = { ...workTitleOverrides };
+    for (const item of workTitleAnalysis.suspectedItems) {
+      next[item.key] = item.suggestedStyle;
+    }
+    setWorkTitleOverrides(next);
+    onUpdateDocExportOverrides?.(doc.id, { workTitleOverrides: next });
+  };
+
+  const handleAddCustomWorkTitle = () => {
+    const trimmed = newTitleInput.trim();
+    if (!trimmed) return;
+    const existingIdx = customWorkTitles.findIndex((t) => t.text === trimmed);
+    const nextList =
+      existingIdx >= 0
+        ? customWorkTitles.map((t, i) => (i === existingIdx ? { text: trimmed, style: newTitleStyle } : t))
+        : [...customWorkTitles, { text: trimmed, style: newTitleStyle }];
+    setCustomWorkTitles(nextList);
+    setNewTitleInput('');
+    onUpdateDocExportOverrides?.(doc.id, { customWorkTitles: nextList });
+  };
+
+  const handleRemoveCustomWorkTitle = (text: string) => {
+    const nextList = customWorkTitles.filter((t) => t.text !== text);
+    setCustomWorkTitles(nextList);
+    onUpdateDocExportOverrides?.(doc.id, { customWorkTitles: nextList });
+  };
+
+  const handleRunAiDetectWorkTitles = async () => {
+    if (!onAiDetectWorkTitles || aiScanningTitles) return;
+    setAiScanningTitles(true);
+    setAiTitleStatus(null);
+    try {
+      const detected = await onAiDetectWorkTitles(effectivePaperLang);
+      setAiWorkTitles(detected);
+      setAiTitleStatus(
+        isZh
+          ? detected.length > 0
+            ? `AI 识别到 ${detected.length} 处候选字段`
+            : 'AI 扫描完成，未发现额外需斜体/加书名号字段'
+          : `AI found ${detected.length} item(s)`,
+      );
+    } catch (err) {
+      setAiTitleStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAiScanningTitles(false);
+    }
+  };
+
   const isTauri = isTauriRuntime();
   const coverCount = doc.coverXmlNodes.length;
   const breakCount = doc.sectionBreaksSidecar?.length ?? 0;
@@ -321,7 +444,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         corePropertiesOverride: isWordMode ? cleanedCore : undefined,
         tablePresetOverrides: isWordMode ? tableOverrides : undefined,
         longQuoteOverrides: needsQuoteConfirmStep ? quoteOverrides : undefined,
-        paperLanguage: isWordMode ? paperLanguage : undefined,
+        paperLanguage,
+        workTitleOverrides,
+        customWorkTitles,
+        workTitleDecisions: workTitleAnalysis.effectiveDecisions,
       });
     } finally {
       setExporting(false);
@@ -384,6 +510,43 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       selectedTemplate?.word?.roleStyles.longQuote,
   );
 
+  interface GroupedWorkTitle {
+    text: string;
+    items: WorkTitleCandidate[];
+    keys: string[];
+    uniformAction: WorkTitleOverrideDecision | 'mixed';
+    suggestedStyle: WorkTitleFormatStyle;
+    reasons: string[];
+  }
+
+  const groupTitleCandidates = (items: WorkTitleCandidate[]): GroupedWorkTitle[] => {
+    const byText = new Map<string, WorkTitleCandidate[]>();
+    for (const it of items) {
+      const arr = byText.get(it.text) ?? [];
+      arr.push(it);
+      byText.set(it.text, arr);
+    }
+    return Array.from(byText.entries()).map(([text, list]) => {
+      const actions = new Set(list.map((i) => i.effectiveAction));
+      const uniformAction: WorkTitleOverrideDecision | 'mixed' =
+        actions.size === 1 ? list[0].effectiveAction : 'mixed';
+      const reasons = Array.from(new Set(list.map((i) => i.reasonLabel)));
+      return {
+        text,
+        items: list,
+        keys: list.map((i) => i.key),
+        uniformAction,
+        suggestedStyle: list[0]?.suggestedStyle ?? suggestWorkTitleStyle(text),
+        reasons,
+      };
+    });
+  };
+
+  const groupedRecommendedTitles = groupTitleCandidates(workTitleAnalysis.recommendedItems);
+  const groupedSuspectedTitles = groupTitleCandidates(workTitleAnalysis.suspectedItems);
+  const groupedIgnoredTitles = groupTitleCandidates(workTitleAnalysis.ignoredRecommendedItems);
+  const titlesStepNumber = needsQuoteConfirmStep ? 3 : 2;
+
   return (
     <div className="arc-modal-backdrop" onClick={onClose}>
       <div
@@ -401,38 +564,51 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           </button>
         </div>
 
-        {/* Step Indicator when Long Quote confirmation is active */}
-        {needsQuoteConfirmStep && (
-          <div
-            style={{
-              display: 'flex',
-              gap: 6,
-              padding: '8px 16px 0',
-            }}
+        {/* Step Indicator */}
+        <div
+          style={{
+            display: 'flex',
+            gap: 6,
+            padding: '8px 16px 0',
+          }}
+        >
+          <button
+            type="button"
+            className={`arc-btn ${step === 'config' ? 'arc-btn-primary' : ''}`}
+            style={{ flex: 1, height: 30, fontSize: 11.5 }}
+            onClick={() => setStep('config')}
           >
-            <button
-              type="button"
-              className={`arc-btn ${step === 'config' ? 'arc-btn-primary' : ''}`}
-              style={{ flex: 1, height: 30, fontSize: 12 }}
-              onClick={() => setStep('config')}
-            >
-              {isZh ? '1. 导出格式与逐表样式' : '1. Format & Tables'}
-            </button>
+            {isZh ? '1. 格式与逐表' : '1. Format'}
+          </button>
+          {needsQuoteConfirmStep && (
             <button
               type="button"
               className={`arc-btn ${step === 'quotes' ? 'arc-btn-primary' : ''}`}
-              style={{ flex: 1, height: 30, fontSize: 12 }}
+              style={{ flex: 1, height: 30, fontSize: 11.5 }}
               onClick={() => setStep('quotes')}
             >
               <Quote size={12} />
               <span>
                 {isZh
-                  ? `2. 长引用确认 (${longQuoteAnalysis.matchedItems.length} 命中 · ${longQuoteAnalysis.suspectedItems.length} 疑似)`
-                  : `2. Long Quotes (${longQuoteAnalysis.matchedItems.length} / ${longQuoteAnalysis.suspectedItems.length})`}
+                  ? `2. 长引用 (${longQuoteAnalysis.matchedItems.length}/${longQuoteAnalysis.suspectedItems.length})`
+                  : `2. Quotes (${longQuoteAnalysis.matchedItems.length})`}
               </span>
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            className={`arc-btn ${step === 'titles' ? 'arc-btn-primary' : ''}`}
+            style={{ flex: 1, height: 30, fontSize: 11.5 }}
+            onClick={() => setStep('titles')}
+          >
+            <BookOpen size={12} />
+            <span>
+              {isZh
+                ? `${titlesStepNumber}. 书名号/斜体 (${workTitleAnalysis.recommendedItems.length} · ${workTitleAnalysis.suspectedItems.length}疑)`
+                : `${titlesStepNumber}. Titles/Italics (${workTitleAnalysis.recommendedItems.length})`}
+            </span>
+          </button>
+        </div>
 
         <div
           className="arc-modal-body"
@@ -601,60 +777,58 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
               )}
 
-              {/* Paper Language & Smart-Quote Width Selector for Word Export */}
-              {isWordMode && (
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                    {isZh ? '论文语言与引号规范' : 'Paper Language & Quote Typography'}
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
-                    {(
-                      [
-                        {
-                          id: 'auto' as ExportPaperLanguage,
-                          zh: `自动识别 (${detectedPaperLang === 'en' ? '英文' : '中文'})`,
-                          en: `Auto (${detectedPaperLang === 'en' ? 'English' : 'Chinese'})`,
-                        },
-                        {
-                          id: 'zh' as ExportPaperLanguage,
-                          zh: '中文论文',
-                          en: 'Chinese',
-                        },
-                        {
-                          id: 'en' as ExportPaperLanguage,
-                          zh: '英文论文',
-                          en: 'English',
-                        },
-                      ]
-                    ).map((opt) => {
-                      const active = paperLanguage === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className={`arc-btn ${active ? 'arc-btn-primary' : ''}`}
-                          style={{ fontSize: 11.5, height: 30 }}
-                          onClick={() => {
-                            setPaperLanguage(opt.id);
-                            onUpdateDocExportOverrides?.(doc.id, { exportPaperLanguage: opt.id });
-                          }}
-                        >
-                          {isZh ? opt.zh : opt.en}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.45 }}>
-                    {effectivePaperLang === 'en'
-                      ? isZh
-                        ? '英文模式：正文单/双引号将转为手打弯引号（‘’ / “”）并强制使用半角西文字体；参考文献中带注音作者字母（如 á）将自动匹配模板正文西文字体。'
-                        : 'English mode: body quotes convert to typographic curly quotes (‘’ / “”) locked to Western half-width font; accented letters (e.g. á) in references lock to template body Western font.'
-                      : isZh
-                        ? '中文模式：正文单/双引号将转为手打中文弯引号（‘’ / “”）；参考文献中带注音作者字母（如 á）将自动匹配模板正文西文字体。'
-                        : 'Chinese mode: body quotes convert to Chinese typographic curly quotes (‘’ / “”); accented letters (e.g. á) in references lock to template body Western font.'}
-                  </div>
+              {/* Paper Language & Smart-Quote / Typography Selector for All Exports */}
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  {isZh ? '论文语言与排版规范' : 'Paper Language & Typography'}
                 </div>
-              )}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                  {(
+                    [
+                      {
+                        id: 'auto' as ExportPaperLanguage,
+                        zh: `自动识别 (${detectedPaperLang === 'en' ? '英文' : '中文'})`,
+                        en: `Auto (${detectedPaperLang === 'en' ? 'English' : 'Chinese'})`,
+                      },
+                      {
+                        id: 'zh' as ExportPaperLanguage,
+                        zh: '中文论文',
+                        en: 'Chinese',
+                      },
+                      {
+                        id: 'en' as ExportPaperLanguage,
+                        zh: '英文论文',
+                        en: 'English',
+                      },
+                    ]
+                  ).map((opt) => {
+                    const active = paperLanguage === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`arc-btn ${active ? 'arc-btn-primary' : ''}`}
+                        style={{ fontSize: 11.5, height: 30 }}
+                        onClick={() => {
+                          setPaperLanguage(opt.id);
+                          onUpdateDocExportOverrides?.(doc.id, { exportPaperLanguage: opt.id });
+                        }}
+                      >
+                        {isZh ? opt.zh : opt.en}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.45 }}>
+                  {effectivePaperLang === 'en'
+                    ? isZh
+                      ? '英文模式：摘要开头的「关键词： / Keywords: 」将自动加粗；书名与外文术语默认建议斜体（可在下一步二次确认）。Word 导出中弯引号强制使用半角西文字体，注音字母匹配模板西文字体。'
+                      : 'English mode: "Keywords: / 关键词：" labels are bolded automatically; book titles default to italics (confirmed in next step). Word exports lock curly quotes & accented Latin letters to Western font.'
+                    : isZh
+                      ? '中文模式：摘要开头的「关键词： / Keywords: 」将自动加粗；中文书名默认建议《书名号》、外文著作建议斜体（可在下一步二次确认）。Word 导出中注音字母匹配模板西文字体。'
+                      : 'Chinese mode: "关键词： / Keywords: " labels are bolded automatically; Chinese works default to 《guillemets》 and Western works to italics (confirmed in next step).'}
+                </div>
+              </div>
 
               {/* Per-Table Style Preset Selector for Word Exports */}
               {isWordMode && docTables.length > 0 && (
@@ -958,7 +1132,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
               </div>
             </>
-          ) : (
+          ) : step === 'quotes' ? (
             /* Step 2: Mandatory Long Quote Confirmation Preview Flow */
             <>
               <div
@@ -1243,13 +1417,500 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 )}
               </div>
             </>
+          ) : (
+            /* Step 3: Intelligent Work-Title (Book / Italic / Guillemet) Confirmation Flow */
+            <>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 'var(--arc-radius-sm)',
+                  background: 'var(--bg-subtle)',
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
+                  <BookOpen size={15} color="var(--accent)" />
+                  <span style={{ lineHeight: 1.45 }}>
+                    {isZh
+                      ? '已排除封面内容；摘要「关键词：/ Keywords: 」将自动加粗。请二次确认正文/参考文献中需加《书名号》或斜体的字段：'
+                      : 'Cover excluded; abstract "Keywords: / 关键词：" auto-bolded. Confirm body/reference titles for 《guillemets》 or italics:'}
+                  </span>
+                </div>
+                {onAiDetectWorkTitles && (
+                  <button
+                    type="button"
+                    className="arc-btn"
+                    style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                    disabled={aiScanningTitles || effectiveAiPolicy === 'disabled'}
+                    title={
+                      effectiveAiPolicy === 'disabled'
+                        ? isZh
+                          ? '当前文档已禁用 AI 访问'
+                          : 'AI access disabled for this document'
+                        : undefined
+                    }
+                    onClick={handleRunAiDetectWorkTitles}
+                  >
+                    <Sparkles size={12} />
+                    <span>
+                      {aiScanningTitles
+                        ? isZh
+                          ? 'AI 识别中…'
+                          : 'Scanning…'
+                        : aiProvider === 'offline-smart'
+                          ? isZh
+                            ? 'AI 深度识别 (离线)'
+                            : 'AI Scan (Offline)'
+                          : isZh
+                            ? 'AI 深度识别'
+                            : 'AI Deep Scan'}
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {aiTitleStatus && (
+                <div style={{ fontSize: 11.5, color: 'var(--accent)', padding: '0 2px' }}>
+                  {aiTitleStatus}
+                </div>
+              )}
+
+              {/* Manual Add Custom Work Title */}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '8px 10px',
+                  borderRadius: 'var(--arc-radius-sm)',
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-elevated)',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <input
+                    type="text"
+                    className="arc-input"
+                    style={{ flex: 1, height: 30, fontSize: 12 }}
+                    value={newTitleInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setNewTitleInput(val);
+                      if (val.trim()) {
+                        setNewTitleStyle(suggestWorkTitleStyle(val));
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddCustomWorkTitle();
+                      }
+                    }}
+                    placeholder={
+                      isZh
+                        ? '手动补充书籍名、期刊名或需斜体字段（如：存在与时间 / Being and Time）…'
+                        : 'Add book/journal title or term to format…'
+                    }
+                  />
+                  <select
+                    className="arc-input"
+                    style={{ width: 112, height: 30, fontSize: 11.5 }}
+                    value={newTitleStyle}
+                    onChange={(e) => setNewTitleStyle(e.target.value as WorkTitleFormatStyle)}
+                  >
+                    <option value="guillemet">{isZh ? '《书名号》' : '《Guillemet》'}</option>
+                    <option value="italic">{isZh ? '斜体 (Italic)' : 'Italic'}</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="arc-btn arc-btn-primary"
+                    style={{ height: 30, fontSize: 11.5 }}
+                    disabled={!newTitleInput.trim()}
+                    onClick={handleAddCustomWorkTitle}
+                  >
+                    <Plus size={12} />
+                    <span>{isZh ? '添加' : 'Add'}</span>
+                  </button>
+                </div>
+                {customWorkTitles.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {customWorkTitles.map((term) => (
+                      <span
+                        key={term.text}
+                        className="arc-badge"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11 }}
+                      >
+                        <span>
+                          {term.style === 'guillemet' ? `《${term.text}》` : <i>{term.text}</i>}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveCustomWorkTitle(term.text)}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            padding: 0,
+                            cursor: 'pointer',
+                            color: 'inherit',
+                            display: 'inline-flex',
+                          }}
+                          title={isZh ? '移除' : 'Remove'}
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Group 1: Confirmed / Recommended to Format */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <strong style={{ fontSize: 12.5, color: '#16a34a' }}>
+                  {isZh
+                    ? `已确认待格式化（${groupedRecommendedTitles.length} 项 · 共 ${workTitleAnalysis.recommendedItems.length} 处）`
+                    : `Confirmed to Format (${groupedRecommendedTitles.length} terms / ${workTitleAnalysis.recommendedItems.length} occurrences)`}
+                </strong>
+                {groupedRecommendedTitles.length === 0 ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '4px 0' }}>
+                    {isZh
+                      ? '未检测到需要额外处理的未格式化书名或斜体字段，可直接导出或从下方「疑似候选」/「手动补充」添加。'
+                      : 'No unformatted titles detected. You may add terms manually above or confirm suspected items below.'}
+                  </div>
+                ) : (
+                  groupedRecommendedTitles.map((grp) => {
+                    const groupKey = `rec_${grp.text}`;
+                    const expanded = Boolean(expandedTitleGroups[groupKey]);
+                    const first = grp.items[0];
+                    return (
+                      <div
+                        key={groupKey}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 'var(--arc-radius-sm)',
+                          border: '1px solid rgba(22, 163, 74, 0.35)',
+                          background: 'rgba(22, 163, 74, 0.06)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 6,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0, flex: 1 }}>
+                            <strong style={{ fontSize: 12.5 }}>
+                              {grp.uniformAction === 'guillemet' ? (
+                                `《${grp.text}》`
+                              ) : grp.uniformAction === 'italic' ? (
+                                <i>{grp.text}</i>
+                              ) : (
+                                grp.text
+                              )}
+                            </strong>
+                            <span className="arc-badge" style={{ fontSize: 10 }}>
+                              {grp.reasons.join(' / ')}
+                            </span>
+                            {grp.items.length > 1 && (
+                              <span className="arc-badge" style={{ fontSize: 10 }}>
+                                {isZh ? `共 ${grp.items.length} 处` : `${grp.items.length}x`}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              className={`arc-btn ${grp.uniformAction === 'italic' ? 'arc-btn-primary' : ''}`}
+                              style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                              onClick={() => setWorkTitleActionForKeys(grp.keys, 'italic')}
+                            >
+                              {isZh ? '斜体' : 'Italic'}
+                            </button>
+                            <button
+                              type="button"
+                              className={`arc-btn ${grp.uniformAction === 'guillemet' ? 'arc-btn-primary' : ''}`}
+                              style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                              onClick={() => setWorkTitleActionForKeys(grp.keys, 'guillemet')}
+                            >
+                              {isZh ? '《书名号》' : '《》'}
+                            </button>
+                            <button
+                              type="button"
+                              className="arc-btn"
+                              style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                              onClick={() => setWorkTitleActionForKeys(grp.keys, 'ignore')}
+                            >
+                              {isZh ? '忽略' : 'Ignore'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                          #{first.blockIndex + 1} · {first.excerpt}
+                        </div>
+
+                        {grp.items.length > 1 && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTitleGroups((p) => ({ ...p, [groupKey]: !p[groupKey] }))
+                              }
+                              style={{
+                                background: 'transparent',
+                                border: 'none',
+                                padding: 0,
+                                cursor: 'pointer',
+                                fontSize: 11,
+                                color: 'var(--accent)',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                              }}
+                            >
+                              {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                              <span>
+                                {expanded
+                                  ? isZh
+                                    ? '收起全部出现位置'
+                                    : 'Hide occurrences'
+                                  : isZh
+                                    ? `展开全部 ${grp.items.length} 处逐一调整`
+                                    : `Inspect ${grp.items.length} occurrences`}
+                              </span>
+                            </button>
+                            {expanded && (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
+                                {grp.items.map((occ) => (
+                                  <div
+                                    key={occ.key}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'space-between',
+                                      gap: 6,
+                                      padding: '4px 6px',
+                                      borderRadius: 'var(--arc-radius-sm)',
+                                      background: 'var(--bg-surface)',
+                                      fontSize: 11,
+                                    }}
+                                  >
+                                    <span style={{ flex: 1, minWidth: 0 }}>
+                                      #{occ.blockIndex + 1} · {occ.excerpt}
+                                    </span>
+                                    <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
+                                      <button
+                                        type="button"
+                                        className={`arc-btn ${occ.effectiveAction === 'italic' ? 'arc-btn-primary' : ''}`}
+                                        style={{ height: 22, fontSize: 10.5, padding: '0 6px' }}
+                                        onClick={() => setWorkTitleActionForKeys([occ.key], 'italic')}
+                                      >
+                                        {isZh ? '斜体' : 'Italic'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={`arc-btn ${occ.effectiveAction === 'guillemet' ? 'arc-btn-primary' : ''}`}
+                                        style={{ height: 22, fontSize: 10.5, padding: '0 6px' }}
+                                        onClick={() => setWorkTitleActionForKeys([occ.key], 'guillemet')}
+                                      >
+                                        《》
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="arc-btn"
+                                        style={{ height: 22, fontSize: 10.5, padding: '0 6px' }}
+                                        onClick={() => setWorkTitleActionForKeys([occ.key], 'ignore')}
+                                      >
+                                        {isZh ? '忽略' : 'Skip'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Group 2: Suspected Candidates */}
+              {groupedSuspectedTitles.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <strong style={{ fontSize: 12.5, color: '#d97706' }}>
+                      {isZh
+                        ? `疑似候选字段（${groupedSuspectedTitles.length} 项 · 默认不改动，需确认后应用）`
+                        : `Suspected Candidates (${groupedSuspectedTitles.length})`}
+                    </strong>
+                    <button
+                      type="button"
+                      className="arc-btn"
+                      style={{ height: 24, fontSize: 11 }}
+                      onClick={includeAllSuspectedWorkTitles}
+                    >
+                      <Sparkles size={11} />
+                      <span>{isZh ? '全部确认应用' : 'Apply All'}</span>
+                    </button>
+                  </div>
+                  {groupedSuspectedTitles.map((grp) => {
+                    const first = grp.items[0];
+                    return (
+                      <div
+                        key={`sus_${grp.text}`}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 'var(--arc-radius-sm)',
+                          border: '1px solid rgba(217, 119, 6, 0.35)',
+                          background: 'rgba(217, 119, 6, 0.06)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 3, flexWrap: 'wrap' }}>
+                            <strong>{grp.text}</strong>
+                            <span className="arc-badge" style={{ fontSize: 10 }}>
+                              {grp.reasons.join(' / ')}
+                            </span>
+                            {grp.items.length > 1 && (
+                              <span className="arc-badge" style={{ fontSize: 10 }}>
+                                {isZh ? `共 ${grp.items.length} 处` : `${grp.items.length}x`}
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                            #{first.blockIndex + 1} · {first.excerpt}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="arc-btn arc-btn-primary"
+                            style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                            onClick={() => setWorkTitleActionForKeys(grp.keys, grp.suggestedStyle)}
+                          >
+                            {grp.suggestedStyle === 'guillemet'
+                              ? isZh
+                                ? '加《书名号》'
+                                : 'Use 《》'
+                              : isZh
+                                ? '设为斜体'
+                                : 'Italicize'}
+                          </button>
+                          <button
+                            type="button"
+                            className="arc-btn"
+                            style={{ height: 24, fontSize: 11, padding: '0 8px' }}
+                            onClick={() =>
+                              setWorkTitleActionForKeys(
+                                grp.keys,
+                                grp.suggestedStyle === 'guillemet' ? 'italic' : 'guillemet',
+                              )
+                            }
+                          >
+                            {grp.suggestedStyle === 'guillemet'
+                              ? isZh
+                                ? '改用斜体'
+                                : 'Italic'
+                              : isZh
+                                ? '改用《》'
+                                : '《》'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Group 3: Ignored Recommended Candidates (Collapsible) */}
+              {groupedIgnoredTitles.length > 0 && (
+                <div
+                  style={{
+                    border: '1px dashed var(--border-subtle)',
+                    borderRadius: 'var(--arc-radius-sm)',
+                    padding: '7px 10px',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setIgnoredTitlesOpen((v) => !v)}
+                    style={{
+                      width: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      background: 'transparent',
+                      border: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
+                      color: 'var(--text-muted)',
+                      fontSize: 11.5,
+                      fontWeight: 600,
+                    }}
+                  >
+                    <span>
+                      {isZh
+                        ? `已手动忽略的自动推荐（${groupedIgnoredTitles.length} 项）`
+                        : `Ignored Suggestions (${groupedIgnoredTitles.length})`}
+                    </span>
+                    {ignoredTitlesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                  {ignoredTitlesOpen && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 }}>
+                      {groupedIgnoredTitles.map((grp) => (
+                        <div
+                          key={`ign_${grp.text}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            fontSize: 11.5,
+                            padding: '4px 6px',
+                            borderRadius: 'var(--arc-radius-sm)',
+                            background: 'var(--bg-subtle)',
+                          }}
+                        >
+                          <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {grp.text}（{grp.items.length} 处）
+                          </span>
+                          <button
+                            type="button"
+                            className="arc-btn"
+                            style={{ height: 22, fontSize: 10.5 }}
+                            onClick={() => setWorkTitleActionForKeys(grp.keys, null)}
+                          >
+                            <RotateCcw size={11} />
+                            <span>{isZh ? '恢复建议' : 'Restore'}</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
 
         <div className="arc-modal-footer">
-          {step === 'quotes' ? (
+          {step === 'titles' ? (
             <>
-              <button type="button" className="arc-btn" onClick={() => setStep('config')}>
+              <button
+                type="button"
+                className="arc-btn"
+                onClick={() => setStep(needsQuoteConfirmStep ? 'quotes' : 'config')}
+              >
                 {isZh ? '← 返回上一步' : '← Back'}
               </button>
               <button
@@ -1265,8 +1926,26 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                       ? '正在导出...'
                       : 'Exporting...'
                     : isZh
-                      ? `确认长引用并导出 (${fullFilename})`
+                      ? `确认并导出 (${fullFilename})`
                       : `Confirm & Export (${fullFilename})`}
+                </span>
+              </button>
+            </>
+          ) : step === 'quotes' ? (
+            <>
+              <button type="button" className="arc-btn" onClick={() => setStep('config')}>
+                {isZh ? '← 返回上一步' : '← Back'}
+              </button>
+              <button
+                type="button"
+                className="arc-btn arc-btn-primary"
+                onClick={() => setStep('titles')}
+              >
+                <BookOpen size={14} />
+                <span>
+                  {isZh
+                    ? `下一步：书名号/斜体确认 (${workTitleAnalysis.recommendedItems.length} 项)`
+                    : 'Next: Titles & Italics →'}
                 </span>
               </button>
             </>
@@ -1292,18 +1971,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <button
                   type="button"
                   className="arc-btn arc-btn-primary"
-                  disabled={exporting}
-                  onClick={handleSubmit}
+                  onClick={() => setStep('titles')}
                 >
-                  <Download size={14} />
+                  <BookOpen size={14} />
                   <span>
-                    {exporting
-                      ? isZh
-                        ? '正在导出...'
-                        : 'Exporting...'
-                      : isZh
-                        ? `立即导出 (${fullFilename})`
-                        : `Export (${fullFilename})`}
+                    {isZh
+                      ? `下一步：书名号/斜体确认 (${workTitleAnalysis.recommendedItems.length} 项)`
+                      : 'Next: Titles & Italics →'}
                   </span>
                 </button>
               )}

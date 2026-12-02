@@ -48,12 +48,20 @@ class ArcTypography {
   ArcTypography._();
 
   static const List<String> _defaultUiFallback = [
+    'SF Pro Text',
+    'Segoe UI',
+    'Roboto',
+    'Helvetica Neue',
     'Noto Sans SC',
     'PingFang SC',
     'sans-serif',
   ];
 
   static const List<String> _defaultEditorFallback = [
+    'SF Pro Text',
+    'Segoe UI',
+    'Roboto',
+    'Helvetica Neue',
     'Noto Sans SC',
     'PingFang SC',
     'sans-serif',

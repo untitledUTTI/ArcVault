@@ -61,11 +61,11 @@ export const CoverSplitModal: React.FC<CoverSplitModalProps> = ({
           <p style={{ marginTop: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
             {isZh ? (
               <>
-                穹档已自动识别封面结束位置（前 <strong>{cutoff}</strong> 个段落/分页块将作为原始封面包无损封存，不进入正文 Markdown/LaTeX 编辑区；导出 Word 时将原样拼回）。点击下方任意段落可调整「正文起点」：
+                文溯已智能识别「中文摘要」标题位置（摘要之前的 <strong>{cutoff}</strong> 个封面/前置段落将无损封存，不进入编辑区；导出 Word 时将原样拼回）。请点击选择「中文摘要」标题所在行：
               </>
             ) : (
               <>
-                ArcVault detected the cover boundary: the first <strong>{cutoff}</strong> blocks/page-breaks will be sealed losslessly and restored verbatim on Word export. Click any block below to adjust the body start point:
+                ArcVault detected the Chinese Abstract heading: the first <strong>{cutoff}</strong> front-matter/cover blocks before the abstract will be sealed losslessly and restored verbatim on Word export. Click any block below to select the Chinese Abstract heading line:
               </>
             )}
           </p>
@@ -142,15 +142,15 @@ export const CoverSplitModal: React.FC<CoverSplitModalProps> = ({
                   >
                     {isCover
                       ? isZh
-                        ? '封面保留区'
-                        : 'Cover (Sealed)'
+                        ? '摘要前保留区'
+                        : 'Before Abstract (Sealed)'
                       : idx === cutoff
                         ? isZh
-                          ? '▼ 正文从此开始'
-                          : '▼ Body Starts Here'
+                          ? '▼ 中文摘要标题行'
+                          : '▼ Chinese Abstract Heading'
                         : isZh
-                          ? '正文区'
-                          : 'Body'}
+                          ? '摘要及正文区'
+                          : 'Abstract & Body'}
                   </span>
                 </div>
               );

@@ -452,6 +452,31 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
     finishBoardDrag();
   };
 
+  const handleBoardWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (stickerLibraryOpen || viewingStickerArchive || editingStickerArchive) return;
+    if (e.deltaY === 0) return;
+    const rawDelta = e.deltaMode === 1 ? e.deltaY * 24 : e.deltaMode === 2 ? e.deltaY * 180 : e.deltaY;
+    let nextZoom = Math.max(
+      0.5,
+      Math.min(1.9, Number((boardZoom * Math.exp(-rawDelta * 0.0014)).toFixed(2))),
+    );
+    if (nextZoom === boardZoom) {
+      const step = rawDelta < 0 ? 0.02 : -0.02;
+      nextZoom = Math.max(0.5, Math.min(1.9, Number((boardZoom + step).toFixed(2))));
+    }
+    if (nextZoom === boardZoom) return;
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const localX = e.clientX - rect.left;
+    const localY = e.clientY - rect.top;
+    const ratio = nextZoom / boardZoom;
+    setBoardZoom(nextZoom);
+    setBoardPan({
+      x: Math.round(localX - (localX - boardPan.x) * ratio),
+      y: Math.round(localY - (localY - boardPan.y) * ratio),
+    });
+  };
+
   const handleAiRewrite = async (ann: AnnotationItem) => {
     setAiLoading(true);
     onHaptic('light');
@@ -812,7 +837,7 @@ export const RevisionSplitWorkspace: React.FC<RevisionSplitWorkspaceProps> = ({
           </div>
         </div>
 
-        <div className="arc-blackboard-viewport">
+        <div className="arc-blackboard-viewport" onWheel={handleBoardWheel}>
           <div
             className={`arc-caseboard-world ${isBoardDragging ? 'is-dragging' : ''}`}
             style={{

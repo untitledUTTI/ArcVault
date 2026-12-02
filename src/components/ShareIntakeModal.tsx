@@ -72,7 +72,7 @@ export const ShareIntakeModal: React.FC<ShareIntakeModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
               {isZh
-                ? '支持从系统分享菜单、URL Intent 或剪贴板一键沉淀进穹档空间'
+                ? '支持从系统分享菜单、URL Intent 或剪贴板一键沉淀进文溯空间'
                 : 'Archive web clips, citations, or notes from share sheets or clipboard'}
             </span>
             <button type="button" className="arc-btn" style={{ height: 32, fontSize: 12 }} onClick={handleReadClipboard}>

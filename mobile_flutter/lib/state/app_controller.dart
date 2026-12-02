@@ -17,6 +17,8 @@ import '../core/device_layout.dart';
 import '../core/diff_engine.dart';
 import '../core/document_layout_engine.dart';
 import '../core/export_template_engine.dart';
+import '../core/export_typography.dart';
+import '../core/export_work_titles.dart';
 import '../core/haptics_service.dart';
 import '../core/office_parser.dart';
 import '../core/ooxml_engine.dart';
@@ -1161,6 +1163,9 @@ class AppController extends ChangeNotifier {
     Map<String, String>? tablePresetOverrides,
     Map<String, String>? longQuoteOverrides,
     ExportPaperLanguage? paperLanguage,
+    Map<String, String>? workTitleOverrides,
+    List<CustomWorkTitleTerm>? customWorkTitles,
+    List<WorkTitleExportDecision>? workTitleDecisions,
   }) async {
     _flushDirtyFormatSyncs(notify: false);
     var doc = activeDoc;
@@ -1169,17 +1174,36 @@ class AppController extends ChangeNotifier {
 
     if (tablePresetOverrides != null ||
         longQuoteOverrides != null ||
-        paperLanguage != null) {
+        paperLanguage != null ||
+        workTitleOverrides != null ||
+        customWorkTitles != null) {
       doc = doc.copyWith(
         tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
         longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
         exportPaperLanguage: paperLanguage ?? doc.exportPaperLanguage,
+        workTitleOverrides: workTitleOverrides ?? doc.workTitleOverrides,
+        customWorkTitles: customWorkTitles ?? doc.customWorkTitles,
       );
       final idx = _documents.indexWhere((d) => d.id == doc!.id);
       if (idx >= 0) _documents[idx] = doc;
       _scheduleAutosave();
       notifyListeners();
     }
+
+    final effectivePaperLangPref = paperLanguage ?? doc.exportPaperLanguage;
+    final resolvedPaperLang = ExportTypography.resolveEffectivePaperLanguage(
+      effectivePaperLangPref,
+      doc.activeText,
+      doc.activeFormat,
+    );
+    final effectiveWorkTitleDecisions = workTitleDecisions ??
+        ExportWorkTitles.analyzeWorkTitles(
+          bodyText: doc.activeText,
+          format: doc.activeFormat,
+          paperLanguage: resolvedPaperLang,
+          overrides: workTitleOverrides ?? doc.workTitleOverrides,
+          customTerms: customWorkTitles ?? doc.customWorkTitles,
+        ).effectiveDecisions;
 
     final allTemplates = <ExportTemplate>[
       ..._exportTemplates,
@@ -1196,10 +1220,27 @@ class AppController extends ChangeNotifier {
     late final String defaultFileName;
 
     if (mode == 'md') {
-      outBytes = Uint8List.fromList(utf8.encode(doc.markdownText));
+      final mdWithTitles = ExportWorkTitles.applyWorkTitlesToDocumentText(
+        doc.markdownText,
+        EditorFormat.markdown,
+        effectiveWorkTitleDecisions,
+      );
+      final finalMd = ExportTypography.applyKeywordPrefixBoldToDocumentText(
+        mdWithTitles,
+        EditorFormat.markdown,
+      );
+      outBytes = Uint8List.fromList(utf8.encode(finalMd));
       defaultFileName = '$baseStem.md';
     } else if (mode == 'tex') {
-      var effectiveBodyTex = doc.latexText;
+      var effectiveBodyTex = ExportWorkTitles.applyWorkTitlesToDocumentText(
+        doc.latexText,
+        EditorFormat.latex,
+        effectiveWorkTitleDecisions,
+      );
+      effectiveBodyTex = ExportTypography.applyKeywordPrefixBoldToDocumentText(
+        effectiveBodyTex,
+        EditorFormat.latex,
+      );
       if (_longQuoteConfig.enabled) {
         final docxKeys = _longQuoteConfig.detectDocxQuoteStyle
             ? TableQuoteEngine.extractDocxQuoteKeysFromBase64(doc.baseDocxBase64)
@@ -1290,7 +1331,8 @@ class AppController extends ChangeNotifier {
         tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
         longQuoteConfig: _longQuoteConfig,
         longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
-        paperLanguage: paperLanguage ?? doc.exportPaperLanguage,
+        paperLanguage: effectivePaperLangPref,
+        workTitleDecisions: effectiveWorkTitleDecisions,
       );
       final suffix = mode == 'redline' ? '_redline' : '_with_cover';
       defaultFileName = '$baseStem$suffix.docx';
@@ -1537,6 +1579,8 @@ class AppController extends ChangeNotifier {
     Map<String, String>? tablePresetOverrides,
     Map<String, String>? longQuoteOverrides,
     ExportPaperLanguage? exportPaperLanguage,
+    Map<String, String>? workTitleOverrides,
+    List<CustomWorkTitleTerm>? customWorkTitles,
   }) {
     final doc = activeDoc;
     if (doc == null) return;
@@ -1546,9 +1590,26 @@ class AppController extends ChangeNotifier {
       tablePresetOverrides: tablePresetOverrides ?? doc.tablePresetOverrides,
       longQuoteOverrides: longQuoteOverrides ?? doc.longQuoteOverrides,
       exportPaperLanguage: exportPaperLanguage ?? doc.exportPaperLanguage,
+      workTitleOverrides: workTitleOverrides ?? doc.workTitleOverrides,
+      customWorkTitles: customWorkTitles ?? doc.customWorkTitles,
     );
     _scheduleAutosave();
     notifyListeners();
+  }
+
+  Future<List<AiDetectedWorkTitle>> aiDetectWorkTitlesForActiveDoc(
+    String paperLanguage,
+  ) async {
+    _flushDirtyFormatSyncs(notify: false);
+    final doc = activeDoc;
+    if (doc == null) return const [];
+    return ExportWorkTitles.detectWorkTitlesWithAi(
+      bodyText: doc.activeText,
+      format: doc.activeFormat,
+      paperLanguage: paperLanguage,
+      settings: _settings,
+      policy: effectiveAiPolicy,
+    );
   }
 
   WordTemplateInspectionResult? inspectCurrentDocForTemplate() {

@@ -9,6 +9,8 @@ import '../models/archive_models.dart';
 import 'document_layout_engine.dart';
 import 'export_template_engine.dart';
 import 'export_typography.dart';
+import 'export_work_titles.dart';
+import 'revision_coalescer.dart';
 import 'table_quote_engine.dart';
 
 class ParsedSegment {
@@ -181,6 +183,46 @@ class ExtractedDocContent {
   final DocumentLayoutSidecar? layoutSidecar;
   final Map<String, MediaAsset> mediaAssets;
   final DocxCoreProperties coreProperties;
+}
+
+class _IntermediateBodyItem {
+  _IntermediateBodyItem({
+    required this.origIndex,
+    required this.kind,
+    this.block,
+    this.rawXml,
+    this.headingLevel,
+    this.pStyleId,
+    this.pPrXml,
+    this.pPrRPrXml,
+    this.hasPageBreakBefore = false,
+    this.hasPageBreakAfter = false,
+    this.sectionBreakXml,
+    this.sectionBreakType,
+    this.detectedTocField,
+    this.unclosedTocField,
+    this.hasFieldEnd = false,
+    this.paraMarkRevision,
+    this.tokens,
+  });
+
+  final int origIndex;
+  final String kind; // 'paragraph-draft' | 'block'
+  final ParsedBlock? block;
+  final String? rawXml;
+  final int? headingLevel;
+  final String? pStyleId;
+  final String? pPrXml;
+  final String? pPrRPrXml;
+  final bool hasPageBreakBefore;
+  bool hasPageBreakAfter;
+  String? sectionBreakXml;
+  String? sectionBreakType;
+  ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? detectedTocField;
+  ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? unclosedTocField;
+  bool hasFieldEnd;
+  ParaMarkRevision? paraMarkRevision;
+  List<ParagraphToken>? tokens;
 }
 
 class OoxmlEngine {
@@ -664,120 +706,224 @@ class OoxmlEngine {
     final revisionsMap = <String, RevisionMeta>{};
     final citationsSidecar = <CitationSidecarEntry>[];
     var citationCounter = 0;
+    var revCounter = 1;
 
     final activeComments = <String>{};
 
-    var blockIndex = 0;
-    for (final child in bodyEl.childElements) {
-      if (child.localName == 'sectPr') continue;
-      final rawChildXml = takeVerbatimBodyChildXml(child);
+    const invisibleParagraphNodes = <String>{
+      'proofErr',
+      'bookmarkStart',
+      'bookmarkEnd',
+      'permStart',
+      'permEnd',
+      'moveFromRangeStart',
+      'moveFromRangeEnd',
+      'moveToRangeStart',
+      'moveToRangeEnd',
+    };
 
-      if (child.localName == 'tbl') {
-        final rows = <List<String>>[];
-        for (final tr in child.childElements.where((e) => e.localName == 'tr')) {
-          final cells = <String>[];
-          for (final tc in tr.childElements.where((e) => e.localName == 'tc')) {
-            final cellTxt = tc.descendants
-                .whereType<XmlElement>()
-                .where((e) => e.localName == 't')
-                .map((e) => e.innerText)
-                .join()
-                .trim();
-            cells.add(cellTxt);
-          }
-          if (cells.isNotEmpty) rows.add(cells);
-        }
-        final preview = rows.map((r) => '| ${r.join(' | ')} |').join('\n');
-        final idx = blockIndex;
-        blocks.add(ParsedBlock(
-          index: blockIndex++,
-          kind: 'table',
-          previewText: preview,
-          rawXml: rawChildXml,
-          hasExplicitBreakAfter: false,
-          isCoverSdt: false,
-          tableRows: rows,
-        ));
-        bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml, blockIndex: idx));
-        continue;
-      }
+    _IntermediateBodyItem parseParagraphDraft(
+      XmlElement pEl,
+      int origIndex,
+      String rawChildXml,
+    ) {
+      final headingLevel = _detectHeadingLevel(pEl, stylesMap);
+      final pPrEl = pEl.childElements.where((e) => e.localName == 'pPr').firstOrNull;
+      final pPrXml = pPrEl?.toXmlString();
+      final pPrRPrEl = pPrEl?.childElements.where((e) => e.localName == 'rPr').firstOrNull;
+      final pPrRPrXml = pPrRPrEl?.toXmlString();
+      String? pStyleId;
+      var hasPageBreakBefore = false;
+      String? sectionBreakXml;
+      String? sectionBreakType;
 
-      if (child.localName == 'sdt') {
-        final galleryEl = child.descendants
-            .whereType<XmlElement>()
-            .where((e) => e.localName == 'docPartGallery')
+      ParaMarkRevision? paraMarkRevision;
+      if (pPrRPrEl != null) {
+        final pmEl = pPrRPrEl.childElements
+            .where((e) => e.localName == 'ins' || e.localName == 'del')
             .firstOrNull;
-        final galleryVal = _attr(galleryEl, 'val');
-        final isTocSdt = RegExp(r'table of contents', caseSensitive: false).hasMatch(galleryVal);
-        final text = child.descendants
-            .whereType<XmlElement>()
-            .where((e) => e.localName == 't')
-            .map((e) => e.innerText)
-            .join()
-            .trim();
-        final idx = blockIndex;
-        blocks.add(ParsedBlock(
-          index: blockIndex++,
-          kind: isTocSdt ? 'toc' : 'sdt-cover',
-          previewText: isTocSdt
-              ? '[目录 / Table of Contents]'
-              : (text.isEmpty ? '[Cover Page SDT]' : text),
-          rawXml: rawChildXml,
-          hasExplicitBreakAfter: !isTocSdt,
-          isCoverSdt: !isTocSdt,
-        ));
-        bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml, blockIndex: idx));
-        continue;
+        if (pmEl != null) {
+          paraMarkRevision = ParaMarkRevision(
+            kind: pmEl.localName == 'del' ? 'delete' : 'insert',
+            author: _attr(pmEl, 'author').isEmpty ? '审稿人' : _attr(pmEl, 'author'),
+            date: _attr(pmEl, 'date'),
+          );
+        }
       }
 
-      if (child.localName == 'p') {
-        final headingLevel = _detectHeadingLevel(child, stylesMap);
-        final pPrEl = child.childElements.where((e) => e.localName == 'pPr').firstOrNull;
-        final pPrXml = pPrEl?.toXmlString();
-        final pPrRPrEl = pPrEl?.childElements.where((e) => e.localName == 'rPr').firstOrNull;
-        final pPrRPrXml = pPrRPrEl?.toXmlString();
-        String? pStyleId;
-        var hasPageBreakBefore = false;
-        String? sectionBreakXml;
-        String? sectionBreakType;
-        if (pPrEl != null) {
-          final pStyleEl = pPrEl.childElements.where((e) => e.localName == 'pStyle').firstOrNull;
-          if (pStyleEl != null) {
-            final val = _attr(pStyleEl, 'val');
-            if (val.isNotEmpty) pStyleId = val;
+      if (pPrEl != null) {
+        final pStyleEl = pPrEl.childElements.where((e) => e.localName == 'pStyle').firstOrNull;
+        if (pStyleEl != null) {
+          final val = _attr(pStyleEl, 'val');
+          if (val.isNotEmpty) pStyleId = val;
+        }
+        final pbbEl =
+            pPrEl.childElements.where((e) => e.localName == 'pageBreakBefore').firstOrNull;
+        if (pbbEl != null) {
+          final val = _attr(pbbEl, 'val').toLowerCase();
+          if (val != '0' && val != 'false') {
+            hasPageBreakBefore = true;
           }
-          final pbbEl =
-              pPrEl.childElements.where((e) => e.localName == 'pageBreakBefore').firstOrNull;
-          if (pbbEl != null) {
-            final val = _attr(pbbEl, 'val').toLowerCase();
-            if (val != '0' && val != 'false') {
-              hasPageBreakBefore = true;
+        }
+        final sectEl = pPrEl.childElements.where((e) => e.localName == 'sectPr').firstOrNull;
+        if (sectEl != null) {
+          sectionBreakXml = _extractSectPrFromXml(rawChildXml) ?? sectEl.toXmlString();
+          sectionBreakType = extractSectPrBreakType(sectionBreakXml);
+        }
+      }
+
+      var hasPageBreakAfter = false;
+      final tokens = <ParagraphToken>[];
+      var inField = false;
+      var fieldInstr = StringBuffer();
+      var fieldRawXml = StringBuffer();
+      var fieldResult = StringBuffer();
+      var fieldInResult = false;
+      var hasFieldEnd = false;
+      ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? detectedTocField;
+
+      void pushToken(
+        String kind,
+        String text, {
+        String? rPrXml,
+        bool isProtected = false,
+        String? author,
+        String? date,
+      }) {
+        if (text.isEmpty) return;
+        tokens.add(ParagraphToken(
+          kind: kind,
+          text: text,
+          commentIds: activeComments.toList(),
+          rPrXml: rPrXml,
+          isProtected: isProtected,
+          author: author,
+          date: date,
+        ));
+      }
+
+      String readPlainRunText(XmlElement el) {
+        final buf = StringBuffer();
+        void walk(XmlNode n) {
+          if (n is! XmlElement) return;
+          final ln = n.localName;
+          if (ln == 'rPr' || ln == 'pPr' || ln == 'instrText' || ln == 'fldChar') {
+            return;
+          }
+          if (ln == 't' || ln == 'delText') {
+            buf.write(n.innerText);
+            return;
+          }
+          if (ln == 'tab') {
+            buf.write(' ');
+            return;
+          }
+          if (ln == 'br') {
+            if (_attr(n, 'type') == 'page') {
+              if (tokens.isEmpty && buf.isEmpty) {
+                hasPageBreakBefore = true;
+              } else {
+                hasPageBreakAfter = true;
+              }
+            } else {
+              buf.write('\n');
+            }
+            return;
+          }
+          for (final ch in n.childElements) {
+            walk(ch);
+          }
+        }
+
+        walk(el);
+        return buf.toString();
+      }
+
+      String readRevisionText(XmlElement el, {required bool isIns}) {
+        final buf = StringBuffer();
+        void walk(XmlNode n) {
+          if (n is! XmlElement) return;
+          final ln = n.localName;
+          if (ln == 'rPr' || ln == 'pPr' || ln == 'instrText' || ln == 'fldChar') {
+            return;
+          }
+          if (isIns) {
+            if (ln == 'del' || ln == 'delText' || ln == 'moveFrom') return;
+            if (ln == 't') {
+              buf.write(n.innerText);
+              return;
+            }
+          } else {
+            if (ln == 'ins' || ln == 'moveTo') return;
+            if (ln == 'delText' || ln == 't') {
+              buf.write(n.innerText);
+              return;
             }
           }
-          final sectEl = pPrEl.childElements.where((e) => e.localName == 'sectPr').firstOrNull;
-          if (sectEl != null) {
-            sectionBreakXml = _extractSectPrFromXml(rawChildXml) ?? sectEl.toXmlString();
-            sectionBreakType = extractSectPrBreakType(sectionBreakXml);
+          if (ln == 'tab') {
+            buf.write(' ');
+            return;
+          }
+          if (ln == 'br') {
+            if (_attr(n, 'type') == 'page') {
+              if (tokens.isEmpty && buf.isEmpty) {
+                hasPageBreakBefore = true;
+              } else {
+                hasPageBreakAfter = true;
+              }
+            } else {
+              buf.write('\n');
+            }
+            return;
+          }
+          if (ln == 'oMath') {
+            final latex = ommlElementToLatex(n).trim();
+            if (latex.isNotEmpty) buf.write('\$$latex\$');
+            return;
+          }
+          if (ln == 'oMathPara') {
+            final latex = ommlElementToLatex(n).trim();
+            if (latex.isNotEmpty) buf.write('\n\$\$\n$latex\n\$\$\n');
+            return;
+          }
+          if (ln == 'footnoteReference' || ln == 'endnoteReference') {
+            final fid = _attr(n, 'id');
+            if (fid.isNotEmpty) buf.write('[^fn$fid]');
+            return;
+          }
+          if (isIns && ln == 'blip') {
+            final rEmbed = _attr(n, 'embed');
+            final asset = mediaAssets[rEmbed];
+            if (rEmbed.isNotEmpty && asset != null) {
+              buf.write('![${asset.filename}](arc-media://$rEmbed)');
+            }
+            return;
+          }
+          for (final ch in n.childElements) {
+            walk(ch);
           }
         }
-        final hasPageBreakAfter = child.descendants.whereType<XmlElement>().any(
-              (e) => e.localName == 'br' && _attr(e, 'type') == 'page',
-            );
 
-        final segments = <ParsedSegment>[];
-        var inField = false;
-        var fieldInstr = StringBuffer();
-        var fieldRawXml = StringBuffer();
-        var fieldResult = StringBuffer();
-        var fieldInResult = false;
-        ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? detectedTocField;
+        walk(el);
+        return buf.toString();
+      }
 
-        final pChildren = child.childElements.toList();
+      String? extractRPrXml(XmlElement rEl) {
+        return rEl.childElements.where((e) => e.localName == 'rPr').firstOrNull?.toXmlString();
+      }
+
+      String? readFirstRunRPr(XmlElement el) {
+        if (el.localName == 'r') return extractRPrXml(el);
+        final rChild = el.childElements.where((e) => e.localName == 'r').firstOrNull;
+        return rChild != null ? extractRPrXml(rChild) : null;
+      }
+
+      void processChildren(List<XmlElement> pChildren) {
         for (var ci = 0; ci < pChildren.length; ci++) {
           final node = pChildren[ci];
           final lname = node.localName;
 
-          if (lname == 'pPr') continue;
+          if (lname == 'pPr' || invisibleParagraphNodes.contains(lname)) continue;
           if (lname == 'commentRangeStart') {
             final cid = _attr(node, 'id');
             if (cid.isNotEmpty) activeComments.add(cid);
@@ -789,91 +935,75 @@ class OoxmlEngine {
             continue;
           }
 
-          if (lname == 'oMath' || lname == 'oMathPara') {
+          if (lname == 'oMath') {
             final latex = ommlElementToLatex(node).trim();
             if (latex.isNotEmpty) {
-              segments.add(ParsedSegment(
-                text: '\$$latex\$',
-                commentIds: activeComments.toList(),
-              ));
+              pushToken('text', '\$$latex\$');
+            }
+            continue;
+          }
+          if (lname == 'oMathPara') {
+            final latex = ommlElementToLatex(node).trim();
+            if (latex.isNotEmpty) {
+              pushToken('text', '\$$latex\$', isProtected: true);
             }
             continue;
           }
 
-          if (lname == 'del') {
-            final delId = _attr(node, 'id').isEmpty ? 'del_${blockIndex}_$ci' : _attr(node, 'id');
-            final delText = node.descendants
-                .whereType<XmlElement>()
-                .where((e) => e.localName == 'delText' || e.localName == 't')
-                .map((e) => e.innerText)
-                .join();
-
-            // Check if next element is <w:ins> forming a replace pair
-            final nextEl = ci + 1 < pChildren.length ? pChildren[ci + 1] : null;
-            if (nextEl != null && nextEl.localName == 'ins') {
-              final insText = nextEl.descendants
-                  .whereType<XmlElement>()
-                  .where((e) => e.localName == 't')
-                  .map((e) => e.innerText)
-                  .join();
-              revisionsMap[delId] = RevisionMeta(
-                id: delId,
-                kind: 'replace',
-                author: _attr(node, 'author').isEmpty ? '审稿人' : _attr(node, 'author'),
-                date: _attr(node, 'date'),
-                originalText: delText,
-                suggestedText: insText,
+          if (lname == 'del' || lname == 'moveFrom') {
+            final delAuthor = _attr(node, 'author').isEmpty ? '审稿人' : _attr(node, 'author');
+            final delDate = _attr(node, 'date');
+            final delText = readRevisionText(node, isIns: false);
+            if (delText.isNotEmpty) {
+              pushToken(
+                'del',
+                delText,
+                rPrXml: readFirstRunRPr(node),
+                author: delAuthor,
+                date: delDate,
               );
-              segments.add(ParsedSegment(
-                text: delText,
-                commentIds: activeComments.toList(),
-                revisionId: delId,
-              ));
-              ci++; // skip paired ins
-            } else {
-              revisionsMap[delId] = RevisionMeta(
-                id: delId,
-                kind: 'delete',
-                author: _attr(node, 'author').isEmpty ? '审稿人' : _attr(node, 'author'),
-                date: _attr(node, 'date'),
-                originalText: delText,
-                suggestedText: '',
-              );
-              segments.add(ParsedSegment(
-                text: delText,
-                commentIds: activeComments.toList(),
-                revisionId: delId,
-              ));
             }
             continue;
           }
 
-          if (lname == 'ins') {
-            final insId = _attr(node, 'id').isEmpty ? 'ins_${blockIndex}_$ci' : _attr(node, 'id');
-            final insText = node.descendants
-                .whereType<XmlElement>()
-                .where((e) => e.localName == 't')
-                .map((e) => e.innerText)
-                .join();
-            revisionsMap[insId] = RevisionMeta(
-              id: insId,
-              kind: 'insert',
-              author: _attr(node, 'author').isEmpty ? '审稿人' : _attr(node, 'author'),
-              date: _attr(node, 'date'),
-              originalText: '',
-              suggestedText: insText,
-            );
-            segments.add(ParsedSegment(
-              text: insertionAnchorToken,
-              commentIds: activeComments.toList(),
-              revisionId: insId,
-            ));
+          if (lname == 'ins' || lname == 'moveTo') {
+            final insAuthor = _attr(node, 'author').isEmpty ? '审稿人' : _attr(node, 'author');
+            final insDate = _attr(node, 'date');
+            final insText = readRevisionText(node, isIns: true);
+            if (insText.isNotEmpty) {
+              pushToken(
+                'ins',
+                insText,
+                rPrXml: readFirstRunRPr(node),
+                author: insAuthor,
+                date: insDate,
+              );
+            }
+            continue;
+          }
+
+          if (lname == 'hyperlink' || lname == 'smartTag' || lname == 'customXml') {
+            processChildren(node.childElements.toList());
+            continue;
+          }
+          if (lname == 'sdt') {
+            final sdtContent = node.childElements.where((e) => e.localName == 'sdtContent').firstOrNull;
+            processChildren((sdtContent ?? node).childElements.toList());
+            continue;
+          }
+
+          if (lname == 'fldSimple') {
+            final instr = _attr(node, 'instr');
+            if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(instr)) {
+              detectedTocField = _parseTocInstrOptions(instr);
+              continue;
+            }
+            processChildren(node.childElements.toList());
             continue;
           }
 
           if (lname == 'r') {
-            final rPrEl = node.childElements.where((e) => e.localName == 'rPr').firstOrNull;
-            final rPrXml = rPrEl?.toXmlString();
+            final rPrXml = extractRPrXml(node);
             final fldChar = node.descendants
                 .whereType<XmlElement>()
                 .where((e) => e.localName == 'fldChar')
@@ -892,6 +1022,10 @@ class OoxmlEngine {
                 fieldRawXml.write(node.toXmlString());
                 continue;
               } else if (ftype == 'end') {
+                hasFieldEnd = true;
+                if (!inField) {
+                  continue;
+                }
                 fieldRawXml.write(node.toXmlString());
                 final instr = fieldInstr.toString();
                 final upperInstr = instr.toUpperCase();
@@ -905,22 +1039,9 @@ class OoxmlEngine {
                     rawXml: fieldRawXml.toString(),
                     displayText: fieldResult.toString().trim(),
                   ));
-                  segments.add(ParsedSegment(
-                    text: ph,
-                    commentIds: activeComments.toList(),
-                  ));
+                  pushToken('text', ph, rPrXml: rPrXml, isProtected: true);
                 } else if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(upperInstr)) {
-                  final lvlM = RegExp(r'\\o\s+"(\d)-(\d)"', caseSensitive: false).firstMatch(instr);
-                  final minL = lvlM != null ? int.parse(lvlM.group(1)!).clamp(1, 6) : 1;
-                  final maxL = lvlM != null ? int.parse(lvlM.group(2)!).clamp(minL, 6) : 3;
-                  final showPn = !RegExp(r'\\n\b', caseSensitive: false).hasMatch(instr);
-                  final hyper = RegExp(r'\\h\b', caseSensitive: false).hasMatch(instr);
-                  detectedTocField = (
-                    minLevel: minL,
-                    maxLevel: maxL,
-                    showPageNumbers: showPn,
-                    hyperlinks: hyper,
-                  );
+                  detectedTocField = _parseTocInstrOptions(instr);
                 } else if (upperInstr.contains('REF')) {
                   citationCounter++;
                   final ph = '[@zotero:${citationCounter.toString().padLeft(3, '0')}]';
@@ -930,15 +1051,9 @@ class OoxmlEngine {
                     rawXml: fieldRawXml.toString(),
                     displayText: fieldResult.toString().trim(),
                   ));
-                  segments.add(ParsedSegment(
-                    text: ph,
-                    commentIds: activeComments.toList(),
-                  ));
+                  pushToken('text', ph, rPrXml: rPrXml, isProtected: true);
                 } else if (fieldResult.isNotEmpty) {
-                  segments.add(ParsedSegment(
-                    text: fieldResult.toString(),
-                    commentIds: activeComments.toList(),
-                  ));
+                  pushToken('text', fieldResult.toString(), rPrXml: rPrXml);
                 }
                 inField = false;
                 continue;
@@ -954,122 +1069,384 @@ class OoxmlEngine {
               if (instrEl != null) {
                 fieldInstr.write(instrEl.innerText);
               } else if (fieldInResult) {
-                final tTxt = node.descendants
-                    .whereType<XmlElement>()
-                    .where((e) => e.localName == 't')
-                    .map((e) => e.innerText)
-                    .join();
-                fieldResult.write(tTxt);
+                fieldResult.write(readPlainRunText(node));
               }
               continue;
             }
 
-            // Footnote reference
+            final blip = node.descendants
+                .whereType<XmlElement>()
+                .where((e) => e.localName == 'blip')
+                .firstOrNull;
+            if (blip != null) {
+              final rEmbed = _attr(blip, 'embed');
+              final asset = mediaAssets[rEmbed];
+              if (rEmbed.isNotEmpty && asset != null) {
+                pushToken('text', '![${asset.filename}](arc-media://$rEmbed)',
+                    rPrXml: rPrXml, isProtected: true);
+                continue;
+              }
+            }
+
+            // Footnote / endnote reference
             final fnRef = node.descendants
                 .whereType<XmlElement>()
-                .where((e) => e.localName == 'footnoteReference')
+                .where((e) => e.localName == 'footnoteReference' || e.localName == 'endnoteReference')
                 .firstOrNull;
             if (fnRef != null) {
               final fid = _attr(fnRef, 'id');
               if (fid.isNotEmpty) {
-                segments.add(ParsedSegment(
-                  text: '[^fn$fid]',
-                  commentIds: activeComments.toList(),
-                ));
+                pushToken('text', '[^fn$fid]', rPrXml: rPrXml, isProtected: true);
               }
             }
 
-            final txt = node.descendants
+            final inlineMath = node.descendants
                 .whereType<XmlElement>()
-                .where((e) => e.localName == 't')
-                .map((e) => e.innerText)
-                .join();
-            if (txt.isNotEmpty) {
-              segments.add(ParsedSegment(
-                text: txt,
-                commentIds: activeComments.toList(),
-                rPrXml: rPrXml,
-              ));
+                .where((e) => e.localName == 'oMath')
+                .firstOrNull;
+            if (inlineMath != null) {
+              final latex = ommlElementToLatex(inlineMath).trim();
+              if (latex.isNotEmpty) {
+                pushToken('text', '\$$latex\$', rPrXml: rPrXml);
+              }
+            } else {
+              pushToken('text', readPlainRunText(node), rPrXml: rPrXml);
             }
           }
         }
+      }
 
-        // Compute dominant run style by cumulative text length
-        final rPrCounts = <String, int>{};
-        for (final seg in segments) {
-          if (seg.rPrXml != null && seg.text != insertionAnchorToken) {
-            rPrCounts[seg.rPrXml!] = (rPrCounts[seg.rPrXml!] ?? 0) + seg.text.length;
-          }
+      processChildren(pEl.childElements.toList());
+
+      final unclosedTocField =
+          inField && RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(fieldInstr.toString())
+              ? _parseTocInstrOptions(fieldInstr.toString())
+              : null;
+
+      return _IntermediateBodyItem(
+        origIndex: origIndex,
+        kind: 'paragraph-draft',
+        rawXml: rawChildXml,
+        headingLevel: headingLevel,
+        pStyleId: pStyleId,
+        pPrXml: pPrXml,
+        pPrRPrXml: pPrRPrXml,
+        hasPageBreakBefore: hasPageBreakBefore,
+        hasPageBreakAfter: hasPageBreakAfter,
+        sectionBreakXml: sectionBreakXml,
+        sectionBreakType: sectionBreakType,
+        detectedTocField: detectedTocField,
+        unclosedTocField: unclosedTocField,
+        hasFieldEnd: hasFieldEnd,
+        paraMarkRevision: paraMarkRevision,
+        tokens: tokens,
+      );
+    }
+
+    ParsedBlock finalizeParagraphDraft(
+      _IntermediateBodyItem draft,
+      int finalIndex, {
+      bool localRevisionsOnly = false,
+    }) {
+      var localRevCounter = 1;
+      final coalesced = coalesceParagraphTokens(
+        draft.tokens ?? const [],
+        insertionAnchorToken: insertionAnchorToken,
+        nextRevId: () =>
+            localRevisionsOnly ? 'cell_rev_${localRevCounter++}' : 'rev_${revCounter++}',
+      );
+
+      if (!localRevisionsOnly) {
+        for (final rev in coalesced.revisions) {
+          revisionsMap[rev.id] = RevisionMeta(
+            id: rev.id,
+            kind: rev.kind,
+            author: rev.author,
+            date: rev.date,
+            originalText: rev.originalText,
+            suggestedText: rev.suggestedText,
+          );
         }
-        String? dominantRPrXml;
-        var bestRPrCount = -1;
-        rPrCounts.forEach((xml, cnt) {
-          if (cnt > bestRPrCount) {
-            bestRPrCount = cnt;
-            dominantRPrXml = xml;
-          }
-        });
-        dominantRPrXml ??= pPrRPrXml;
+      }
 
-        final preview = segments.map((s) => s.text).join().trim();
-        final isEmpty = preview.isEmpty;
-        final isSectionBreakOnly = sectionBreakXml != null && isEmpty;
-        final isPageBreakOnly =
-            !isSectionBreakOnly && (hasPageBreakAfter || hasPageBreakBefore) && isEmpty;
-        final hasExplicitBreakAfter = hasPageBreakAfter || sectionBreakXml != null;
+      final segments = coalesced.segments
+          .map((s) => ParsedSegment(
+                text: s.text,
+                commentIds: s.commentIds,
+                revisionId: s.revisionId,
+                rPrXml: s.rPrXml,
+              ))
+          .toList();
 
-        var bodyRawXml = rawChildXml;
-        if (!isEmpty) {
-          if (sectionBreakXml != null) {
-            bodyRawXml = stripSectPrFromXml(bodyRawXml);
-          }
-          if (hasPageBreakBefore) {
-            bodyRawXml = _stripPageBreakBeforeFromXml(bodyRawXml);
-          }
-          if (hasPageBreakAfter) {
-            bodyRawXml = _stripPageBreakRunFromXml(bodyRawXml);
-          }
+      // Compute dominant run style by cumulative text length
+      final rPrCounts = <String, int>{};
+      for (final seg in segments) {
+        if (seg.rPrXml != null && seg.text != insertionAnchorToken) {
+          rPrCounts[seg.rPrXml!] = (rPrCounts[seg.rPrXml!] ?? 0) + seg.text.length;
         }
+      }
+      String? dominantRPrXml;
+      var bestRPrCount = -1;
+      rPrCounts.forEach((xml, cnt) {
+        if (cnt > bestRPrCount) {
+          bestRPrCount = cnt;
+          dominantRPrXml = xml;
+        }
+      });
+      dominantRPrXml ??= draft.pPrRPrXml;
 
-        final kind = detectedTocField != null
-            ? 'toc'
+      final preview = segments.map((s) => s.text).join().trim();
+      final isEmpty = preview.isEmpty;
+      final isSectionBreakOnly = draft.sectionBreakXml != null && isEmpty;
+      final isPageBreakOnly =
+          !isSectionBreakOnly && (draft.hasPageBreakAfter || draft.hasPageBreakBefore) && isEmpty;
+      final hasExplicitBreakAfter = draft.hasPageBreakAfter || draft.sectionBreakXml != null;
+
+      var bodyRawXml = draft.rawXml ?? '';
+      if (!isEmpty) {
+        if (draft.sectionBreakXml != null) {
+          bodyRawXml = stripSectPrFromXml(bodyRawXml);
+        }
+        if (draft.hasPageBreakBefore) {
+          bodyRawXml = _stripPageBreakBeforeFromXml(bodyRawXml);
+        }
+        if (draft.hasPageBreakAfter) {
+          bodyRawXml = _stripPageBreakRunFromXml(bodyRawXml);
+        }
+      }
+
+      final kind = draft.detectedTocField != null
+          ? 'toc'
+          : isSectionBreakOnly
+              ? 'section-break'
+              : isPageBreakOnly
+                  ? 'page-break'
+                  : draft.headingLevel != null
+                      ? 'heading'
+                      : 'paragraph';
+
+      return ParsedBlock(
+        index: finalIndex,
+        kind: kind,
+        headingLevel: draft.headingLevel,
+        pStyleId: draft.pStyleId,
+        pPrXml: draft.pPrXml,
+        dominantRPrXml: dominantRPrXml,
+        previewText: draft.detectedTocField != null
+            ? '[目录 / Table of Contents]'
             : isSectionBreakOnly
-                ? 'section-break'
+                ? '--- 分节符 (${draft.sectionBreakType}) ---'
                 : isPageBreakOnly
-                    ? 'page-break'
-                    : headingLevel != null
-                        ? 'heading'
-                        : 'paragraph';
+                    ? '--- 分页符 (Page Break) ---'
+                    : preview,
+        rawXml: draft.rawXml ?? '',
+        bodyRawXml: bodyRawXml,
+        hasExplicitBreakAfter: hasExplicitBreakAfter,
+        hasPageBreakBefore: draft.hasPageBreakBefore,
+        hasPageBreakAfter: draft.hasPageBreakAfter,
+        sectionBreakXml: draft.sectionBreakXml,
+        sectionBreakType: draft.sectionBreakType,
+        tocMinLevel: draft.detectedTocField?.minLevel,
+        tocMaxLevel: draft.detectedTocField?.maxLevel,
+        tocShowPageNumbers: draft.detectedTocField?.showPageNumbers,
+        tocHyperlinks: draft.detectedTocField?.hyperlinks,
+        isCoverSdt: false,
+        segments: segments,
+      );
+    }
 
-        final idx = blockIndex;
-        blocks.add(ParsedBlock(
-          index: blockIndex++,
-          kind: kind,
-          headingLevel: headingLevel,
-          pStyleId: pStyleId,
-          pPrXml: pPrXml,
-          dominantRPrXml: dominantRPrXml,
-          previewText: detectedTocField != null
-              ? '[目录 / Table of Contents]'
-              : isSectionBreakOnly
-                  ? '--- 分节符 ($sectionBreakType) ---'
-                  : isPageBreakOnly
-                      ? '--- 分页符 (Page Break) ---'
-                      : preview,
-          rawXml: rawChildXml,
-          bodyRawXml: bodyRawXml,
-          hasExplicitBreakAfter: hasExplicitBreakAfter,
-          hasPageBreakBefore: hasPageBreakBefore,
-          hasPageBreakAfter: hasPageBreakAfter,
-          sectionBreakXml: sectionBreakXml,
-          sectionBreakType: sectionBreakType,
-          tocMinLevel: detectedTocField?.minLevel,
-          tocMaxLevel: detectedTocField?.maxLevel,
-          tocShowPageNumbers: detectedTocField?.showPageNumbers,
-          tocHyperlinks: detectedTocField?.hyperlinks,
-          isCoverSdt: false,
-          segments: segments,
+    bool isNormalParagraphDraft(_IntermediateBodyItem item) {
+      if (item.kind != 'paragraph-draft') return false;
+      if (item.detectedTocField != null || item.headingLevel != null) return false;
+      final hasTokens = (item.tokens?.isNotEmpty ?? false);
+      if (!hasTokens &&
+          (item.sectionBreakXml != null || item.hasPageBreakAfter || item.hasPageBreakBefore)) {
+        return false;
+      }
+      return true;
+    }
+
+    final intermediateItems = <_IntermediateBodyItem>[];
+    var blockIndex = 0;
+    var inMultiParaToc = false;
+
+    for (final child in bodyEl.childElements) {
+      if (child.localName == 'sectPr') continue;
+      final rawChildXml = takeVerbatimBodyChildXml(child);
+
+      if (child.localName == 'tbl') {
+        final rows = <List<String>>[];
+        for (final tr in child.childElements.where((e) => e.localName == 'tr')) {
+          final cells = <String>[];
+          for (final tc in tr.childElements.where((e) => e.localName == 'tc')) {
+            final cellTxt = tc.childElements
+                .where((e) => e.localName == 'p')
+                .map((p) {
+                  final cellDraft = parseParagraphDraft(p, -1, '');
+                  final parsedCell =
+                      finalizeParagraphDraft(cellDraft, -1, localRevisionsOnly: true);
+                  return parsedCell.segments.map((s) => s.text).join().trim();
+                })
+                .join(' ')
+                .trim();
+            cells.add(cellTxt);
+          }
+          if (cells.isNotEmpty) rows.add(cells);
+        }
+        final preview = rows.map((r) => '| ${r.join(' | ')} |').join('\n');
+        final idx = blockIndex++;
+        intermediateItems.add(_IntermediateBodyItem(
+          origIndex: idx,
+          kind: 'block',
+          block: ParsedBlock(
+            index: idx,
+            kind: 'table',
+            previewText: preview,
+            rawXml: rawChildXml,
+            hasExplicitBreakAfter: false,
+            isCoverSdt: false,
+            tableRows: rows,
+          ),
         ));
+        bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml, blockIndex: idx));
+        continue;
+      }
+
+      if (child.localName == 'sdt') {
+        final galleryEl = child.descendants
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 'docPartGallery')
+            .firstOrNull;
+        final galleryVal = _attr(galleryEl, 'val');
+        final isCoverSdt = RegExp(r'cover', caseSensitive: false).hasMatch(galleryVal);
+        final sdtContent =
+            child.childElements.where((e) => e.localName == 'sdtContent').firstOrNull ?? child;
+
+        ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks})? tocOpts;
+        for (final el
+            in sdtContent.descendants.whereType<XmlElement>().where((e) => e.localName == 'instrText')) {
+          if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(el.innerText)) {
+            tocOpts = _parseTocInstrOptions(el.innerText);
+            break;
+          }
+        }
+        if (tocOpts == null) {
+          for (final el
+              in sdtContent.descendants.whereType<XmlElement>().where((e) => e.localName == 'fldSimple')) {
+            final instr = _attr(el, 'instr');
+            if (RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(instr)) {
+              tocOpts = _parseTocInstrOptions(instr);
+              break;
+            }
+          }
+        }
+        final hasTocStyle = sdtContent.descendants
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 'pStyle')
+            .any((ps) => RegExp(r'^TOC\s*[1-9]$', caseSensitive: false).hasMatch(_attr(ps, 'val')));
+
+        final isTocSdt = !isCoverSdt &&
+            (RegExp(r'table of contents|\btoc\b|\u76ee\u5f55', caseSensitive: false)
+                    .hasMatch(galleryVal) ||
+                tocOpts != null ||
+                hasTocStyle);
+
+        if (isTocSdt) {
+          final sdtParagraphs =
+              sdtContent.childElements.where((e) => e.localName == 'p').toList();
+          if (sdtParagraphs.isNotEmpty) {
+            final firstP = sdtParagraphs.first;
+            final firstPStyleEl = firstP.descendants
+                .whereType<XmlElement>()
+                .where((e) => e.localName == 'pStyle')
+                .firstOrNull;
+            final firstPStyle = firstPStyleEl != null ? _attr(firstPStyleEl, 'val') : '';
+            final firstText = firstP.descendants
+                .whereType<XmlElement>()
+                .where((e) => e.localName == 't')
+                .map((e) => e.innerText)
+                .join()
+                .trim();
+            final hasTocInstrInFirst = firstP.descendants
+                    .whereType<XmlElement>()
+                    .where((e) => e.localName == 'instrText')
+                    .any((el) => RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(el.innerText)) ||
+                firstP.descendants
+                    .whereType<XmlElement>()
+                    .where((e) => e.localName == 'fldSimple')
+                    .any((el) => RegExp(r'^\s*TOC\b', caseSensitive: false).hasMatch(_attr(el, 'instr')));
+            if (!hasTocInstrInFirst &&
+                !RegExp(r'^TOC\s*[1-9]$', caseSensitive: false).hasMatch(firstPStyle) &&
+                firstText.isNotEmpty &&
+                (RegExp(r'^TOCHeading$', caseSensitive: false).hasMatch(firstPStyle) ||
+                    RegExp(r'^(?:\u76ee\s*\u5f55|Contents|Table of Contents)$',
+                            caseSensitive: false)
+                        .hasMatch(firstText))) {
+              final headingIdx = blockIndex++;
+              final headingXml = firstP.toXmlString();
+              intermediateItems.add(parseParagraphDraft(firstP, headingIdx, headingXml));
+              bodyRawNodes.add(BodyRawNode(localName: 'p', rawXml: headingXml, blockIndex: headingIdx));
+            }
+          }
+          final idx = blockIndex++;
+          intermediateItems.add(_IntermediateBodyItem(
+            origIndex: idx,
+            kind: 'block',
+            block: ParsedBlock(
+              index: idx,
+              kind: 'toc',
+              previewText: '[目录 / Table of Contents]',
+              rawXml: rawChildXml,
+              hasExplicitBreakAfter: false,
+              isCoverSdt: false,
+              tocMinLevel: tocOpts?.minLevel,
+              tocMaxLevel: tocOpts?.maxLevel,
+              tocShowPageNumbers: tocOpts?.showPageNumbers,
+              tocHyperlinks: tocOpts?.hyperlinks,
+            ),
+          ));
+          bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml, blockIndex: idx));
+          continue;
+        }
+
+        final text = child.descendants
+            .whereType<XmlElement>()
+            .where((e) => e.localName == 't')
+            .map((e) => e.innerText)
+            .join()
+            .trim();
+        final idx = blockIndex++;
+        intermediateItems.add(_IntermediateBodyItem(
+          origIndex: idx,
+          kind: 'block',
+          block: ParsedBlock(
+            index: idx,
+            kind: isCoverSdt ? 'sdt-cover' : 'paragraph',
+            previewText: text.isEmpty ? '[Cover Page SDT]' : text,
+            rawXml: rawChildXml,
+            hasExplicitBreakAfter: isCoverSdt,
+            isCoverSdt: isCoverSdt,
+          ),
+        ));
+        bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml, blockIndex: idx));
+        continue;
+      }
+
+      if (child.localName == 'p') {
+        final idx = blockIndex++;
+        final draft = parseParagraphDraft(child, idx, rawChildXml);
+        if (inMultiParaToc) {
+          if (draft.hasFieldEnd) {
+            inMultiParaToc = false;
+          }
+          bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml));
+          continue;
+        }
+        if (draft.unclosedTocField != null) {
+          draft.detectedTocField = draft.unclosedTocField;
+          inMultiParaToc = true;
+        }
+        intermediateItems.add(draft);
         bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml, blockIndex: idx));
         continue;
       }
@@ -1078,51 +1455,149 @@ class OoxmlEngine {
       bodyRawNodes.add(BodyRawNode(localName: child.localName, rawXml: rawChildXml));
     }
 
-    // Smart Cover Detection (scans up to 120 blocks & multi-page front matter)
+    final absorbedOrigToTarget = <int, _IntermediateBodyItem>{};
+    final stitchedItems = stitchParagraphTokenBlocks(
+      intermediateItems,
+      StitchableParagraphAccessors<_IntermediateBodyItem>(
+        isNormalParagraph: isNormalParagraphDraft,
+        getTokens: (it) => it.tokens ?? const [],
+        setTokens: (it, tokens) => it.tokens = tokens,
+        getParaMarkRevision: (it) => it.paraMarkRevision,
+        setParaMarkRevision: (it, rev) => it.paraMarkRevision = rev,
+        hasPageBreakBefore: (it) => it.hasPageBreakBefore,
+        hasPageBreakAfter: (it) => it.hasPageBreakAfter,
+        hasSectionBreak: (it) => it.sectionBreakXml != null,
+        copyTrailingBreakProps: (from, to) {
+          to.hasPageBreakAfter = from.hasPageBreakAfter;
+          to.sectionBreakXml = from.sectionBreakXml;
+          to.sectionBreakType = from.sectionBreakType;
+        },
+        markReviewMarkup: (_) {},
+        onMerged: (absorbed, target) {
+          absorbedOrigToTarget[absorbed.origIndex] = target;
+        },
+      ),
+    );
+
+    final itemFinalIndexMap = <_IntermediateBodyItem, int>{};
+    for (var i = 0; i < stitchedItems.length; i++) {
+      final it = stitchedItems[i];
+      itemFinalIndexMap[it] = i;
+      if (it.kind == 'block' && it.block != null) {
+        final blk = it.block!;
+        blocks.add(ParsedBlock(
+          index: i,
+          kind: blk.kind,
+          headingLevel: blk.headingLevel,
+          pStyleId: blk.pStyleId,
+          pPrXml: blk.pPrXml,
+          dominantRPrXml: blk.dominantRPrXml,
+          previewText: blk.previewText,
+          rawXml: blk.rawXml,
+          bodyRawXml: blk.bodyRawXml,
+          hasExplicitBreakAfter: blk.hasExplicitBreakAfter,
+          hasPageBreakBefore: blk.hasPageBreakBefore,
+          hasPageBreakAfter: blk.hasPageBreakAfter,
+          sectionBreakXml: blk.sectionBreakXml,
+          sectionBreakType: blk.sectionBreakType,
+          tocMinLevel: blk.tocMinLevel,
+          tocMaxLevel: blk.tocMaxLevel,
+          tocShowPageNumbers: blk.tocShowPageNumbers,
+          tocHyperlinks: blk.tocHyperlinks,
+          isCoverSdt: blk.isCoverSdt,
+          segments: blk.segments,
+          tableRows: blk.tableRows,
+        ));
+      } else {
+        blocks.add(finalizeParagraphDraft(it, i));
+      }
+    }
+
+    final origIndexToFinalBlockIndex = <int, int>{};
+    for (final it in intermediateItems) {
+      final finalIdx = itemFinalIndexMap[it];
+      if (finalIdx != null) {
+        origIndexToFinalBlockIndex[it.origIndex] = finalIdx;
+      }
+    }
+    absorbedOrigToTarget.forEach((absorbedOrig, targetItem) {
+      final finalIdx = itemFinalIndexMap[targetItem];
+      if (finalIdx != null) {
+        origIndexToFinalBlockIndex[absorbedOrig] = finalIdx;
+      }
+    });
+    for (var i = 0; i < bodyRawNodes.length; i++) {
+      final rawNode = bodyRawNodes[i];
+      if (rawNode.blockIndex != null) {
+        final remapped = origIndexToFinalBlockIndex[rawNode.blockIndex!] ?? rawNode.blockIndex;
+        bodyRawNodes[i] = BodyRawNode(
+          localName: rawNode.localName,
+          rawXml: rawNode.rawXml,
+          blockIndex: remapped,
+        );
+      }
+    }
+
+    // Smart Cover / Front-Matter Detection:
+    // Prefer locating the Chinese Abstract heading line first so all cover & front-matter
+    // blocks before the Chinese abstract are preserved losslessly.
     var detectedCoverEnd = 0;
-    final scanLimit = blocks.length < 120 ? blocks.length : 120;
+    final scanLimit = blocks.length < 150 ? blocks.length : 150;
     var resolvedInPass1 = false;
     for (var i = 0; i < scanLimit; i++) {
       final b = blocks[i];
-      if (b.isCoverSdt) {
-        detectedCoverEnd = i + 1;
-        continue;
-      }
-      if (i > 0 && b.hasPageBreakBefore && b.kind != 'page-break' && b.kind != 'section-break') {
-        if (_isFrontMatterDeclarationText(b.previewText)) {
-          detectedCoverEnd = i;
-          continue;
-        }
+      if (b.kind != 'page-break' &&
+          b.kind != 'section-break' &&
+          b.kind != 'toc' &&
+          _isZhAbstractHeadingText(b.previewText)) {
         detectedCoverEnd = i;
         resolvedInPass1 = true;
         break;
       }
-      if (b.hasExplicitBreakAfter || b.kind == 'page-break' || b.kind == 'section-break') {
-        ParsedBlock? nextNonEmpty;
-        for (var j = i + 1; j < scanLimit; j++) {
-          final nb = blocks[j];
-          if (nb.kind != 'page-break' &&
-              nb.kind != 'section-break' &&
-              nb.previewText.trim().isNotEmpty) {
-            nextNonEmpty = nb;
-            break;
-          }
-        }
-        if (nextNonEmpty != null && _isFrontMatterDeclarationText(nextNonEmpty.previewText)) {
+    }
+    if (!resolvedInPass1) {
+      for (var i = 0; i < scanLimit; i++) {
+        final b = blocks[i];
+        if (b.isCoverSdt) {
           detectedCoverEnd = i + 1;
           continue;
         }
-        detectedCoverEnd = i + 1;
-        resolvedInPass1 = true;
-        break;
-      }
-      if (i > 0 &&
-          _isBodyStartText(b.previewText) &&
-          !_isFrontMatterDeclarationText(b.previewText) &&
-          !_isCoverLikeText(b.previewText)) {
-        detectedCoverEnd = i;
-        resolvedInPass1 = true;
-        break;
+        if (i > 0 && b.hasPageBreakBefore && b.kind != 'page-break' && b.kind != 'section-break') {
+          if (_isFrontMatterDeclarationText(b.previewText)) {
+            detectedCoverEnd = i;
+            continue;
+          }
+          detectedCoverEnd = i;
+          resolvedInPass1 = true;
+          break;
+        }
+        if (b.hasExplicitBreakAfter || b.kind == 'page-break' || b.kind == 'section-break') {
+          ParsedBlock? nextNonEmpty;
+          for (var j = i + 1; j < scanLimit; j++) {
+            final nb = blocks[j];
+            if (nb.kind != 'page-break' &&
+                nb.kind != 'section-break' &&
+                nb.previewText.trim().isNotEmpty) {
+              nextNonEmpty = nb;
+              break;
+            }
+          }
+          if (nextNonEmpty != null && _isFrontMatterDeclarationText(nextNonEmpty.previewText)) {
+            detectedCoverEnd = i + 1;
+            continue;
+          }
+          detectedCoverEnd = i + 1;
+          resolvedInPass1 = true;
+          break;
+        }
+        if (i > 0 &&
+            _isBodyStartText(b.previewText) &&
+            !_isFrontMatterDeclarationText(b.previewText) &&
+            !_isCoverLikeText(b.previewText)) {
+          detectedCoverEnd = i;
+          resolvedInPass1 = true;
+          break;
+        }
       }
     }
     if (!resolvedInPass1 && detectedCoverEnd == 0) {
@@ -1191,7 +1666,7 @@ class OoxmlEngine {
     final buf = StringBuffer();
     final annotations = <AnnotationItem>[];
     final commentSpans = <String, ({int start, int end, StringBuffer text})>{};
-    final seenRevs = <String>{};
+    final revAnnIndex = <String, int>{};
     final sectionBreaksSidecar = <DocxSectionBreakEntry>[];
     final tocBlocks = <DocumentTocConfig>[];
     var sectionSeq = 1;
@@ -1206,7 +1681,7 @@ class OoxmlEngine {
       final tocId = 'toc-${tocSeq++}';
       tocBlocks.add(DocumentTocConfig(
         id: tocId,
-        title: '目录',
+        title: '',
         minLevel: b.tocMinLevel ?? 1,
         maxLevel: b.tocMaxLevel ?? 3,
         showPageNumbers: b.tocShowPageNumbers ?? true,
@@ -1234,10 +1709,6 @@ class OoxmlEngine {
     for (var bi = 0; bi < bodyBlocks.length; bi++) {
       final b = bodyBlocks[bi];
       final hasNext = bi < bodyBlocks.length - 1;
-      if (b.kind == 'toc') {
-        appendTocBlock(b, hasNext);
-        continue;
-      }
       if (b.kind == 'page-break') {
         appendPageBreak(hasNext);
         continue;
@@ -1253,6 +1724,11 @@ class OoxmlEngine {
 
       if (b.hasPageBreakBefore) {
         appendPageBreak(true);
+      }
+
+      if (b.kind == 'toc') {
+        appendTocBlock(b, hasNext);
+        continue;
       }
 
       if (b.kind == 'table' && b.tableRows != null && b.tableRows!.isNotEmpty) {
@@ -1322,21 +1798,28 @@ class OoxmlEngine {
           );
         }
 
-        if (seg.revisionId != null && seenRevs.add(seg.revisionId!)) {
-          final rev = bundle.revisionsMap[seg.revisionId!];
-          if (rev != null) {
-            annotations.add(AnnotationItem(
-              id: 'rev_${rev.id}',
-              type: AnnotationType.revision,
-              revisionKind: RevisionKind.fromWire(rev.kind),
-              author: rev.author,
-              date: rev.date.isEmpty ? DateTime.now().toIso8601String() : rev.date,
-              originalText: rev.originalText.isEmpty ? seg.text : rev.originalText,
-              suggestedText: rev.suggestedText,
-              anchorStart: segStart,
-              anchorEnd: segEnd,
-              status: AnnotationStatus.open,
-            ));
+        if (seg.revisionId != null) {
+          final revId = seg.revisionId!;
+          final existingIdx = revAnnIndex[revId];
+          if (existingIdx != null) {
+            annotations[existingIdx] = annotations[existingIdx].copyWith(anchorEnd: segEnd);
+          } else {
+            final rev = bundle.revisionsMap[revId];
+            if (rev != null) {
+              revAnnIndex[revId] = annotations.length;
+              annotations.add(AnnotationItem(
+                id: 'rev_${rev.id}',
+                type: AnnotationType.revision,
+                revisionKind: RevisionKind.fromWire(rev.kind),
+                author: rev.author,
+                date: rev.date.isEmpty ? DateTime.now().toIso8601String() : rev.date,
+                originalText: rev.originalText.isEmpty ? seg.text : rev.originalText,
+                suggestedText: rev.suggestedText,
+                anchorStart: segStart,
+                anchorEnd: segEnd,
+                status: AnnotationStatus.open,
+              ));
+            }
           }
         }
       }
@@ -2516,6 +2999,7 @@ $buf</cp:coreProperties>''';
     LongQuoteConfig? longQuoteConfig,
     Map<String, String> longQuoteOverrides = const {},
     ExportPaperLanguage paperLanguage = ExportPaperLanguage.auto,
+    List<WorkTitleExportDecision> workTitleDecisions = const [],
   }) {
     final wordTpl = exportTemplate?.kind == 'word' ? exportTemplate!.word : null;
     final usingTemplateBase = wordTpl != null && templateBaseDocxBytes != null;
@@ -2713,8 +3197,6 @@ $buf</cp:coreProperties>''';
       } catch (_) {}
     }
 
-    final normalizedMd = (format == EditorFormat.latex ? latexToMarkdown(bodyText) : bodyText)
-        .replaceAll(insertionAnchorToken, '');
     final citationMap = {for (final c in citationsSidecar) c.placeholder: c};
     final sectionBreaksMap = {for (final sb in sectionBreaksSidecar) sb.id: sb};
 
@@ -2807,29 +3289,148 @@ $buf</cp:coreProperties>''';
       RunTypographyOptions? typoOpts,
     ]) {
       final rawParts = text.split(RegExp(r'(?=\[@(?:zotero|endnote):\d{3}\])|(?<=\])'));
-      final segs = <({String text, bool convertible, bool isCitation})>[];
-      final protectedRe = RegExp(r'(\$[^$\n]+\$|\[\^fn\d+\])');
+      final segs = <({
+        String text,
+        bool convertible,
+        bool isCitation,
+        bool bold,
+        bool italic,
+        bool strike,
+      })>[];
+      final inlineRe = format == EditorFormat.markdown
+          ? RegExp(
+              r'(\$[^$\n]+\$|\[\^fn\d+\]|\*\*\*[^*\n]+\*\*\*|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*)',
+            )
+          : RegExp(
+              r'(\$[^$\n]+\$|\[\^fn\d+\]|\\textbf\{[^{}]+\}|\\(?:textit|emph)\{[^{}]+\})',
+            );
 
       for (final part in rawParts) {
         if (part.isEmpty) continue;
         if (citationMap.containsKey(part)) {
-          segs.add((text: part, convertible: false, isCitation: true));
+          segs.add((
+            text: part,
+            convertible: false,
+            isCitation: true,
+            bold: false,
+            italic: false,
+            strike: false,
+          ));
           continue;
         }
         var last = 0;
-        for (final m in protectedRe.allMatches(part)) {
+        for (final m in inlineRe.allMatches(part)) {
           if (m.start > last) {
             segs.add((
               text: part.substring(last, m.start),
               convertible: true,
               isCitation: false,
+              bold: false,
+              italic: false,
+              strike: false,
             ));
           }
-          segs.add((
-            text: m.group(0)!,
-            convertible: false,
-            isCitation: false,
-          ));
+          final raw = m.group(0)!;
+          if (raw.startsWith(r'$') || raw.startsWith('[^fn')) {
+            segs.add((
+              text: raw,
+              convertible: false,
+              isCitation: false,
+              bold: false,
+              italic: false,
+              strike: false,
+            ));
+          } else if (format == EditorFormat.markdown &&
+              raw.startsWith('***') &&
+              raw.endsWith('***') &&
+              raw.length > 6) {
+            segs.add((
+              text: raw.substring(3, raw.length - 3),
+              convertible: true,
+              isCitation: false,
+              bold: true,
+              italic: true,
+              strike: false,
+            ));
+          } else if (format == EditorFormat.markdown &&
+              raw.startsWith('**') &&
+              raw.endsWith('**') &&
+              raw.length > 4) {
+            segs.add((
+              text: raw.substring(2, raw.length - 2),
+              convertible: true,
+              isCitation: false,
+              bold: true,
+              italic: false,
+              strike: false,
+            ));
+          } else if (format == EditorFormat.markdown &&
+              raw.startsWith('~~') &&
+              raw.endsWith('~~') &&
+              raw.length > 4) {
+            segs.add((
+              text: raw.substring(2, raw.length - 2),
+              convertible: true,
+              isCitation: false,
+              bold: false,
+              italic: false,
+              strike: true,
+            ));
+          } else if (format == EditorFormat.markdown &&
+              raw.startsWith('*') &&
+              raw.endsWith('*') &&
+              raw.length > 2) {
+            segs.add((
+              text: raw.substring(1, raw.length - 1),
+              convertible: true,
+              isCitation: false,
+              bold: false,
+              italic: true,
+              strike: false,
+            ));
+          } else if (format == EditorFormat.latex &&
+              raw.startsWith(r'\textbf{') &&
+              raw.endsWith('}')) {
+            segs.add((
+              text: raw.substring(8, raw.length - 1),
+              convertible: true,
+              isCitation: false,
+              bold: true,
+              italic: false,
+              strike: false,
+            ));
+          } else if (format == EditorFormat.latex &&
+              raw.startsWith(r'\textit{') &&
+              raw.endsWith('}')) {
+            segs.add((
+              text: raw.substring(8, raw.length - 1),
+              convertible: true,
+              isCitation: false,
+              bold: false,
+              italic: true,
+              strike: false,
+            ));
+          } else if (format == EditorFormat.latex &&
+              raw.startsWith(r'\emph{') &&
+              raw.endsWith('}')) {
+            segs.add((
+              text: raw.substring(6, raw.length - 1),
+              convertible: true,
+              isCitation: false,
+              bold: false,
+              italic: true,
+              strike: false,
+            ));
+          } else {
+            segs.add((
+              text: raw,
+              convertible: false,
+              isCitation: false,
+              bold: false,
+              italic: false,
+              strike: false,
+            ));
+          }
           last = m.end;
         }
         if (last < part.length) {
@@ -2837,6 +3438,9 @@ $buf</cp:coreProperties>''';
             text: part.substring(last),
             convertible: true,
             isCitation: false,
+            bold: false,
+            italic: false,
+            strike: false,
           ));
         }
       }
@@ -2871,14 +3475,20 @@ $buf</cp:coreProperties>''';
                 : cit.rawXml,
           );
         } else if (segText.isNotEmpty) {
+          final mergedRPr = ExportTypography.mergeRPrXml(
+            defaultRPr.isEmpty ? null : defaultRPr,
+            bold: seg.bold,
+            italic: seg.italic,
+            strike: seg.strike,
+          );
           runs.write(
             typoOpts != null
                 ? ExportTypography.emitTypographyRunsXml(
                     segText,
-                    defaultRPr.isEmpty ? null : defaultRPr,
+                    mergedRPr.isEmpty ? null : mergedRPr,
                     typoOpts,
                   )
-                : '<w:r>$defaultRPr<w:t xml:space="preserve">${_escapeXml(segText)}</w:t></w:r>',
+                : '<w:r>$mergedRPr<w:t xml:space="preserve">${_escapeXml(segText)}</w:t></w:r>',
           );
         }
       }
@@ -2930,18 +3540,33 @@ $buf</cp:coreProperties>''';
     var usedCustomLongQuoteStyle = false;
     var tableCounter = 0;
     final preservedRefPartIndices = <int>[];
+    final workTitleByBlock = <int, List<WorkTitleExportDecision>>{};
+    for (final dec in workTitleDecisions) {
+      workTitleByBlock.putIfAbsent(dec.blockIndex, () => []).add(dec);
+    }
 
     if (mode == 'redline' && baselineText != null) {
       final redlineBuf = StringBuffer();
       final redlineTypo = typographyOptsForBlock(null);
       final baseMdRaw = (format == EditorFormat.latex ? latexToMarkdown(baselineText) : baselineText)
           .replaceAll(insertionAnchorToken, '');
+      final titledBodyText = workTitleDecisions.isNotEmpty
+          ? ExportWorkTitles.applyWorkTitlesToDocumentText(
+              bodyText,
+              format,
+              workTitleDecisions,
+            )
+          : bodyText;
+      final titledNormMd = (format == EditorFormat.latex
+              ? latexToMarkdown(titledBodyText)
+              : titledBodyText)
+          .replaceAll(insertionAnchorToken, '');
       final baseMd = redlineTypo.quoteLang != null
           ? ExportTypography.normalizeSmartQuotes(baseMdRaw, format: format)
           : baseMdRaw;
       final normMd = redlineTypo.quoteLang != null
-          ? ExportTypography.normalizeSmartQuotes(normalizedMd, format: format)
-          : normalizedMd;
+          ? ExportTypography.normalizeSmartQuotes(titledNormMd, format: format)
+          : titledNormMd;
       final dmp = DiffMatchPatch();
       final diffs = dmp.diff(baseMd, normMd);
       dmp.diffCleanupSemantic(diffs);
@@ -2965,11 +3590,82 @@ $buf</cp:coreProperties>''';
         }
       }
       redlineBuf.write('</w:p>');
-      bodyParts.add(redlineBuf.toString());
+      bodyParts.add(ExportTypography.applyKeywordPrefixBoldToOoxml(redlineBuf.toString()));
     } else {
+      final blankBodyResolved = specXmlForRoles(['bodyIndent', 'body']);
+      final blankBodyPPr = blankBodyResolved.pPr;
+      final blankBodyParagraphXml = '<w:p>$blankBodyPPr</w:p>';
+
+      bool isTocTitleBlock(ParsedEditBlock blk) {
+        if (blk.kind != 'heading' && blk.kind != 'paragraph') return false;
+        final cleaned = blk.content
+            .replaceFirst(RegExp(r'^#{1,6}\s+'), '')
+            .replaceFirstMapped(
+              RegExp(r'^\\(?:section|subsection|subsubsection)\{([\s\S]+)\}$'),
+              (m) => m.group(1) ?? '',
+            )
+            .replaceAll(RegExp(r'[:：\s]+'), '')
+            .trim();
+        return RegExp(r'^(?:目录|contents|tableofcontents)$', caseSensitive: false)
+            .hasMatch(cleaned);
+      }
+
+      bool isBreakExportBlock(ParsedEditBlock blk) =>
+          blk.kind == 'page-break' || blk.kind == 'section-break';
+
+      bool hasTextExportBlock(ParsedEditBlock blk) {
+        if (blk.kind == 'table') return true;
+        if (blk.kind != 'heading' && blk.kind != 'paragraph' && blk.kind != 'math-block') {
+          return false;
+        }
+        return blk.content.trim().isNotEmpty;
+      }
+
+      bool isLongQuoteAt(int blockIdx) {
+        if (blockIdx < 0 || blockIdx >= parsedBlocks.length) return false;
+        final blk = parsedBlocks[blockIdx];
+        return longQuoteAnalysis != null
+            ? longQuoteAnalysis.effectiveBlockIndices.contains(blockIdx)
+            : (effectiveLongQuoteConfig != null && !effectiveLongQuoteConfig.enabled
+                ? false
+                : blk.isQuote);
+      }
+
       for (var idx = 0; idx < parsedBlocks.length; idx++) {
         final blk = parsedBlocks[idx];
         final semanticRole = idx < semanticRoles.length ? semanticRoles[idx] : null;
+        if (idx > 0) {
+          final prev = parsedBlocks[idx - 1];
+          final prevRole = (idx - 1) < semanticRoles.length ? semanticRoles[idx - 1] : null;
+          final prevLong = isLongQuoteAt(idx - 1);
+          final currLong = isLongQuoteAt(idx);
+          final needsBlankLine = !isBreakExportBlock(prev) &&
+              !isBreakExportBlock(blk) &&
+              ((isTocTitleBlock(prev) && blk.kind == 'toc') ||
+                  (prevRole == 'refAckTitle' && hasTextExportBlock(blk)) ||
+                  (blk.kind == 'heading' &&
+                      blk.headingLevel != null &&
+                      blk.headingLevel! >= 1 &&
+                      blk.headingLevel! <= 5 &&
+                      hasTextExportBlock(prev)) ||
+                  (prevLong && !currLong && hasTextExportBlock(blk)) ||
+                  (currLong && !prevLong && hasTextExportBlock(prev)) ||
+                  (prevRole == 'zhAbstractBody' &&
+                      semanticRole != 'zhAbstractBody' &&
+                      hasTextExportBlock(blk)) ||
+                  (semanticRole == 'zhAbstractBody' &&
+                      prevRole != 'zhAbstractBody' &&
+                      hasTextExportBlock(prev)) ||
+                  (prevRole == 'enAbstractBody' &&
+                      semanticRole != 'enAbstractBody' &&
+                      hasTextExportBlock(blk)) ||
+                  (semanticRole == 'enAbstractBody' &&
+                      prevRole != 'enAbstractBody' &&
+                      hasTextExportBlock(prev)));
+          if (needsBlankLine) {
+            bodyParts.add(blankBodyParagraphXml);
+          }
+        }
         if (blk.kind == 'page-break') {
           bodyParts.add('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
           continue;
@@ -3004,7 +3700,18 @@ $buf</cp:coreProperties>''';
           continue;
         }
         if (blk.kind == 'table' && blk.tableRows != null && blk.tableRows!.isNotEmpty) {
-          final tableRows = blk.tableRows!;
+          final blockDecs = workTitleByBlock[idx] ?? const <WorkTitleExportDecision>[];
+          final tableRows = blockDecs.isNotEmpty
+              ? blk.tableRows!
+                  .map((r) => r
+                      .map((c) => ExportWorkTitles.applyWorkTitlesToBlockText(
+                            c,
+                            format,
+                            blockDecs,
+                          ))
+                      .toList())
+                  .toList()
+              : blk.tableRows!;
           final tableKey = 'tbl-${tableCounter++}';
           final overridePresetId = tablePresetOverrides[tableKey];
           final preserveSource = overridePresetId == '__source__';
@@ -3055,6 +3762,15 @@ $buf</cp:coreProperties>''';
           continue;
         }
 
+        final blockDecs = workTitleByBlock[idx] ?? const <WorkTitleExportDecision>[];
+        final effectiveContent = blockDecs.isNotEmpty
+            ? ExportWorkTitles.applyWorkTitlesToBlockText(
+                blk.content,
+                format,
+                blockDecs,
+              )
+            : blk.content;
+
         if (blk.kind == 'heading' && blk.headingLevel != null) {
           final lvl = blk.headingLevel!;
           final clampedLvl = lvl.clamp(1, 5);
@@ -3071,18 +3787,37 @@ $buf</cp:coreProperties>''';
             isHeading: true,
             headingLevel: lvl,
           );
-          bodyParts.add('<w:p>$pPr${buildRunsWithDefault(blk.content, resolved.rPr, hTypo)}</w:p>');
+          bodyParts.add('<w:p>$pPr${buildRunsWithDefault(effectiveContent, resolved.rPr, hTypo)}</w:p>');
           continue;
         }
+
+        final isKeywordBlock = blk.kind == 'paragraph' &&
+            (semanticRole == 'zhAbstractKeywords' ||
+                semanticRole == 'enAbstractKeywords' ||
+                ExportTypography.detectKeywordLabelPrefix(
+                      effectiveContent,
+                      semanticRole: semanticRole,
+                    ) !=
+                    null);
+
+        String finalizeParaXml(String pXml) => isKeywordBlock
+            ? ExportTypography.applyKeywordPrefixBoldToOoxml(
+                pXml,
+                semanticRole: semanticRole,
+              )
+            : pXml;
 
         if (semanticRole == 'refBody' && sourceRefTemplate != null) {
           final refTypo = typographyOptsForBlock('refBody');
           final exact = sourceRefByExactText[blk.content.trim()];
           if (exact != null && exact.rawXml.isNotEmpty) {
             preservedRefPartIndices.add(bodyParts.length);
+            final titledExact = blockDecs.isNotEmpty
+                ? ExportWorkTitles.applyWorkTitlesToOoxml(exact.rawXml, blockDecs)
+                : exact.rawXml;
             bodyParts.add(
               ExportTypography.postProcessOoxmlNodeTypography(
-                exact.rawXml,
+                titledExact,
                 normalizeQuotes: false,
                 opts: refTypo,
               ),
@@ -3092,7 +3827,8 @@ $buf</cp:coreProperties>''';
           final refPPr = sourceRefTemplate.pPrXml ?? '';
           final refRPr = sourceRefTemplate.dominantRPrXml ?? '';
           preservedRefPartIndices.add(bodyParts.length);
-          bodyParts.add('<w:p>$refPPr${buildRunsWithDefault(blk.content, refRPr, refTypo)}</w:p>');
+          bodyParts.add(finalizeParaXml(
+              '<w:p>$refPPr${buildRunsWithDefault(effectiveContent, refRPr, refTypo)}</w:p>'));
           continue;
         }
 
@@ -3107,8 +3843,8 @@ $buf</cp:coreProperties>''';
           final preferTpl = effectiveLongQuoteConfig?.preferTemplateStyle ?? true;
           final tplQuote = preferTpl ? specXmlForRole('longQuote') : (pPr: '', rPr: '');
           if (tplQuote.pPr.isNotEmpty || tplQuote.rPr.isNotEmpty) {
-            bodyParts.add(
-                '<w:p>${tplQuote.pPr}${buildRunsWithDefault(blk.content, tplQuote.rPr, paraTypo)}</w:p>');
+            bodyParts.add(finalizeParaXml(
+                '<w:p>${tplQuote.pPr}${buildRunsWithDefault(effectiveContent, tplQuote.rPr, paraTypo)}</w:p>'));
           } else if (effectiveLongQuoteConfig != null) {
             usedCustomLongQuoteStyle = true;
             final qPPr = TableQuoteEngine.synthesizeLongQuotePPrXml(
@@ -3117,11 +3853,12 @@ $buf</cp:coreProperties>''';
             );
             final qRPr =
                 TableQuoteEngine.synthesizeLongQuoteRPrXml(effectiveLongQuoteConfig.style);
-            bodyParts.add('<w:p>$qPPr${buildRunsWithDefault(blk.content, qRPr, paraTypo)}</w:p>');
+            bodyParts.add(finalizeParaXml(
+                '<w:p>$qPPr${buildRunsWithDefault(effectiveContent, qRPr, paraTypo)}</w:p>'));
           } else {
             final resolved = specXmlForRoles(['bodyIndent', 'body']);
-            bodyParts.add(
-                '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr, paraTypo)}</w:p>');
+            bodyParts.add(finalizeParaXml(
+                '<w:p>${resolved.pPr}${buildRunsWithDefault(effectiveContent, resolved.rPr, paraTypo)}</w:p>'));
           }
           continue;
         }
@@ -3151,14 +3888,14 @@ $buf</cp:coreProperties>''';
             _ => ['bodyIndent', 'body'],
           };
           final resolved = specXmlForRoles(roleChain);
-          bodyParts.add(
-              '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr, paraTypo)}</w:p>');
+          bodyParts.add(finalizeParaXml(
+              '<w:p>${resolved.pPr}${buildRunsWithDefault(effectiveContent, resolved.rPr, paraTypo)}</w:p>'));
           continue;
         }
 
         final resolved = specXmlForRoles(['bodyIndent', 'body']);
-        bodyParts.add(
-            '<w:p>${resolved.pPr}${buildRunsWithDefault(blk.content, resolved.rPr, paraTypo)}</w:p>');
+        bodyParts.add(finalizeParaXml(
+            '<w:p>${resolved.pPr}${buildRunsWithDefault(effectiveContent, resolved.rPr, paraTypo)}</w:p>'));
       }
     }
 
@@ -3451,6 +4188,23 @@ $docOpenTag
       .replaceAll('<', '&lt;')
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;');
+
+  static ({int minLevel, int maxLevel, bool showPageNumbers, bool hyperlinks}) _parseTocInstrOptions(
+    String instr,
+  ) {
+    final lvlM = RegExp(r'\\o\s+"(\d)-(\d)"', caseSensitive: false).firstMatch(instr);
+    final minL = lvlM != null ? int.parse(lvlM.group(1)!).clamp(1, 6) : 1;
+    final maxL = lvlM != null ? int.parse(lvlM.group(2)!).clamp(minL, 6) : 3;
+    final showPn = !RegExp(r'\\n\b', caseSensitive: false).hasMatch(instr);
+    final hyper = RegExp(r'\\h\b', caseSensitive: false).hasMatch(instr);
+    return (minLevel: minL, maxLevel: maxL, showPageNumbers: showPn, hyperlinks: hyper);
+  }
+
+  static bool _isZhAbstractHeadingText(String text) {
+    final compact = text.replaceAll(RegExp(r'[\s\u3000]+'), '').trim();
+    if (compact.isEmpty || compact.length > 24) return false;
+    return RegExp(r'^[\[\【]?(?:中文|论文|内容)?摘要[\]\】]?[：:]?$').hasMatch(compact);
+  }
 
   static bool _isBodyStartText(String text) {
     final t = text.trim();

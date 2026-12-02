@@ -12,7 +12,7 @@ class ArcStrings {
 
   factory ArcStrings.of(LocaleId locale) => ArcStrings._(locale.isZh);
 
-  String get brandName => isZh ? 'ArcVault · 穹档' : 'ArcVault';
+  String get brandName => isZh ? 'ArcVault · 文溯' : 'ArcVault';
   String get brandSubtitle =>
       isZh ? '个人数字档案库 & 论文演进工作台' : 'Personal Archive & Thesis Evolution Studio';
 
@@ -68,7 +68,7 @@ class ArcStrings {
   String get reply => isZh ? '回复' : 'Reply';
 
   // Topbar
-  String get brandShort => isZh ? '穹档' : 'ArcVault';
+  String get brandShort => isZh ? '文溯' : 'ArcVault';
   String get preview => isZh ? '预览' : 'Preview';
   String get edit => isZh ? '编辑' : 'Edit';
   String get toolbox => isZh ? '工具箱' : 'Toolbox';
@@ -157,12 +157,12 @@ class ArcStrings {
   String get aiCloudLocal => isZh ? '云端/本地可用' : 'Cloud / Local';
   String get aiLocalOnly => isZh ? '仅本地模型' : 'Local Model Only';
   String get aiDisabled => isZh ? '已禁止 AI' : 'AI Disabled';
-  String get settingsTitle => isZh ? 'ArcVault · 穹档设置中心' : 'ArcVault Settings';
+  String get settingsTitle => isZh ? 'ArcVault · 文溯设置中心' : 'ArcVault Settings';
   String get done => isZh ? '完成' : 'Done';
 
   // Welcome
   String get welcomeBadge => isZh ? '首次启动 · 欢迎' : 'First Launch · Welcome';
-  String get welcomeTitle => isZh ? '欢迎使用 ArcVault · 穹档' : 'Welcome to ArcVault';
+  String get welcomeTitle => isZh ? '欢迎使用 ArcVault · 文溯' : 'Welcome to ArcVault';
   String get welcomeSubtitle => isZh
       ? '本地优先的个人数字档案库与学术论文演进工作台'
       : 'Local-First Personal Archive & Academic Writing Studio';

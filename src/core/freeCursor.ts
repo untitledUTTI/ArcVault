@@ -44,6 +44,21 @@ export const DEFAULT_FREE_CURSOR_SCROLL_CONFIG: FreeCursorAutoScrollConfig = {
   vxInstantCap: 3000,
 };
 
+export const FREE_CURSOR_MAX_SCROLL_SPEED_MIN = 400;
+export const FREE_CURSOR_MAX_SCROLL_SPEED_MAX = 4000;
+
+export function normalizeFreeCursorMaxScrollSpeed(value?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_FREE_CURSOR_SCROLL_CONFIG.maxScrollSpeed;
+  }
+  return Math.round(
+    Math.min(
+      FREE_CURSOR_MAX_SCROLL_SPEED_MAX,
+      Math.max(FREE_CURSOR_MAX_SCROLL_SPEED_MIN, value),
+    ),
+  );
+}
+
 export interface FreeCursorEdgeZone {
   direction: -1 | 0 | 1;
   proximity: number;
@@ -57,6 +72,39 @@ export interface FreeCursorScrollVelocity {
   boostSpeed: number;
   speed: number;
   signedSpeed: number;
+}
+
+export interface FreeCursorParagraphRect {
+  paraStart: number;
+  top: number;
+  bottom: number;
+}
+
+/**
+ * Resolve which paragraph in split-review mode should receive the dropped free cursor.
+ * Prefers an exact vertical hit [top, bottom]; otherwise picks the nearest paragraph vertically.
+ */
+export function resolveFreeCursorParagraphStart(
+  paragraphs: readonly FreeCursorParagraphRect[],
+  clientY: number,
+): number | null {
+  if (!Number.isFinite(clientY) || paragraphs.length === 0) {
+    return null;
+  }
+  let bestParaStart: number | null = null;
+  let bestDist = Infinity;
+  for (const p of paragraphs) {
+    if (!Number.isFinite(p.top) || !Number.isFinite(p.bottom)) continue;
+    if (clientY >= p.top && clientY <= p.bottom) {
+      return p.paraStart;
+    }
+    const dist = clientY < p.top ? p.top - clientY : clientY - p.bottom;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestParaStart = p.paraStart;
+    }
+  }
+  return bestParaStart;
 }
 
 export interface FreeCursorScrollStep {

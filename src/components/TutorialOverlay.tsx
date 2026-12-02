@@ -1490,7 +1490,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                 }}
               >
                 <CheckCircle2 size={14} />
-                <span>进入 ArcVault · 穹档</span>
+                <span>进入 ArcVault · 文溯</span>
               </button>
             </div>
           </div>

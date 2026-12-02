@@ -5,7 +5,12 @@ import { CasObjectStore } from '../casStore';
 import { exportToDocx } from '../ooxml/docxExporter';
 import { extractBodyWithCoverIndex, parseDocxBytes } from '../ooxml/docxParser';
 import {
+  applyKeywordPrefixBoldToBlockText,
+  applyKeywordPrefixBoldToDocumentText,
+  applyKeywordPrefixBoldToOoxml,
+  detectKeywordLabelPrefix,
   detectPaperLanguage,
+  mergeRPrXml,
   normalizeSmartQuotes,
   normalizeSmartQuotesAcrossSegments,
 } from '../ooxml/exportTypography';
@@ -27,6 +32,7 @@ interface ParsedRunInfo {
   langVal?: string;
   langEa?: string;
   italic?: boolean;
+  bold?: boolean;
 }
 
 interface ParsedParagraphInfo {
@@ -62,6 +68,9 @@ function inspectDocumentParagraphs(docXml: string): ParsedParagraphInfo[] {
       const rFontsEl = rPrEl?.getElementsByTagName('w:rFonts')[0];
       const langEl = rPrEl?.getElementsByTagName('w:lang')[0];
       const iEl = rPrEl?.getElementsByTagName('w:i')[0];
+      const bEl = rPrEl?.getElementsByTagName('w:b')[0];
+      const bVal = bEl ? (bEl.getAttribute('w:val') || bEl.getAttribute('val') || '').toLowerCase() : '';
+      const iVal = iEl ? (iEl.getAttribute('w:val') || iEl.getAttribute('val') || '').toLowerCase() : '';
       runs.push({
         text,
         ascii: rFontsEl?.getAttribute('w:ascii') || undefined,
@@ -71,7 +80,8 @@ function inspectDocumentParagraphs(docXml: string): ParsedParagraphInfo[] {
         hint: rFontsEl?.getAttribute('w:hint') || undefined,
         langVal: langEl?.getAttribute('w:val') || undefined,
         langEa: langEl?.getAttribute('w:eastAsia') || undefined,
-        italic: Boolean(iEl),
+        italic: Boolean(iEl) && iVal !== '0' && iVal !== 'false',
+        bold: Boolean(bEl) && bVal !== '0' && bVal !== 'false',
       });
     }
     out.push({
@@ -481,5 +491,154 @@ describe('Export Paper Language & Typography Engine', () => {
       expect(dr.langVal).toBe('en-US');
       expect(dr.langEa).toBe('en-US');
     }
+  });
+
+  it('bolds "关键词：" and "Keywords: " across zh/en papers, Markdown, LaTeX, and Word (verbatim & template w:b=0)', async () => {
+    // 1. Detection & non-keyword safety
+    expect(detectKeywordLabelPrefix('关键词：深度学习；知识图谱')?.labelCore).toBe('关键词：');
+    expect(detectKeywordLabelPrefix('关 键 词：图神经网络')?.labelCore).toBe('关 键 词：');
+    expect(detectKeywordLabelPrefix('Keywords: deep learning, NLP')?.prefixEnd).toBe(10);
+    expect(detectKeywordLabelPrefix('Key words: attention')?.prefixEnd).toBe(11);
+    expect(detectKeywordLabelPrefix('Keywords are crucial in retrieval.')).toBeNull();
+
+    // 2. mergeRPrXml flips explicit <w:b w:val="0"/> to enabled <w:b/>
+    const flipped = mergeRPrXml('<w:rPr><w:rFonts w:ascii="Times New Roman"/><w:b w:val="0"/></w:rPr>', {
+      bold: true,
+    });
+    expect(flipped).toContain('<w:b/>');
+    expect(flipped).not.toContain('w:val="0"');
+
+    // 3. Markdown & LaTeX formatting + idempotency
+    const mdDoc = [
+      '# 摘要',
+      '本文探讨语言模型。',
+      '关键词：大语言模型；学术排版',
+      '# Abstract',
+      'This paper studies layout.',
+      'Keywords: large language models; typography',
+      'Keywords are often selected manually.',
+    ].join('\n\n');
+
+    const mdOut = applyKeywordPrefixBoldToDocumentText(mdDoc, 'markdown');
+    expect(mdOut).toContain('**关键词：**大语言模型；学术排版');
+    expect(mdOut).toContain('**Keywords:** large language models; typography');
+    expect(mdOut).toContain('Keywords are often selected manually.');
+    expect(applyKeywordPrefixBoldToDocumentText(mdOut, 'markdown')).toBe(mdOut);
+
+    expect(applyKeywordPrefixBoldToBlockText('**Keywords**: deep learning', 'markdown')).toBe(
+      '**Keywords:** deep learning',
+    );
+
+    const texOut = applyKeywordPrefixBoldToDocumentText(mdDoc, 'latex');
+    expect(texOut).toContain('\\textbf{关键词：}大语言模型；学术排版');
+    expect(texOut).toContain('\\textbf{Keywords: }large language models; typography');
+    expect(applyKeywordPrefixBoldToDocumentText(texOut, 'latex')).toBe(texOut);
+
+    // 4. OOXML split & idempotency
+    const splitXml = applyKeywordPrefixBoldToOoxml(
+      '<w:p><w:r><w:t xml:space="preserve">Keywords: deep learning</w:t></w:r></w:p>',
+    );
+    const splitParas = inspectDocumentParagraphs(
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${splitXml}</w:body></w:document>`,
+    );
+    expect(splitParas[0].runs.length).toBe(2);
+    expect(splitParas[0].runs[0].text).toBe('Keywords: ');
+    expect(splitParas[0].runs[0].bold).toBe(true);
+    expect(splitParas[0].runs[1].text).toBe('deep learning');
+    expect(splitParas[0].runs[1].bold).toBe(false);
+    expect(applyKeywordPrefixBoldToOoxml(splitXml)).toBe(splitXml);
+
+    // 5. End-to-end Word export: verbatim lossless .docx AND reconstructed template with explicit w:b="0"
+    const srcZip = new JSZip();
+    srcZip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-officedocument.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>`,
+    );
+    srcZip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+    );
+    srcZip.file(
+      'word/_rels/document.xml.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`,
+    );
+    srcZip.file(
+      'word/styles.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+</w:styles>`,
+    );
+    srcZip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>Cover Keywords: untouched</w:t></w:r></w:p>
+    <w:p><w:r><w:t>摘要</w:t></w:r></w:p>
+    <w:p><w:r><w:t>关键词：知识图谱；语义检索</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Abstract</w:t></w:r></w:p>
+    <w:p><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>Keywords: knowledge graph; retrieval</w:t></w:r></w:p>
+    <w:p><w:r><w:t>Keywords are discussed in Section 2.</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>`,
+    );
+
+    const srcBytes = await srcZip.generateAsync({ type: 'uint8array' });
+    const srcBundle = await parseDocxBytes(srcBytes);
+    const extracted = extractBodyWithCoverIndex(srcBundle, 1, 'markdown');
+
+    const outBytes = await exportToDocx({
+      baseDocxBase64: toBase64(srcBytes),
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: extracted.text,
+      format: 'markdown',
+      citationsSidecar: extracted.citationsSidecar,
+      sectionBreaksSidecar: extracted.sectionBreaksSidecar,
+      styleSidecar: extracted.styleSidecar,
+      mode: 'clean',
+      paperLanguage: 'zh',
+    });
+
+    const outZip = await JSZip.loadAsync(outBytes);
+    const outDocXml = await outZip.file('word/document.xml')!.async('string');
+    const paras = inspectDocumentParagraphs(outDocXml);
+
+    // Cover untouched
+    const coverPara = paras.find((p) => p.fullText.includes('Cover Keywords:'));
+    expect(coverPara).toBeDefined();
+    expect(coverPara!.runs[0].bold).toBe(false);
+
+    // Chinese keyword prefix bolded
+    const zhKwPara = paras.find((p) => p.fullText.includes('知识图谱'));
+    expect(zhKwPara).toBeDefined();
+    expect(zhKwPara!.runs[0].text).toBe('关键词：');
+    expect(zhKwPara!.runs[0].bold).toBe(true);
+    expect(zhKwPara!.runs[1].bold).toBe(false);
+
+    // English keyword prefix bolded (even with w:b="0" originally)
+    const enKwPara = paras.find((p) => p.fullText.includes('knowledge graph'));
+    expect(enKwPara).toBeDefined();
+    expect(enKwPara!.runs[0].text).toBe('Keywords: ');
+    expect(enKwPara!.runs[0].bold).toBe(true);
+    expect(enKwPara!.runs[1].bold).toBe(false);
+
+    // Regular prose starting with "Keywords are" NOT bolded
+    const prosePara = paras.find((p) => p.fullText.includes('Keywords are discussed'));
+    expect(prosePara).toBeDefined();
+    expect(prosePara!.runs[0].bold).toBe(false);
   });
 });

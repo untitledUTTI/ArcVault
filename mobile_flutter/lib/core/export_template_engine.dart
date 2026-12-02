@@ -416,13 +416,17 @@ class ExportTemplateEngine {
     }
 
     if (kind == 'paragraph') {
-      if (RegExp(r'^(?:【\s*)?关键词(?:\s*】)?\s*[:：]').hasMatch(cleaned) ||
-          (context == 'zhAbstract' && RegExp(r'^(?:【\s*)?关键词').hasMatch(compact))) {
-        return (role: 'zhAbstractKeywords', nextContext: context, handled: true);
+      if (RegExp(r'^(?:[\[【]\s*)?关\s*键\s*词(?:\s*[\]】])?\s*[:：]').hasMatch(cleaned) ||
+          (context == 'zhAbstract' && RegExp(r'^(?:[\[【]\s*)?关\s*键\s*词').hasMatch(compact))) {
+        return (role: 'zhAbstractKeywords', nextContext: 'none', handled: true);
       }
-      if (RegExp(r'^key\s*words?\s*[:：]', caseSensitive: false).hasMatch(cleaned) ||
-          (context == 'enAbstract' && RegExp(r'^key\s*words?\b', caseSensitive: false).hasMatch(cleaned))) {
-        return (role: 'enAbstractKeywords', nextContext: context, handled: true);
+      if (RegExp(r'^(?:[\[【]\s*)?key\s*words?(?:\s*[\]】])?\s*[:：]', caseSensitive: false).hasMatch(cleaned) ||
+          (context == 'enAbstract' &&
+              RegExp(
+                r'^(?:[\[【]\s*)?key\s*words?(?!\s+(?:are|is|were|was|have|has|had|can|could|will|would|may|might|should|must|do|did|does)\b)\b',
+                caseSensitive: false,
+              ).hasMatch(cleaned))) {
+        return (role: 'enAbstractKeywords', nextContext: 'none', handled: true);
       }
       if (context == 'zhAbstract' || RegExp(r'摘要正文|zh.*abstract.*body').hasMatch(lowerStyle)) {
         return (role: 'zhAbstractBody', nextContext: 'zhAbstract', handled: true);

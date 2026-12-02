@@ -29,7 +29,7 @@ class ArcVaultMobileApp extends StatelessWidget {
         final isZh = controller.settings.locale.isZh;
 
         return MaterialApp(
-          title: 'ArcVault · 穹档',
+          title: 'ArcVault · 文溯',
           debugShowCheckedModeBanner: false,
           theme: tokens.toMaterialTheme(),
           locale: isZh ? const Locale('zh', 'CN') : const Locale('en', 'US'),

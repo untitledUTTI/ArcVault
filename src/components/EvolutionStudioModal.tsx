@@ -73,7 +73,7 @@ export const EvolutionStudioModal: React.FC<EvolutionStudioModalProps> = ({
     </linearGradient>
   </defs>
   <rect width="960" height="540" rx="24" fill="url(#bg)"/>
-  <text x="56" y="74" fill="#94a3b8" font-size="16" font-family="sans-serif">ARCVAULT · 穹档 论文演进纪念海报</text>
+  <text x="56" y="74" fill="#94a3b8" font-size="16" font-family="sans-serif">ARCVAULT · 文溯 论文演进纪念海报</text>
   <text x="56" y="122" fill="#f8fafc" font-size="28" font-weight="bold" font-family="sans-serif">${doc.title.replace(/[<>&]/g, '')}</text>
   <path d="M 80 370 Q 480 120 880 370" fill="none" stroke="url(#arc)" stroke-width="4" stroke-linecap="round"/>
   ${snapshots

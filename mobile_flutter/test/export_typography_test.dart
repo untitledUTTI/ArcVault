@@ -366,4 +366,131 @@ The author said "hello" and 'world', noting it's O'Brien's finding.
     expect(nfdRf.getAttribute('w:eastAsia'), 'Georgia');
     expect(nfdRf.getAttribute('w:hint'), 'default');
   });
+
+  test('bolds "关键词：" and "Keywords: " across zh/en papers, Markdown, LaTeX, and Word', () {
+    expect(
+      ExportTypography.detectKeywordLabelPrefix('关键词：深度学习；知识图谱')?.labelCore,
+      '关键词：',
+    );
+    expect(
+      ExportTypography.detectKeywordLabelPrefix('Keywords: deep learning, NLP')?.prefixEnd,
+      10,
+    );
+    expect(
+      ExportTypography.detectKeywordLabelPrefix('Keywords are crucial in retrieval.'),
+      isNull,
+    );
+
+    final flipped = ExportTypography.mergeRPrXml(
+      '<w:rPr><w:rFonts w:ascii="Times New Roman"/><w:b w:val="0"/></w:rPr>',
+      bold: true,
+    );
+    expect(flipped, contains('<w:b/>'));
+    expect(flipped, isNot(contains('w:val="0"')));
+
+    final mdDoc = [
+      '# 摘要',
+      '本文探讨语言模型。',
+      '关键词：大语言模型；学术排版',
+      '# Abstract',
+      'This paper studies layout.',
+      'Keywords: large language models; typography',
+      'Keywords are often selected manually.',
+    ].join('\n\n');
+
+    final mdOut = ExportTypography.applyKeywordPrefixBoldToDocumentText(
+      mdDoc,
+      EditorFormat.markdown,
+    );
+    expect(mdOut, contains('**关键词：**大语言模型；学术排版'));
+    expect(mdOut, contains('**Keywords:** large language models; typography'));
+    expect(mdOut, contains('Keywords are often selected manually.'));
+    expect(
+      ExportTypography.applyKeywordPrefixBoldToDocumentText(mdOut, EditorFormat.markdown),
+      mdOut,
+    );
+
+    final texOut = ExportTypography.applyKeywordPrefixBoldToDocumentText(
+      mdDoc,
+      EditorFormat.latex,
+    );
+    expect(texOut, contains(r'\textbf{关键词：}大语言模型；学术排版'));
+    expect(texOut, contains(r'\textbf{Keywords: }large language models; typography'));
+
+    final splitXml = ExportTypography.applyKeywordPrefixBoldToOoxml(
+      '<w:p><w:r><w:t xml:space="preserve">Keywords: deep learning</w:t></w:r></w:p>',
+    );
+    final splitParas = _inspectParagraphs(
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$splitXml</w:body></w:document>',
+    );
+    expect(splitParas.first.runs.length, 2);
+    expect(
+      splitParas.first.runs.first.childElements
+          .where((e) => e.localName == 't')
+          .map((e) => e.innerText)
+          .join(),
+      'Keywords: ',
+    );
+    expect(
+      splitParas.first.runs.first.descendants
+          .whereType<XmlElement>()
+          .any((e) => e.localName == 'b'),
+      isTrue,
+    );
+    expect(ExportTypography.applyKeywordPrefixBoldToOoxml(splitXml), splitXml);
+
+    // End-to-end Word export in Flutter OoxmlEngine
+    final tplBytes = _buildSchoolTemplateDocx(westernFont: 'Georgia');
+    final body = [
+      '摘要',
+      '关键词：知识图谱；语义检索',
+      'Abstract',
+      'Keywords: knowledge graph; retrieval',
+      'Keywords are discussed in Section 2.',
+    ].join('\n\n');
+
+    final outBytes = OoxmlEngine.exportToDocx(
+      baseDocxBase64: base64Encode(tplBytes),
+      coverXmlNodes: const ['<w:p><w:r><w:t>Cover Keywords: untouched</w:t></w:r></w:p>'],
+      bodyText: body,
+      format: EditorFormat.markdown,
+      citationsSidecar: const [],
+      mode: 'clean',
+      paperLanguage: ExportPaperLanguage.en,
+    );
+
+    final outDocXml = _readEntry(outBytes, 'word/document.xml');
+    final paras = _inspectParagraphs(outDocXml);
+
+    bool isBoldRun(XmlElement run) {
+      final bEl = run.descendants
+          .whereType<XmlElement>()
+          .where((e) => e.localName == 'b')
+          .firstOrNull;
+      if (bEl == null) return false;
+      final val = (bEl.getAttribute('w:val') ?? bEl.getAttribute('val') ?? '').toLowerCase();
+      return val != '0' && val != 'false';
+    }
+
+    String runText(XmlElement run) => run.childElements
+        .where((e) => e.localName == 't')
+        .map((e) => e.innerText)
+        .join();
+
+    final coverPara = paras.firstWhere((p) => p.fullText.contains('Cover Keywords:'));
+    expect(coverPara.runs.every((r) => !isBoldRun(r)), isTrue);
+
+    final zhKw = paras.firstWhere((p) => p.fullText.contains('知识图谱'));
+    expect(runText(zhKw.runs.first), '关键词：');
+    expect(isBoldRun(zhKw.runs.first), isTrue);
+    expect(isBoldRun(zhKw.runs[1]), isFalse);
+
+    final enKw = paras.firstWhere((p) => p.fullText.contains('knowledge graph'));
+    expect(runText(enKw.runs.first), 'Keywords: ');
+    expect(isBoldRun(enKw.runs.first), isTrue);
+    expect(isBoldRun(enKw.runs[1]), isFalse);
+
+    final prose = paras.firstWhere((p) => p.fullText.contains('Keywords are discussed'));
+    expect(prose.runs.every((r) => !isBoldRun(r)), isTrue);
+  });
 }

@@ -899,5 +899,40 @@ void main() {
         expect(haptics, [HapticPattern.selection]);
       },
     );
+
+    test('normalizes customizable maxScrollSpeed and resolves split-review paragraph drops', () {
+      expect(normalizeFreeCursorMaxScrollSpeed(null), 1600.0);
+      expect(normalizeFreeCursorMaxScrollSpeed(double.nan), 1600.0);
+      expect(normalizeFreeCursorMaxScrollSpeed(100.0), 400.0);
+      expect(normalizeFreeCursorMaxScrollSpeed(9000.0), 4000.0);
+      expect(normalizeFreeCursorMaxScrollSpeed(2450.6), 2451.0);
+
+      final ctrl = FreeCursorController();
+      expect(ctrl.scrollConfig.maxScrollSpeed, 1600.0);
+      ctrl.updateScrollConfig(const FreeCursorAutoScrollConfig(maxScrollSpeed: 3200.0));
+      expect(ctrl.scrollConfig.maxScrollSpeed, 3200.0);
+
+      final customFast = computeFreeCursorAutoScrollSpeed(
+        cursorY: 460,
+        caretHeight: 20,
+        bounds: const FreeCursorBounds(left: 20, top: 60, right: 320, bottom: 480),
+        smoothedAbsVx: 50000,
+        config: ctrl.scrollConfig,
+      );
+      expect(customFast.speed, 3200.0);
+
+      const paragraphs = [
+        FreeCursorParagraphRect(paraStart: 0, top: 100, bottom: 180),
+        FreeCursorParagraphRect(paraStart: 42, top: 210, bottom: 300),
+        FreeCursorParagraphRect(paraStart: 95, top: 340, bottom: 420),
+      ];
+      expect(resolveFreeCursorParagraphStart(const [], 200), isNull);
+      expect(resolveFreeCursorParagraphStart(paragraphs, 140), 0);
+      expect(resolveFreeCursorParagraphStart(paragraphs, 250), 42);
+      expect(resolveFreeCursorParagraphStart(paragraphs, 190), 0);
+      expect(resolveFreeCursorParagraphStart(paragraphs, 200), 42);
+      expect(resolveFreeCursorParagraphStart(paragraphs, 40), 0);
+      expect(resolveFreeCursorParagraphStart(paragraphs, 500), 95);
+    });
   });
 }

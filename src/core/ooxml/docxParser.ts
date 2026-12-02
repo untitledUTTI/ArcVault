@@ -27,6 +27,12 @@ import {
   DEFAULT_SECTION_ID,
   parseSectPrToSectionConfig,
 } from './documentLayoutEngine';
+import {
+  coalesceParagraphTokens,
+  stitchParagraphTokenBlocks,
+  type ParaMarkRevision,
+  type ParagraphToken,
+} from './revisionCoalescer';
 
 export interface ParsedSegment {
   text: string;
@@ -150,6 +156,18 @@ function findDescendant(node: XmlNode, targetLocal: string): XmlElement | undefi
     }
   }
   return undefined;
+}
+
+function findDescendants(node: XmlNode, targetLocal: string): XmlElement[] {
+  const out: XmlElement[] = [];
+  for (let i = 0; i < node.childNodes.length; i++) {
+    const ch = node.childNodes[i];
+    if (ch.nodeType === 1) {
+      if (localName(ch) === targetLocal) out.push(ch as XmlElement);
+      out.push(...findDescendants(ch, targetLocal));
+    }
+  }
+  return out;
 }
 
 export function uint8ToBase64(bytes: Uint8Array): string {
@@ -345,6 +363,12 @@ function parseStylesXml(
   return { stylesMap, styleRPrMap, docDefaultsPPrXml, docDefaultsRPrXml };
 }
 
+function isZhAbstractHeadingText(text: string): boolean {
+  const compact = text.replace(/[\s\u3000]+/g, '').trim();
+  if (!compact || compact.length > 24) return false;
+  return /^[\[\【]?(?:中文|论文|内容)?摘要[\]\】]?[：:]?$/.test(compact);
+}
+
 function isBodyStartText(text: string): boolean {
   const t = text.trim();
   return (
@@ -357,6 +381,20 @@ function isFrontMatterDeclarationText(text: string): boolean {
   return /^(原创性声明|独创性声明|学位论文原创性声明|版权使用授权书|学位论文版权使用授权书|关于论文使用授权|授权声明|版权声明|Statement of Originality|Thesis Declaration)/i.test(
     t,
   );
+}
+
+function parseTocInstrOptions(instr: string): {
+  minLevel: number;
+  maxLevel: number;
+  showPageNumbers: boolean;
+  hyperlinks: boolean;
+} {
+  const lvlM = instr.match(/\\o\s+"(\d)-(\d)"/i);
+  const minLevel = lvlM ? Math.min(6, Math.max(1, Number(lvlM[1]))) : 1;
+  const maxLevel = lvlM ? Math.min(6, Math.max(minLevel, Number(lvlM[2]))) : 3;
+  const showPageNumbers = !/\\n\b/i.test(instr);
+  const hyperlinks = /\\h\b/i.test(instr);
+  return { minLevel, maxLevel, showPageNumbers, hyperlinks };
 }
 
 function isCoverLikeText(text: string): boolean {
@@ -735,20 +773,83 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     return serializer.serializeToString(el);
   };
 
-  const processParagraph = (pEl: XmlElement, verbatimRawXml?: string): ParsedBlock => {
+  interface IntermediateBodyItem {
+    origIndex: number;
+    kind: 'paragraph-draft' | 'block';
+    block?: ParsedBlock;
+    // Paragraph draft fields
+    rawXml?: string;
+    headingLevel?: number;
+    pStyleId?: string;
+    pPrXml?: string;
+    pPrRPrXml?: string;
+    hasPageBreakBefore?: boolean;
+    hasPageBreakAfter?: boolean;
+    hasReviewMarkup?: boolean;
+    sectionBreakXml?: string;
+    sectionBreakType?: DocxSectionBreakType;
+    detectedTocField?: {
+      minLevel: number;
+      maxLevel: number;
+      showPageNumbers: boolean;
+      hyperlinks: boolean;
+    };
+    unclosedTocField?: {
+      minLevel: number;
+      maxLevel: number;
+      showPageNumbers: boolean;
+      hyperlinks: boolean;
+    };
+    hasFieldEnd?: boolean;
+    paraMarkRevision?: ParaMarkRevision;
+    tokens?: ParagraphToken[];
+  }
+
+  const INVISIBLE_PARAGRAPH_NODES = new Set([
+    'proofErr',
+    'bookmarkStart',
+    'bookmarkEnd',
+    'permStart',
+    'permEnd',
+    'moveFromRangeStart',
+    'moveFromRangeEnd',
+    'moveToRangeStart',
+    'moveToRangeEnd',
+  ]);
+
+  const parseParagraphDraft = (
+    pEl: XmlElement,
+    origIndex: number,
+    verbatimRawXml?: string,
+  ): IntermediateBodyItem => {
     const rawXml = verbatimRawXml ?? serializer.serializeToString(pEl);
     const headingLevel = detectHeadingLevel(pEl, stylesMap);
-    const segments: ParsedSegment[] = [];
+    const tokens: ParagraphToken[] = [];
     let hasPageBreakBefore = false;
     let hasPageBreakAfter = false;
     let hasReviewMarkup = false;
 
     const pPr = childElements(pEl).find((c) => localName(c) === 'pPr');
-    let pPrXml = pPr ? serializer.serializeToString(pPr) : undefined;
+    const pPrXml = pPr ? serializer.serializeToString(pPr) : undefined;
     const pStyleEl = pPr ? childElements(pPr).find((c) => localName(c) === 'pStyle') : undefined;
     const pStyleId = pStyleEl ? getAttr(pStyleEl, 'val') || undefined : undefined;
     const pPrRPrEl = pPr ? childElements(pPr).find((c) => localName(c) === 'rPr') : undefined;
     const pPrRPrXml = pPrRPrEl ? serializer.serializeToString(pPrRPrEl) : undefined;
+
+    let paraMarkRevision: ParaMarkRevision | undefined;
+    if (pPrRPrEl) {
+      const pmEl = childElements(pPrRPrEl).find(
+        (c) => localName(c) === 'ins' || localName(c) === 'del',
+      );
+      if (pmEl) {
+        hasReviewMarkup = true;
+        paraMarkRevision = {
+          kind: localName(pmEl) === 'del' ? 'delete' : 'insert',
+          author: getAttr(pmEl, 'author') || '导师',
+          date: getAttr(pmEl, 'date') || new Date().toISOString(),
+        };
+      }
+    }
 
     let sectionBreakXml: string | undefined;
     let sectionBreakType: DocxSectionBreakType | undefined;
@@ -772,13 +873,25 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
       return rPr ? serializer.serializeToString(rPr) : undefined;
     };
 
-    const pushSeg = (text: string, revisionId?: string, rPrXml?: string) => {
+    const pushToken = (
+      kind: ParagraphToken['kind'],
+      text: string,
+      opts?: {
+        rPrXml?: string;
+        isProtected?: boolean;
+        author?: string;
+        date?: string;
+      },
+    ) => {
       if (!text) return;
-      segments.push({
+      tokens.push({
+        kind,
         text,
         commentIds: Array.from(activeCommentIds),
-        revisionId,
-        rPrXml,
+        rPrXml: opts?.rPrXml,
+        isProtected: opts?.isProtected,
+        author: opts?.author,
+        date: opts?.date,
       });
     };
 
@@ -786,6 +899,9 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
       let txt = '';
       const walk = (n: XmlNode) => {
         const ln = localName(n);
+        if (ln === 'rPr' || ln === 'pPr' || ln === 'instrText' || ln === 'fldChar') {
+          return;
+        }
         if (ln === 't' || ln === 'delText') {
           txt += n.textContent ?? '';
           return;
@@ -796,12 +912,83 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         }
         if (ln === 'br') {
           const brType = getAttr(n as XmlElement, 'type');
-          if (brType === 'page') hasPageBreakAfter = true;
-          else txt += '\n';
+          if (brType === 'page') {
+            if (tokens.length === 0 && txt.length === 0) hasPageBreakBefore = true;
+            else hasPageBreakAfter = true;
+          } else {
+            txt += '\n';
+          }
           return;
         }
         for (let k = 0; k < n.childNodes.length; k++) {
           walk(n.childNodes[k]);
+        }
+      };
+      walk(el);
+      return txt;
+    };
+
+    const readRevisionText = (el: XmlElement, mode: 'ins' | 'del'): string => {
+      let txt = '';
+      const walk = (n: XmlNode) => {
+        if (n.nodeType !== 1) return;
+        const nEl = n as XmlElement;
+        const ln = localName(nEl);
+        if (ln === 'rPr' || ln === 'pPr' || ln === 'instrText' || ln === 'fldChar') {
+          return;
+        }
+        if (mode === 'ins') {
+          if (ln === 'del' || ln === 'delText' || ln === 'moveFrom') return;
+          if (ln === 't') {
+            txt += nEl.textContent ?? '';
+            return;
+          }
+        } else {
+          if (ln === 'ins' || ln === 'moveTo') return;
+          if (ln === 'delText' || ln === 't') {
+            txt += nEl.textContent ?? '';
+            return;
+          }
+        }
+        if (ln === 'tab') {
+          txt += ' ';
+          return;
+        }
+        if (ln === 'br') {
+          const brType = getAttr(nEl, 'type');
+          if (brType === 'page') {
+            if (tokens.length === 0 && txt.length === 0) hasPageBreakBefore = true;
+            else hasPageBreakAfter = true;
+          } else {
+            txt += '\n';
+          }
+          return;
+        }
+        if (ln === 'oMath') {
+          txt += `$${ommlNodeToLatex(nEl)}$`;
+          return;
+        }
+        if (ln === 'oMathPara') {
+          txt += `\n$$\n${ommlNodeToLatex(nEl)}\n$$\n`;
+          return;
+        }
+        if (ln === 'footnoteReference' || ln === 'endnoteReference') {
+          const fid = getAttr(nEl, 'id');
+          const key = `${ln.startsWith('footnote') ? 'footnote' : 'endnote'}:${fid}`;
+          if (fid && footnotesMap[key]) {
+            txt += `[^fn${fid}]`;
+          }
+          return;
+        }
+        if (mode === 'ins' && ln === 'blip') {
+          const rEmbed = getAttr(nEl, 'embed');
+          if (rEmbed && mediaAssets[rEmbed]) {
+            txt += `![${mediaAssets[rEmbed].filename}](arc-media://${rEmbed})`;
+          }
+          return;
+        }
+        for (let k = 0; k < nEl.childNodes.length; k++) {
+          walk(nEl.childNodes[k]);
         }
       };
       walk(el);
@@ -814,210 +1001,236 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
       return rChild ? extractRPrXml(rChild) : undefined;
     };
 
-    const pChildren = childElements(pEl);
     // Track field code state (Zotero / EndNote / Cross-reference / TOC)
     let inField = false;
     let inFieldResult = false;
     let fieldInstr = '';
     let fieldResultText = '';
     let fieldNodesXml: string[] = [];
+    let hasFieldEnd = false;
     let detectedTocField:
       | { minLevel: number; maxLevel: number; showPageNumbers: boolean; hyperlinks: boolean }
       | undefined;
 
-    for (let i = 0; i < pChildren.length; i++) {
-      const child = pChildren[i];
-      const ln = localName(child);
+    const processChildren = (children: XmlElement[]) => {
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        const ln = localName(child);
 
-      if (ln === 'pPr') continue;
+        if (ln === 'pPr' || INVISIBLE_PARAGRAPH_NODES.has(ln)) continue;
 
-      if (ln === 'commentRangeStart') {
-        hasReviewMarkup = true;
-        const cid = getAttr(child, 'id');
-        if (cid) activeCommentIds.add(cid);
-        continue;
-      }
-      if (ln === 'commentRangeEnd') {
-        const cid = getAttr(child, 'id');
-        if (cid) activeCommentIds.delete(cid);
-        continue;
-      }
-
-      // Check Word complex field (w:fldChar begin -> instrText -> separate -> result -> end)
-      if (ln === 'r') {
-        const rPrXml = extractRPrXml(child);
-        const fldChar = findDescendant(child, 'fldChar');
-        if (fldChar) {
-          const fType = getAttr(fldChar, 'fldCharType');
-          if (fType === 'begin') {
-            inField = true;
-            inFieldResult = false;
-            fieldInstr = '';
-            fieldResultText = '';
-            fieldNodesXml = [serializer.serializeToString(child)];
-            continue;
-          }
-          if (fType === 'separate' && inField) {
-            inFieldResult = true;
-            fieldNodesXml.push(serializer.serializeToString(child));
-            continue;
-          }
-          if (fType === 'end' && inField) {
-            fieldNodesXml.push(serializer.serializeToString(child));
-            const rawFieldXml = fieldNodesXml.join('');
-            const upperInstr = fieldInstr.toUpperCase();
-            if (upperInstr.includes('ZOTERO') || upperInstr.includes('EN.CITE')) {
-              const provider = upperInstr.includes('ZOTERO') ? 'zotero' : 'endnote';
-              const placeholder = `[@${provider}:${String(citCounter++).padStart(3, '0')}]`;
-              citationsSidecar.push({
-                placeholder,
-                provider,
-                rawXml: rawFieldXml,
-                displayText: fieldResultText.trim() || placeholder,
-              });
-              pushSeg(placeholder, undefined, rPrXml);
-            } else if (/^\s*TOC\b/i.test(upperInstr)) {
-              const lvlM = fieldInstr.match(/\\o\s+"(\d)-(\d)"/i);
-              const minLevel = lvlM ? Math.min(6, Math.max(1, Number(lvlM[1]))) : 1;
-              const maxLevel = lvlM ? Math.min(6, Math.max(minLevel, Number(lvlM[2]))) : 3;
-              const showPageNumbers = !/\\n\b/i.test(fieldInstr);
-              const hyperlinks = /\\h\b/i.test(fieldInstr);
-              detectedTocField = { minLevel, maxLevel, showPageNumbers, hyperlinks };
-            } else {
-              pushSeg(fieldResultText || '', undefined, rPrXml);
-            }
-            inField = false;
-            inFieldResult = false;
-            fieldInstr = '';
-            fieldResultText = '';
-            fieldNodesXml = [];
-            continue;
-          }
+        if (ln === 'commentRangeStart') {
+          hasReviewMarkup = true;
+          const cid = getAttr(child, 'id');
+          if (cid) activeCommentIds.add(cid);
+          continue;
+        }
+        if (ln === 'commentRangeEnd') {
+          const cid = getAttr(child, 'id');
+          if (cid) activeCommentIds.delete(cid);
+          continue;
         }
 
-        if (inField) {
-          fieldNodesXml.push(serializer.serializeToString(child));
-          if (!inFieldResult) {
-            const instr = findDescendant(child, 'instrText');
-            if (instr) fieldInstr += instr.textContent ?? '';
+        if (ln === 'fldSimple') {
+          const instr = getAttr(child, 'instr');
+          if (/^\s*TOC\b/i.test(instr)) {
+            detectedTocField = parseTocInstrOptions(instr);
+            continue;
+          }
+          processChildren(childElements(child));
+          continue;
+        }
+
+        // Check Word complex field (w:fldChar begin -> instrText -> separate -> result -> end)
+        if (ln === 'r') {
+          const rPrXml = extractRPrXml(child);
+          const fldChar = findDescendant(child, 'fldChar');
+          if (fldChar) {
+            const fType = getAttr(fldChar, 'fldCharType');
+            if (fType === 'begin') {
+              inField = true;
+              inFieldResult = false;
+              fieldInstr = '';
+              fieldResultText = '';
+              fieldNodesXml = [serializer.serializeToString(child)];
+              continue;
+            }
+            if (fType === 'separate' && inField) {
+              inFieldResult = true;
+              fieldNodesXml.push(serializer.serializeToString(child));
+              continue;
+            }
+            if (fType === 'end') {
+              hasFieldEnd = true;
+              if (!inField) {
+                continue;
+              }
+              fieldNodesXml.push(serializer.serializeToString(child));
+              const rawFieldXml = fieldNodesXml.join('');
+              const upperInstr = fieldInstr.toUpperCase();
+              if (upperInstr.includes('ZOTERO') || upperInstr.includes('EN.CITE')) {
+                const provider = upperInstr.includes('ZOTERO') ? 'zotero' : 'endnote';
+                const placeholder = `[@${provider}:${String(citCounter++).padStart(3, '0')}]`;
+                citationsSidecar.push({
+                  placeholder,
+                  provider,
+                  rawXml: rawFieldXml,
+                  displayText: fieldResultText.trim() || placeholder,
+                });
+                pushToken('text', placeholder, { rPrXml, isProtected: true });
+              } else if (/^\s*TOC\b/i.test(upperInstr)) {
+                detectedTocField = parseTocInstrOptions(fieldInstr);
+              } else {
+                pushToken('text', fieldResultText || '', { rPrXml });
+              }
+              inField = false;
+              inFieldResult = false;
+              fieldInstr = '';
+              fieldResultText = '';
+              fieldNodesXml = [];
+              continue;
+            }
+          }
+
+          if (inField) {
+            fieldNodesXml.push(serializer.serializeToString(child));
+            if (!inFieldResult) {
+              const instr = findDescendant(child, 'instrText');
+              if (instr) fieldInstr += instr.textContent ?? '';
+            } else {
+              fieldResultText += readPlainRunText(child);
+            }
+            continue;
+          }
+
+          // Check embedded image (a:blip r:embed)
+          const blip = findDescendant(child, 'blip');
+          if (blip) {
+            const rEmbed = getAttr(blip, 'embed');
+            if (rEmbed && mediaAssets[rEmbed]) {
+              pushToken('text', `![${mediaAssets[rEmbed].filename}](arc-media://${rEmbed})`, {
+                rPrXml,
+                isProtected: true,
+              });
+              continue;
+            }
+          }
+
+          // Check footnote / endnote reference
+          const fnRef = findDescendant(child, 'footnoteReference') || findDescendant(child, 'endnoteReference');
+          if (fnRef) {
+            const fid = getAttr(fnRef, 'id');
+            const key = `${localName(fnRef).startsWith('footnote') ? 'footnote' : 'endnote'}:${fid}`;
+            if (fid && footnotesMap[key]) {
+              pushToken('text', `[^fn${fid}]`, { rPrXml, isProtected: true });
+              continue;
+            }
+          }
+
+          // Check inline OMML inside run or plain text
+          const inlineMath = findDescendant(child, 'oMath');
+          if (inlineMath) {
+            pushToken('text', `$${ommlNodeToLatex(inlineMath)}$`, { rPrXml });
           } else {
-            fieldResultText += readPlainRunText(child);
+            pushToken('text', readPlainRunText(child), { rPrXml });
           }
           continue;
         }
 
-        // Check embedded image (a:blip r:embed)
-        const blip = findDescendant(child, 'blip');
-        if (blip) {
-          const rEmbed = getAttr(blip, 'embed');
-          if (rEmbed && mediaAssets[rEmbed]) {
-            pushSeg(`![${mediaAssets[rEmbed].filename}](arc-media://${rEmbed})`, undefined, rPrXml);
-            continue;
+        // OMML math directly under w:p
+        if (ln === 'oMath') {
+          pushToken('text', `$${ommlNodeToLatex(child)}$`);
+          continue;
+        }
+        if (ln === 'oMathPara') {
+          pushToken('text', `\n$$\n${ommlNodeToLatex(child)}\n$$\n`, { isProtected: true });
+          continue;
+        }
+
+        // Track Changes: w:del / w:moveFrom and w:ins / w:moveTo
+        if (ln === 'del' || ln === 'moveFrom') {
+          hasReviewMarkup = true;
+          const delAuthor = getAttr(child, 'author') || '导师';
+          const delDate = getAttr(child, 'date') || new Date().toISOString();
+          const delText = readRevisionText(child, 'del');
+          if (delText) {
+            pushToken('del', delText, {
+              rPrXml: readFirstRunRPr(child),
+              author: delAuthor,
+              date: delDate,
+            });
           }
+          continue;
         }
 
-        // Check footnote / endnote reference
-        const fnRef = findDescendant(child, 'footnoteReference') || findDescendant(child, 'endnoteReference');
-        if (fnRef) {
-          const fid = getAttr(fnRef, 'id');
-          const key = `${localName(fnRef).startsWith('footnote') ? 'footnote' : 'endnote'}:${fid}`;
-          if (fid && footnotesMap[key]) {
-            pushSeg(`[^fn${fid}]`, undefined, rPrXml);
-            continue;
+        if (ln === 'ins' || ln === 'moveTo') {
+          hasReviewMarkup = true;
+          const insAuthor = getAttr(child, 'author') || '导师';
+          const insDate = getAttr(child, 'date') || new Date().toISOString();
+          const insText = readRevisionText(child, 'ins');
+          if (insText) {
+            pushToken('ins', insText, {
+              rPrXml: readFirstRunRPr(child),
+              author: insAuthor,
+              date: insDate,
+            });
           }
+          continue;
         }
 
-        // Check inline OMML inside run or plain text
-        const inlineMath = findDescendant(child, 'oMath');
-        if (inlineMath) {
-          pushSeg(`$${ommlNodeToLatex(inlineMath)}$`, undefined, rPrXml);
-        } else {
-          pushSeg(readPlainRunText(child), undefined, rPrXml);
+        // Nested containers (hyperlink, smartTag, customXml, inline sdt): walk children recursively
+        if (ln === 'hyperlink' || ln === 'smartTag' || ln === 'customXml') {
+          processChildren(childElements(child));
+          continue;
         }
-        continue;
-      }
-
-      // OMML math directly under w:p
-      if (ln === 'oMath') {
-        pushSeg(`$${ommlNodeToLatex(child)}$`);
-        continue;
-      }
-      if (ln === 'oMathPara') {
-        pushSeg(`\n$$\n${ommlNodeToLatex(child)}\n$$\n`);
-        continue;
-      }
-
-      // Track Changes: w:del (optionally paired with adjacent w:ins)
-      if (ln === 'del') {
-        hasReviewMarkup = true;
-        const delAuthor = getAttr(child, 'author') || '导师';
-        const delDate = getAttr(child, 'date') || new Date().toISOString();
-        const delText = readPlainRunText(child);
-        const delRPr = readFirstRunRPr(child);
-
-        // Look ahead to see if next element is w:ins (a replacement edit)
-        const nextEl = pChildren[i + 1];
-        if (nextEl && localName(nextEl) === 'ins') {
-          const insText = readPlainRunText(nextEl);
-          const revId = `rev_${revCounter++}`;
-          revisionsMap[revId] = {
-            id: revId,
-            kind: 'replace',
-            author: delAuthor,
-            date: delDate,
-            originalText: delText,
-            suggestedText: insText,
-          };
-          // Keep ORIGINAL text in Markdown/LaTeX body!
-          pushSeg(delText, revId, delRPr);
-          i += 1; // skip paired w:ins
-        } else {
-          const revId = `rev_${revCounter++}`;
-          revisionsMap[revId] = {
-            id: revId,
-            kind: 'delete',
-            author: delAuthor,
-            date: delDate,
-            originalText: delText,
-            suggestedText: '',
-          };
-          // Keep ORIGINAL text in Markdown/LaTeX body!
-          pushSeg(delText, revId, delRPr);
+        if (ln === 'sdt') {
+          const sdtContent = childElements(child).find((c) => localName(c) === 'sdtContent');
+          processChildren(childElements(sdtContent ?? child));
         }
-        continue;
       }
+    };
 
-      if (ln === 'ins') {
-        hasReviewMarkup = true;
-        const insAuthor = getAttr(child, 'author') || '导师';
-        const insDate = getAttr(child, 'date') || new Date().toISOString();
-        const insText = readPlainRunText(child);
-        if (insText) {
-          const revId = `rev_${revCounter++}`;
-          revisionsMap[revId] = {
-            id: revId,
-            kind: 'insert',
-            author: insAuthor,
-            date: insDate,
-            originalText: '',
-            suggestedText: insText,
-          };
-          // Emit visible anchor marker at insertion point so user can hover/accept/reject
-          pushSeg(INSERTION_ANCHOR_TOKEN, revId, readFirstRunRPr(child));
-        }
-        continue;
-      }
+    processChildren(childElements(pEl));
 
-      // Nested smart tags or hyperlinks: preserve per-run rPrXml
-      if (ln === 'hyperlink' || ln === 'smartTag') {
-        const innerRuns = childElements(child).filter((c) => localName(c) === 'r');
-        if (innerRuns.length > 0) {
-          for (const ir of innerRuns) {
-            pushSeg(readPlainRunText(ir), undefined, extractRPrXml(ir));
-          }
-        } else {
-          pushSeg(readPlainRunText(child));
-        }
+    const unclosedTocField =
+      inField && /^\s*TOC\b/i.test(fieldInstr) ? parseTocInstrOptions(fieldInstr) : undefined;
+
+    return {
+      origIndex,
+      kind: 'paragraph-draft',
+      rawXml,
+      headingLevel,
+      pStyleId,
+      pPrXml,
+      pPrRPrXml,
+      hasPageBreakBefore,
+      hasPageBreakAfter,
+      hasReviewMarkup,
+      sectionBreakXml,
+      sectionBreakType,
+      detectedTocField,
+      unclosedTocField,
+      hasFieldEnd,
+      paraMarkRevision,
+      tokens,
+    };
+  };
+
+  const finalizeParagraphDraft = (
+    draft: IntermediateBodyItem,
+    finalIndex: number,
+    options?: { localRevisionsOnly?: boolean },
+  ): ParsedBlock => {
+    let localRevCounter = 1;
+    const { segments, revisions } = coalesceParagraphTokens(draft.tokens ?? [], {
+      insertionAnchorToken: INSERTION_ANCHOR_TOKEN,
+      nextRevId: () =>
+        options?.localRevisionsOnly ? `cell_rev_${localRevCounter++}` : `rev_${revCounter++}`,
+    });
+
+    if (!options?.localRevisionsOnly) {
+      for (const rev of revisions) {
+        revisionsMap[rev.id] = rev;
       }
     }
 
@@ -1036,75 +1249,90 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         dominantRPrXml = xml;
       }
     }
-    if (!dominantRPrXml && pPrRPrXml) {
-      dominantRPrXml = pPrRPrXml;
+    if (!dominantRPrXml && draft.pPrRPrXml) {
+      dominantRPrXml = draft.pPrRPrXml;
     }
 
     const previewText = segments.map((s) => s.text).join('').trim();
     const isEmpty = previewText.length === 0;
-    const isSectionBreakOnly = Boolean(sectionBreakXml) && isEmpty;
-    const isPageBreakOnly = !isSectionBreakOnly && (hasPageBreakAfter || hasPageBreakBefore) && isEmpty;
-    const hasExplicitBreakAfter = hasPageBreakAfter || Boolean(sectionBreakXml);
+    const isSectionBreakOnly = Boolean(draft.sectionBreakXml) && isEmpty;
+    const isPageBreakOnly =
+      !isSectionBreakOnly && Boolean(draft.hasPageBreakAfter || draft.hasPageBreakBefore) && isEmpty;
+    const hasExplicitBreakAfter = Boolean(draft.hasPageBreakAfter || draft.sectionBreakXml);
 
-    let bodyRawXml = rawXml;
+    let bodyRawXml = draft.rawXml ?? '';
+    let pPrXml = draft.pPrXml;
     if (!isEmpty) {
-      if (sectionBreakXml) {
+      if (draft.sectionBreakXml) {
         bodyRawXml = stripSectPrFromXml(bodyRawXml);
         if (pPrXml) pPrXml = stripSectPrFromXml(pPrXml);
       }
-      if (hasPageBreakBefore) {
+      if (draft.hasPageBreakBefore) {
         bodyRawXml = stripPageBreakBeforeFromXml(bodyRawXml);
         if (pPrXml) pPrXml = stripPageBreakBeforeFromXml(pPrXml);
       }
-      if (hasPageBreakAfter) {
+      if (draft.hasPageBreakAfter) {
         bodyRawXml = stripPageBreakRunFromXml(bodyRawXml);
       }
     }
 
-    const kind: ParsedBlock['kind'] = detectedTocField
+    const kind: ParsedBlock['kind'] = draft.detectedTocField
       ? 'toc'
       : isSectionBreakOnly
         ? 'section-break'
         : isPageBreakOnly
           ? 'page-break'
-          : headingLevel
+          : draft.headingLevel
             ? 'heading'
             : 'paragraph';
 
     return {
-      index: blockIndex++,
+      index: finalIndex,
       kind,
-      headingLevel,
-      pStyleId,
+      headingLevel: draft.headingLevel,
+      pStyleId: draft.pStyleId,
       pPrXml,
       dominantRPrXml,
-      hasReviewMarkup,
-      previewText: detectedTocField
+      hasReviewMarkup: Boolean(draft.hasReviewMarkup),
+      previewText: draft.detectedTocField
         ? '[目录 / Table of Contents]'
         : isSectionBreakOnly
-          ? `[分节符 (${formatSectionBreakTypeLabel(sectionBreakType ?? 'nextPage')}) / Section Break]`
+          ? `[分节符 (${formatSectionBreakTypeLabel(draft.sectionBreakType ?? 'nextPage')}) / Section Break]`
           : isPageBreakOnly
             ? '[分页符 / Page Break]'
             : previewText,
-      rawXml,
+      rawXml: draft.rawXml ?? '',
       bodyRawXml,
       hasExplicitBreakAfter,
-      hasPageBreakBefore,
-      hasPageBreakAfter,
-      sectionBreakXml,
-      sectionBreakType,
-      ...(detectedTocField
+      hasPageBreakBefore: draft.hasPageBreakBefore,
+      hasPageBreakAfter: draft.hasPageBreakAfter,
+      sectionBreakXml: draft.sectionBreakXml,
+      sectionBreakType: draft.sectionBreakType,
+      ...(draft.detectedTocField
         ? {
-            tocMinLevel: detectedTocField.minLevel,
-            tocMaxLevel: detectedTocField.maxLevel,
-            tocShowPageNumbers: detectedTocField.showPageNumbers,
-            tocHyperlinks: detectedTocField.hyperlinks,
+            tocMinLevel: draft.detectedTocField.minLevel,
+            tocMaxLevel: draft.detectedTocField.maxLevel,
+            tocShowPageNumbers: draft.detectedTocField.showPageNumbers,
+            tocHyperlinks: draft.detectedTocField.hyperlinks,
           }
         : {}),
       isCoverSdt: false,
       segments,
     };
   };
+
+  const isNormalParagraphDraft = (item: IntermediateBodyItem): boolean => {
+    if (item.kind !== 'paragraph-draft') return false;
+    if (item.detectedTocField || item.headingLevel) return false;
+    const hasTokens = (item.tokens?.length ?? 0) > 0;
+    if (!hasTokens && (item.sectionBreakXml || item.hasPageBreakAfter || item.hasPageBreakBefore)) {
+      return false;
+    }
+    return true;
+  };
+
+  const intermediateItems: IntermediateBodyItem[] = [];
+  let inMultiParaToc = false;
 
   for (const child of childElements(bodyNode)) {
     const ln = localName(child);
@@ -1115,26 +1343,127 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
       const docPartGallery = findDescendant(child, 'docPartGallery');
       const galleryVal = getAttr(docPartGallery, 'val');
       const isCoverSdt = /cover/i.test(galleryVal);
-      const isTocSdt = /table of contents/i.test(galleryVal);
+
+      // Detect TOC SDT via docPartGallery, embedded TOC field instruction, or TOC1..9 paragraph styles
+      let tocOpts: ReturnType<typeof parseTocInstrOptions> | undefined;
+      let hasTocStyle = false;
+      const sdtContent = childElements(child).find((c) => localName(c) === 'sdtContent') ?? child;
+      const instrEls = findDescendants(sdtContent, 'instrText');
+      for (const el of instrEls) {
+        const txt = el.textContent ?? '';
+        if (/^\s*TOC\b/i.test(txt)) {
+          tocOpts = parseTocInstrOptions(txt);
+          break;
+        }
+      }
+      if (!tocOpts) {
+        const fldSimples = findDescendants(sdtContent, 'fldSimple');
+        for (const el of fldSimples) {
+          const instr = getAttr(el, 'instr');
+          if (/^\s*TOC\b/i.test(instr)) {
+            tocOpts = parseTocInstrOptions(instr);
+            break;
+          }
+        }
+      }
+      const pStyles = findDescendants(sdtContent, 'pStyle');
+      for (const ps of pStyles) {
+        if (/^TOC\s*[1-9]$/i.test(getAttr(ps, 'val'))) {
+          hasTocStyle = true;
+          break;
+        }
+      }
+
+      const isTocSdt =
+        !isCoverSdt &&
+        (/table of contents|\btoc\b|\u76ee\u5f55/i.test(galleryVal) ||
+          Boolean(tocOpts) ||
+          hasTocStyle);
+
+      if (isTocSdt) {
+        // If sdtContent contains a leading TOCHeading / "目录" / "Contents" paragraph, preserve it as its own block
+        const sdtParagraphs = childElements(sdtContent).filter((c) => localName(c) === 'p');
+        if (sdtParagraphs.length > 0) {
+          const firstP = sdtParagraphs[0];
+          const firstPStyle = getAttr(findDescendant(firstP, 'pStyle'), 'val');
+          const firstText = (firstP.textContent ?? '').trim();
+          const hasTocInstrInFirst =
+            findDescendants(firstP, 'instrText').some((el) => /^\s*TOC\b/i.test(el.textContent ?? '')) ||
+            findDescendants(firstP, 'fldSimple').some((el) => /^\s*TOC\b/i.test(getAttr(el, 'instr')));
+          if (
+            !hasTocInstrInFirst &&
+            !/^TOC\s*[1-9]$/i.test(firstPStyle) &&
+            firstText.length > 0 &&
+            (/^TOCHeading$/i.test(firstPStyle) ||
+              /^(?:\u76ee\s*\u5f55|Contents|Table of Contents)$/i.test(firstText))
+          ) {
+            const headingIdx = blockIndex++;
+            const headingXml = serializer.serializeToString(firstP);
+            intermediateItems.push(parseParagraphDraft(firstP, headingIdx, headingXml));
+            bodyRawNodes.push({ localName: 'p', rawXml: headingXml, blockIndex: headingIdx });
+          }
+        }
+        const idx = blockIndex++;
+        intermediateItems.push({
+          origIndex: idx,
+          kind: 'block',
+          block: {
+            index: idx,
+            kind: 'toc',
+            previewText: '[目录 / Table of Contents]',
+            rawXml: rawChildXml,
+            hasExplicitBreakAfter: false,
+            isCoverSdt: false,
+            ...(tocOpts
+              ? {
+                  tocMinLevel: tocOpts.minLevel,
+                  tocMaxLevel: tocOpts.maxLevel,
+                  tocShowPageNumbers: tocOpts.showPageNumbers,
+                  tocHyperlinks: tocOpts.hyperlinks,
+                }
+              : {}),
+            segments: [],
+          },
+        });
+        bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: idx });
+        continue;
+      }
+
       const text = (child.textContent ?? '').trim();
-      const idx = blockIndex;
-      blocks.push({
-        index: blockIndex++,
-        kind: isCoverSdt ? 'sdt-cover' : isTocSdt ? 'toc' : 'paragraph',
-        previewText: isTocSdt ? '[目录 / Table of Contents]' : (text || '[文档内容控件]'),
-        rawXml: rawChildXml,
-        hasExplicitBreakAfter: isCoverSdt,
-        isCoverSdt,
-        segments: !isTocSdt && text ? [{ text, commentIds: [] }] : [],
+      const idx = blockIndex++;
+      intermediateItems.push({
+        origIndex: idx,
+        kind: 'block',
+        block: {
+          index: idx,
+          kind: isCoverSdt ? 'sdt-cover' : 'paragraph',
+          previewText: text || '[文档内容控件]',
+          rawXml: rawChildXml,
+          hasExplicitBreakAfter: isCoverSdt,
+          isCoverSdt,
+          segments: text ? [{ text, commentIds: [] }] : [],
+        },
       });
       bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: idx });
       continue;
     }
 
     if (ln === 'p') {
-      const pBlock = processParagraph(child, rawChildXml);
-      blocks.push(pBlock);
-      bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: pBlock.index });
+      const idx = blockIndex++;
+      const draft = parseParagraphDraft(child, idx, rawChildXml);
+      if (inMultiParaToc) {
+        if (draft.hasFieldEnd) {
+          inMultiParaToc = false;
+        }
+        bodyRawNodes.push({ localName: ln, rawXml: rawChildXml });
+        continue;
+      }
+      if (draft.unclosedTocField) {
+        draft.detectedTocField = draft.unclosedTocField;
+        inMultiParaToc = true;
+      }
+      intermediateItems.push(draft);
+      bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: idx });
       continue;
     }
 
@@ -1146,10 +1475,8 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
           const cellText = childElements(tc)
             .filter((c) => localName(c) === 'p')
             .map((p) => {
-              // Extract plain text including OMML inside table cells
-              const parsedCell = processParagraph(p);
-              // undo blockIndex increment for inner table cell paragraphs
-              blockIndex--;
+              const cellDraft = parseParagraphDraft(p, -1);
+              const parsedCell = finalizeParagraphDraft(cellDraft, -1, { localRevisionsOnly: true });
               return parsedCell.segments.map((s) => s.text).join('').trim();
             })
             .join(' ');
@@ -1157,16 +1484,20 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
         }
         if (rowCells.length > 0) rows.push(rowCells);
       }
-      const idx = blockIndex;
-      blocks.push({
-        index: blockIndex++,
-        kind: 'table',
-        previewText: `[表格 ${rows.length}×${rows[0]?.length ?? 0}] ${rows[0]?.join(' | ') ?? ''}`,
-        rawXml: rawChildXml,
-        hasExplicitBreakAfter: false,
-        isCoverSdt: false,
-        segments: [],
-        tableRows: rows,
+      const idx = blockIndex++;
+      intermediateItems.push({
+        origIndex: idx,
+        kind: 'block',
+        block: {
+          index: idx,
+          kind: 'table',
+          previewText: `[表格 ${rows.length}×${rows[0]?.length ?? 0}] ${rows[0]?.join(' | ') ?? ''}`,
+          rawXml: rawChildXml,
+          hasExplicitBreakAfter: false,
+          isCoverSdt: false,
+          segments: [],
+          tableRows: rows,
+        },
       });
       bodyRawNodes.push({ localName: ln, rawXml: rawChildXml, blockIndex: idx });
       continue;
@@ -1176,51 +1507,126 @@ export async function parseDocxBytes(input: Uint8Array | ArrayBuffer): Promise<P
     bodyRawNodes.push({ localName: ln, rawXml: rawChildXml });
   }
 
-  // 5. Smart Cover Detection (scans up to 120 blocks & multi-page front matter)
+  const absorbedOrigToTargetItem = new Map<number, IntermediateBodyItem>();
+  const stitchedItems = stitchParagraphTokenBlocks(intermediateItems, {
+    isNormalParagraph: isNormalParagraphDraft,
+    getTokens: (it) => it.tokens ?? [],
+    setTokens: (it, tokens) => {
+      it.tokens = tokens;
+    },
+    getParaMarkRevision: (it) => it.paraMarkRevision,
+    setParaMarkRevision: (it, rev) => {
+      it.paraMarkRevision = rev;
+    },
+    hasPageBreakBefore: (it) => Boolean(it.hasPageBreakBefore),
+    hasPageBreakAfter: (it) => Boolean(it.hasPageBreakAfter),
+    hasSectionBreak: (it) => Boolean(it.sectionBreakXml),
+    copyTrailingBreakProps: (from, to) => {
+      to.hasPageBreakAfter = from.hasPageBreakAfter;
+      to.sectionBreakXml = from.sectionBreakXml;
+      to.sectionBreakType = from.sectionBreakType;
+    },
+    markReviewMarkup: (it) => {
+      it.hasReviewMarkup = true;
+    },
+    onMerged: (absorbed, target) => {
+      absorbedOrigToTargetItem.set(absorbed.origIndex, target);
+    },
+  });
+
+  const itemFinalIndexMap = new Map<IntermediateBodyItem, number>();
+  for (let i = 0; i < stitchedItems.length; i++) {
+    const it = stitchedItems[i];
+    itemFinalIndexMap.set(it, i);
+    if (it.kind === 'block' && it.block) {
+      it.block.index = i;
+      blocks.push(it.block);
+    } else {
+      blocks.push(finalizeParagraphDraft(it, i));
+    }
+  }
+
+  const origIndexToFinalBlockIndex = new Map<number, number>();
+  for (const it of intermediateItems) {
+    const finalIdx = itemFinalIndexMap.get(it);
+    if (finalIdx !== undefined) {
+      origIndexToFinalBlockIndex.set(it.origIndex, finalIdx);
+    }
+  }
+  for (const [absorbedOrig, targetItem] of absorbedOrigToTargetItem.entries()) {
+    const finalIdx = itemFinalIndexMap.get(targetItem);
+    if (finalIdx !== undefined) {
+      origIndexToFinalBlockIndex.set(absorbedOrig, finalIdx);
+    }
+  }
+  for (const rawNode of bodyRawNodes) {
+    if (rawNode.blockIndex !== undefined) {
+      rawNode.blockIndex = origIndexToFinalBlockIndex.get(rawNode.blockIndex) ?? rawNode.blockIndex;
+    }
+  }
+
+  // 5. Smart Cover / Front-Matter Detection:
+  // Prefer locating the Chinese Abstract heading line first so all cover & front-matter
+  // blocks before the Chinese abstract are preserved losslessly.
   let detectedCoverEndIndex = 0;
-  const scanLimit = Math.min(blocks.length, 120);
+  const scanLimit = Math.min(blocks.length, 150);
   let resolvedInPass1 = false;
   for (let i = 0; i < scanLimit; i++) {
     const b = blocks[i];
-    if (b.isCoverSdt) {
-      detectedCoverEndIndex = i + 1;
-      continue;
-    }
-    if (i > 0 && b.hasPageBreakBefore && b.kind !== 'page-break' && b.kind !== 'section-break') {
-      if (isFrontMatterDeclarationText(b.previewText)) {
-        detectedCoverEndIndex = i;
-        continue;
-      }
-      detectedCoverEndIndex = i;
-      resolvedInPass1 = true;
-      break;
-    }
-    if (b.hasExplicitBreakAfter || b.kind === 'page-break' || b.kind === 'section-break') {
-      let nextNonEmpty: ParsedBlock | undefined;
-      for (let j = i + 1; j < scanLimit; j++) {
-        const nb = blocks[j];
-        if (nb.kind !== 'page-break' && nb.kind !== 'section-break' && nb.previewText.trim().length > 0) {
-          nextNonEmpty = nb;
-          break;
-        }
-      }
-      if (nextNonEmpty && isFrontMatterDeclarationText(nextNonEmpty.previewText)) {
-        detectedCoverEndIndex = i + 1;
-        continue;
-      }
-      detectedCoverEndIndex = i + 1;
-      resolvedInPass1 = true;
-      break;
-    }
     if (
-      i > 0 &&
-      isBodyStartText(b.previewText) &&
-      !isFrontMatterDeclarationText(b.previewText) &&
-      !isCoverLikeText(b.previewText)
+      b.kind !== 'page-break' &&
+      b.kind !== 'section-break' &&
+      b.kind !== 'toc' &&
+      isZhAbstractHeadingText(b.previewText)
     ) {
       detectedCoverEndIndex = i;
       resolvedInPass1 = true;
       break;
+    }
+  }
+  if (!resolvedInPass1) {
+    for (let i = 0; i < scanLimit; i++) {
+      const b = blocks[i];
+      if (b.isCoverSdt) {
+        detectedCoverEndIndex = i + 1;
+        continue;
+      }
+      if (i > 0 && b.hasPageBreakBefore && b.kind !== 'page-break' && b.kind !== 'section-break') {
+        if (isFrontMatterDeclarationText(b.previewText)) {
+          detectedCoverEndIndex = i;
+          continue;
+        }
+        detectedCoverEndIndex = i;
+        resolvedInPass1 = true;
+        break;
+      }
+      if (b.hasExplicitBreakAfter || b.kind === 'page-break' || b.kind === 'section-break') {
+        let nextNonEmpty: ParsedBlock | undefined;
+        for (let j = i + 1; j < scanLimit; j++) {
+          const nb = blocks[j];
+          if (nb.kind !== 'page-break' && nb.kind !== 'section-break' && nb.previewText.trim().length > 0) {
+            nextNonEmpty = nb;
+            break;
+          }
+        }
+        if (nextNonEmpty && isFrontMatterDeclarationText(nextNonEmpty.previewText)) {
+          detectedCoverEndIndex = i + 1;
+          continue;
+        }
+        detectedCoverEndIndex = i + 1;
+        resolvedInPass1 = true;
+        break;
+      }
+      if (
+        i > 0 &&
+        isBodyStartText(b.previewText) &&
+        !isFrontMatterDeclarationText(b.previewText) &&
+        !isCoverLikeText(b.previewText)
+      ) {
+        detectedCoverEndIndex = i;
+        resolvedInPass1 = true;
+        break;
+      }
     }
   }
   if (!resolvedInPass1 && detectedCoverEndIndex === 0) {
@@ -1341,19 +1747,24 @@ export function extractBodyWithCoverIndex(
       const rev = bundle.revisionsMap[revisionId];
       if (rev) {
         const annKey = `revision:${revisionId}`;
-        annotationsMap.set(annKey, {
-          id: annKey,
-          type: 'revision',
-          revisionKind: rev.kind,
-          author: rev.author,
-          date: rev.date,
-          originalText: rev.originalText,
-          suggestedText: rev.suggestedText,
-          anchorStart: start,
-          anchorEnd: end,
-          status: 'open',
-          replies: [],
-        });
+        const existing = annotationsMap.get(annKey);
+        if (existing) {
+          existing.anchorEnd = end;
+        } else {
+          annotationsMap.set(annKey, {
+            id: annKey,
+            type: 'revision',
+            revisionKind: rev.kind,
+            author: rev.author,
+            date: rev.date,
+            originalText: rev.originalText,
+            suggestedText: rev.suggestedText,
+            anchorStart: start,
+            anchorEnd: end,
+            status: 'open',
+            replies: [],
+          });
+        }
       }
     }
   };
@@ -1405,6 +1816,7 @@ export function extractBodyWithCoverIndex(
     const def = createDefaultTocConfig(tocId, true);
     tocBlocks.push({
       ...def,
+      title: '',
       ...(block.tocMinLevel !== undefined ? { minLevel: block.tocMinLevel } : {}),
       ...(block.tocMaxLevel !== undefined ? { maxLevel: block.tocMaxLevel } : {}),
       ...(block.tocShowPageNumbers !== undefined
@@ -1427,10 +1839,6 @@ export function extractBodyWithCoverIndex(
 
   bodyBlocks.forEach((block, idx) => {
     const hasNext = idx < bodyBlocks.length - 1;
-    if (block.kind === 'toc') {
-      appendTocBlock(block, hasNext);
-      return;
-    }
     if (block.kind === 'page-break') {
       appendPageBreakBlock(block.rawXml, hasNext);
       return;
@@ -1447,6 +1855,11 @@ export function extractBodyWithCoverIndex(
 
     if (block.hasPageBreakBefore) {
       appendPageBreakBlock('<w:p><w:r><w:br w:type="page"/></w:r></w:p>', true);
+    }
+
+    if (block.kind === 'toc') {
+      appendTocBlock(block, hasNext);
+      return;
     }
 
     if (block.kind === 'table' && block.tableRows && block.tableRows.length > 0) {

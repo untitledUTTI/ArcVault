@@ -9,6 +9,13 @@ import {
   type RevisionMeta,
 } from './docxParser';
 import type { CitationSidecarEntry } from '../../types/archive';
+import {
+  coalesceParagraphTokens,
+  coalesceParsedBlocksRevisions,
+  stitchParagraphTokenBlocks,
+  type ParaMarkRevision,
+  type ParagraphToken,
+} from './revisionCoalescer';
 
 const FREESECT = 0xffffffff;
 const ENDOFCHAIN = 0xfffffffe;
@@ -1240,10 +1247,17 @@ function parseOle2WordDoc(rawBytes: Uint8Array): ParsedDocxBundle {
   flushTableIfAny();
   flushParagraph(false);
 
+  const coalescedBlocks = coalesceParsedBlocksRevisions(blocks, revisionsMap, {
+    insertionAnchorToken: INSERTION_ANCHOR_TOKEN,
+    idPrefix: 'doc_rev_',
+    rebuildRawXml: (blk, text) =>
+      buildParagraphXml(text, blk.headingLevel, Boolean(blk.hasExplicitBreakAfter)),
+  });
+
   return {
     rawBytes,
-    blocks,
-    detectedCoverEndIndex: detectCoverCutoff(blocks),
+    blocks: coalescedBlocks,
+    detectedCoverEndIndex: detectCoverCutoff(coalescedBlocks),
     commentsMap,
     revisionsMap,
     footnotesMap: {},
@@ -1534,44 +1548,101 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
   let commentCounter = 1;
   const activeComments = new Set<string>();
 
-  const items: Array<
-    | { kind: 'paragraph'; text: string; headingLevel?: number; pageBreak?: boolean; segments?: ParsedSegment[] }
-    | { kind: 'table'; rows: string[][] }
-  > = [];
-
-  const extractSegments = (el: XmlElement): ParsedSegment[] => {
-    const segs: ParsedSegment[] = [];
-    const pushSeg = (text: string, revisionId?: string) => {
-      if (!text) return;
-      const cids = Array.from(activeComments);
-      const prev = segs[segs.length - 1];
-      if (
-        prev &&
-        prev.revisionId === revisionId &&
-        prev.commentIds.length === cids.length &&
-        prev.commentIds.every((id, j) => id === cids[j])
-      ) {
-        prev.text += text;
-      } else {
-        segs.push({ text, commentIds: cids, revisionId });
+  type XmlDraftItem =
+    | {
+        kind: 'paragraph';
+        tokens: ParagraphToken[];
+        headingLevel?: number;
+        pageBreak: boolean;
+        paraMarkRevision?: ParaMarkRevision;
       }
-    };
+    | { kind: 'table'; rows: string[][] };
 
-    const collectPlain = (n: XmlNode): string => {
-      if (n.nodeType !== 1) return '';
-      const ln = xmlLocalName(n);
+  const draftItems: XmlDraftItem[] = [];
+
+  const INVISIBLE_XML_NODES = new Set([
+    'proofErr',
+    'bookmarkStart',
+    'bookmarkEnd',
+    'permStart',
+    'permEnd',
+    'moveFromRangeStart',
+    'moveFromRangeEnd',
+    'moveToRangeStart',
+    'moveToRangeEnd',
+  ]);
+
+  const collectPlain = (n: XmlNode, mode: 'plain' | 'ins' | 'del' = 'plain'): string => {
+    if (n.nodeType !== 1) return '';
+    const ln = xmlLocalName(n);
+    if (ln === 'rPr' || ln === 'pPr' || ln === 'instrText' || ln === 'fldChar') return '';
+    if (mode === 'ins') {
+      if (ln === 'del' || ln === 'delText' || ln === 'moveFrom') return '';
+      if (ln === 't') return n.textContent ?? '';
+    } else if (mode === 'del') {
+      if (ln === 'ins' || ln === 'moveTo') return '';
+      if (ln === 'delText' || ln === 't') return n.textContent ?? '';
+    } else {
       if (ln === 't' || ln === 'delText') return n.textContent ?? '';
-      if (ln === 'tab') return '\t';
-      if (ln === 'br') return '\n';
-      let s = '';
-      for (let k = 0; k < n.childNodes.length; k++) s += collectPlain(n.childNodes[k]);
-      return s;
+    }
+    if (ln === 'tab') return '\t';
+    if (ln === 'br') return '\n';
+    let s = '';
+    for (let k = 0; k < n.childNodes.length; k++) s += collectPlain(n.childNodes[k], mode);
+    return s;
+  };
+
+  const extractParaMarkRevision = (pEl: XmlElement): ParaMarkRevision | undefined => {
+    for (let i = 0; i < pEl.childNodes.length; i++) {
+      const ch = pEl.childNodes[i];
+      if (ch.nodeType !== 1 || xmlLocalName(ch) !== 'pPr') continue;
+      for (let j = 0; j < ch.childNodes.length; j++) {
+        const rPr = ch.childNodes[j];
+        if (rPr.nodeType !== 1 || xmlLocalName(rPr) !== 'rPr') continue;
+        for (let k = 0; k < rPr.childNodes.length; k++) {
+          const pm = rPr.childNodes[k];
+          if (pm.nodeType !== 1) continue;
+          const ln = xmlLocalName(pm);
+          if (ln === 'ins' || ln === 'del') {
+            const pmEl = pm as XmlElement;
+            return {
+              kind: ln === 'del' ? 'delete' : 'insert',
+              author: xmlAttr(pmEl, 'author') || '审阅修订',
+              date: (xmlAttr(pmEl, 'date') || new Date().toISOString()).slice(0, 10),
+            };
+          }
+        }
+      }
+    }
+    return undefined;
+  };
+
+  const extractTokens = (el: XmlElement): ParagraphToken[] => {
+    const tokens: ParagraphToken[] = [];
+    const pushToken = (
+      kind: ParagraphToken['kind'],
+      text: string,
+      author?: string,
+      date?: string,
+    ) => {
+      if (!text) return;
+      tokens.push({
+        kind,
+        text,
+        commentIds: Array.from(activeComments),
+        author,
+        date,
+      });
     };
 
     const walk = (n: XmlNode) => {
       if (n.nodeType !== 1) return;
       const xEl = n as XmlElement;
       const ln = xmlLocalName(xEl);
+
+      if (ln === 'pPr' || ln === 'rPr' || INVISIBLE_XML_NODES.has(ln)) {
+        return;
+      }
 
       if (ln === 'annotation') {
         const type = xmlAttr(xEl, 'type');
@@ -1598,54 +1669,36 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
         }
       }
 
-      if (ln === 'ins') {
+      if (ln === 'ins' || ln === 'moveTo') {
         const author = xmlAttr(xEl, 'author') || '审阅修订';
         const date = (xmlAttr(xEl, 'date') || new Date().toISOString()).slice(0, 10);
-        const insText = collectPlain(xEl);
+        const insText = collectPlain(xEl, 'ins');
         if (insText) {
-          const rid = `xml_rev_${revCounter++}`;
-          revisionsMap[rid] = {
-            id: rid,
-            kind: 'insert',
-            author,
-            date,
-            originalText: '',
-            suggestedText: insText,
-          };
-          pushSeg(INSERTION_ANCHOR_TOKEN, rid);
+          pushToken('ins', insText, author, date);
         }
         return;
       }
 
-      if (ln === 'del') {
+      if (ln === 'del' || ln === 'moveFrom') {
         const author = xmlAttr(xEl, 'author') || '审阅修订';
         const date = (xmlAttr(xEl, 'date') || new Date().toISOString()).slice(0, 10);
-        const delText = collectPlain(xEl);
+        const delText = collectPlain(xEl, 'del');
         if (delText) {
-          const rid = `xml_rev_${revCounter++}`;
-          revisionsMap[rid] = {
-            id: rid,
-            kind: 'delete',
-            author,
-            date,
-            originalText: delText,
-            suggestedText: '',
-          };
-          pushSeg(delText, rid);
+          pushToken('del', delText, author, date);
         }
         return;
       }
 
       if (ln === 't') {
-        pushSeg(xEl.textContent ?? '');
+        pushToken('text', xEl.textContent ?? '');
         return;
       }
       if (ln === 'tab') {
-        pushSeg('\t');
+        pushToken('text', '\t');
         return;
       }
       if (ln === 'br') {
-        pushSeg('\n');
+        pushToken('text', '\n');
         return;
       }
       for (let k = 0; k < xEl.childNodes.length; k++) {
@@ -1654,7 +1707,7 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
     };
 
     walk(el);
-    return segs;
+    return tokens;
   };
 
   const walkBody = (node: XmlNode) => {
@@ -1664,8 +1717,8 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
       const el = ch as XmlElement;
       const ln = xmlLocalName(el);
       if (ln === 'p') {
-        const segments = extractSegments(el);
-        const text = segments.map((s) => s.text).join('').trim();
+        const tokens = extractTokens(el);
+        const paraMarkRevision = extractParaMarkRevision(el);
         const brList = el.getElementsByTagName('*');
         let pageBreak = false;
         let headingLevel: number | undefined;
@@ -1681,8 +1734,8 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
             if (m) headingLevel = Number(m[1]);
           }
         }
-        if (text || pageBreak) {
-          items.push({ kind: 'paragraph', text, headingLevel, pageBreak, segments });
+        if (tokens.length > 0 || pageBreak || paraMarkRevision) {
+          draftItems.push({ kind: 'paragraph', tokens, headingLevel, pageBreak, paraMarkRevision });
         }
       } else if (ln === 'tbl') {
         const rows: string[][] = [];
@@ -1697,8 +1750,13 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
             for (let p = 0; p < tc.childNodes.length; p++) {
               const pNode = tc.childNodes[p];
               if (pNode.nodeType === 1 && xmlLocalName(pNode) === 'p') {
-                const segs = extractSegments(pNode as XmlElement);
-                const t = segs.map((s) => s.text).join('').trim();
+                const cellTokens = extractTokens(pNode as XmlElement);
+                let localCnt = 1;
+                const { segments } = coalesceParagraphTokens(cellTokens, {
+                  insertionAnchorToken: INSERTION_ANCHOR_TOKEN,
+                  nextRevId: () => `xml_cell_rev_${localCnt++}`,
+                });
+                const t = segments.map((s) => s.text).join('').trim();
                 if (t) cellParas.push(t);
               }
             }
@@ -1706,7 +1764,7 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
           }
           if (rowCells.length > 0) rows.push(rowCells);
         }
-        if (rows.length > 0) items.push({ kind: 'table', rows });
+        if (rows.length > 0) draftItems.push({ kind: 'table', rows });
       } else {
         walkBody(el);
       }
@@ -1714,6 +1772,57 @@ function parseWord2003XmlDoc(rawBytes: Uint8Array, xmlStr: string): ParsedDocxBu
   };
 
   walkBody(root);
+
+  const stitchedDrafts = stitchParagraphTokenBlocks(draftItems, {
+    isNormalParagraph: (it) => it.kind === 'paragraph' && !it.headingLevel,
+    getTokens: (it) => (it.kind === 'paragraph' ? it.tokens : []),
+    setTokens: (it, tokens) => {
+      if (it.kind === 'paragraph') it.tokens = tokens;
+    },
+    getParaMarkRevision: (it) => (it.kind === 'paragraph' ? it.paraMarkRevision : undefined),
+    setParaMarkRevision: (it, rev) => {
+      if (it.kind === 'paragraph') it.paraMarkRevision = rev;
+    },
+    hasPageBreakBefore: () => false,
+    hasPageBreakAfter: (it) => (it.kind === 'paragraph' ? it.pageBreak : false),
+    hasSectionBreak: () => false,
+    copyTrailingBreakProps: (from, to) => {
+      if (from.kind === 'paragraph' && to.kind === 'paragraph') {
+        to.pageBreak = from.pageBreak;
+      }
+    },
+    markReviewMarkup: () => {},
+  });
+
+  const items: Array<
+    | { kind: 'paragraph'; text: string; headingLevel?: number; pageBreak?: boolean; segments?: ParsedSegment[] }
+    | { kind: 'table'; rows: string[][] }
+  > = [];
+
+  for (const d of stitchedDrafts) {
+    if (d.kind === 'table') {
+      items.push(d);
+      continue;
+    }
+    const { segments, revisions } = coalesceParagraphTokens(d.tokens, {
+      insertionAnchorToken: INSERTION_ANCHOR_TOKEN,
+      nextRevId: () => `xml_rev_${revCounter++}`,
+    });
+    for (const rev of revisions) {
+      revisionsMap[rev.id] = rev;
+    }
+    const text = segments.map((s) => s.text).join('').trim();
+    if (text || d.pageBreak) {
+      items.push({
+        kind: 'paragraph',
+        text,
+        headingLevel: d.headingLevel,
+        pageBreak: d.pageBreak,
+        segments,
+      });
+    }
+  }
+
   return buildBundleFromPlainParagraphs(rawBytes, items, commentsMap, revisionsMap);
 }
 

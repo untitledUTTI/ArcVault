@@ -363,6 +363,21 @@ export type ExportCoverPolicy = 'source-cover' | 'template-cover' | 'none';
 export type ExportPaperLanguage = 'auto' | 'zh' | 'en';
 export type ResolvedPaperLanguage = 'zh' | 'en';
 
+export type WorkTitleFormatStyle = 'italic' | 'guillemet';
+export type WorkTitleOverrideDecision = 'italic' | 'guillemet' | 'ignore';
+
+export interface CustomWorkTitleTerm {
+  text: string;
+  style: WorkTitleFormatStyle;
+}
+
+export interface WorkTitleExportDecision {
+  blockIndex: number;
+  text: string;
+  style: WorkTitleFormatStyle;
+  replaceSurroundingQuotes?: boolean;
+}
+
 export interface DocxStyledRun {
   text: string;
   rPrXml?: string;
@@ -597,6 +612,10 @@ export interface ArchiveDocument {
   longQuoteOverrides?: Record<string, LongQuoteOverrideDecision>;
   /** Export paper language preference ('auto' | 'zh' | 'en') for quote & typography rules */
   exportPaperLanguage?: ExportPaperLanguage;
+  /** Per-work-title formatting overrides keyed by deterministic FNV-1a candidate key */
+  workTitleOverrides?: Record<string, WorkTitleOverrideDecision>;
+  /** User-added custom book/work title terms to format on export */
+  customWorkTitles?: CustomWorkTitleTerm[];
   /** Integrity & seal state */
   isSealed: boolean;
   sealedHash?: string;
@@ -863,6 +882,7 @@ export interface AppSettings {
   haptics?: HapticsSettings;
   gyroscope?: GyroscopeSettings;
   scrollScrubber?: ScrollScrubberSettings;
+  freeCursorMaxScrollSpeed?: number;
   reviewEditStrategy?: ReviewEditStrategy;
   devicePreview?: DevicePreviewOverride;
   displayCornerMode?: DisplayCornerMode;

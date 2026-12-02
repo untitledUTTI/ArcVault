@@ -226,7 +226,7 @@ class DemoSeed {
         slides: [
           PptxSlideData(
             index: 1,
-            title: 'ArcVault · 穹档 阶段汇报',
+            title: 'ArcVault · 文溯 阶段汇报',
             bullets: ['Local-First 个人数字档案库', 'Word 无损封面剥离 & 平行批注'],
             notes: '开场 2 分钟说明架构优势',
           ),

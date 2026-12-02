@@ -10,17 +10,17 @@ export const DEFAULT_TYPOGRAPHY: TypographySettings = {
 };
 
 const UI_PRESET_MAP: Record<Exclude<UiFontPreset, 'custom'>, string> = {
-  'system-sans': `'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif`,
+  'system-sans': `'Inter', 'SF Pro Text', 'Segoe UI', 'Roboto', 'Helvetica Neue', system-ui, -apple-system, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif`,
   'noto-sans-sc': `'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif`,
   pingfang: `'PingFang SC', 'Hiragino Sans GB', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', sans-serif`,
-  serif: `'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', Georgia, serif`,
+  serif: `'Georgia', 'Times New Roman', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', serif`,
   rounded: `'SF Pro Rounded', 'Nunito', 'YouYuan', 'Microsoft YaHei UI', sans-serif`,
 };
 
 const EDITOR_PRESET_MAP: Record<Exclude<EditorFontPreset, 'custom'>, string> = {
-  sans: `'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', system-ui, sans-serif`,
+  sans: `'Inter', 'SF Pro Text', 'Segoe UI', 'Roboto', 'Helvetica Neue', system-ui, -apple-system, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif`,
   'noto-sans-sc': `'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei UI', sans-serif`,
-  'academic-serif': `'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', Georgia, serif`,
+  'academic-serif': `'Georgia', 'Times New Roman', 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', serif`,
   wenkai: `'LXGW WenKai', '霞鹜文楷', 'LXGW WenKai TC', 'Kaiti SC', 'KaiTi', 'STKaiti', serif`,
   xiaowei: `'ZCOOL XiaoWei', 'Noto Serif SC', 'Songti SC', serif`,
   mono: `'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, 'Microsoft YaHei UI', monospace`,

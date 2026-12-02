@@ -39,7 +39,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(systemPopCount, 0);
-    expect(find.text('再按一次返回键退出穹档'), findsOneWidget);
+    expect(find.text('再按一次返回键退出文溯'), findsOneWidget);
 
     // Waiting beyond 2.2s disarms the guard automatically
     await tester.pump(const Duration(milliseconds: 2300));

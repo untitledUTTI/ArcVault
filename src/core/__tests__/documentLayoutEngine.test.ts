@@ -415,4 +415,75 @@ describe('Phase 4: DocumentLayoutEngine & multi-section/TOC export', () => {
     expect(restored?.sections[1].differentFirstPage).toBe(true);
     expect(restored?.tocBlocks[0].title).toBe('目录');
   });
+
+  it('detects Chinese Abstract heading as cover split boundary and preserves multi-paragraph/SDT auto TOC without adding title', async () => {
+    const zip = new JSZip();
+    zip.file(
+      '[Content_Types].xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+        <Default Extension="xml" ContentType="application/xml"/>
+        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+      </Types>`,
+    );
+    zip.file(
+      '_rels/.rels',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      'word/document.xml',
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:r><w:t>某某大学硕士学位论文</w:t></w:r></w:p>
+          <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+          <w:p><w:r><w:t>原创性声明</w:t></w:r></w:p>
+          <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+          <w:p><w:r><w:t>摘 要</w:t></w:r></w:p>
+          <w:p><w:r><w:t>本文研究了多模态检索。</w:t></w:r></w:p>
+          <w:p><w:r><w:t>目录</w:t></w:r></w:p>
+          <w:p>
+            <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+            <w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+            <w:r><w:t>1 引言 1</w:t></w:r>
+          </w:p>
+          <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>2 相关工作 3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 引言</w:t></w:r></w:p>
+          <w:sectPr/>
+        </w:body>
+      </w:document>`,
+    );
+
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const bundle = await parseDocxBytes(bytes);
+    // Cover(0), PageBreak(1), Declaration(2), PageBreak(3) => 4 blocks before "摘 要"(4)
+    expect(bundle.detectedCoverEndIndex).toBe(4);
+
+    const extracted = extractBodyWithCoverIndex(bundle, bundle.detectedCoverEndIndex, 'markdown');
+    expect(extracted.text).toContain('摘 要');
+    expect(extracted.text).toContain('<!-- arc:toc id="toc-1" -->');
+    expect(extracted.text).not.toContain('2 相关工作 3');
+    expect(extracted.layoutSidecar?.tocBlocks).toHaveLength(1);
+    expect(extracted.layoutSidecar?.tocBlocks[0].title).toBe('');
+
+    const exported = await exportToDocx({
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: extracted.text,
+      format: 'markdown',
+      citationsSidecar: [],
+      layoutSidecar: extracted.layoutSidecar,
+      mode: 'clean',
+      title: 'TOC',
+      author: 'ArcVault',
+    });
+    const outZip = await JSZip.loadAsync(exported);
+    const outDocXml = (await outZip.file('word/document.xml')?.async('string')) ?? '';
+    expect(outDocXml).toContain('TOC \\o &quot;1-3&quot;');
+    expect(outDocXml).not.toContain('<w:pStyle w:val="TOCHeading"/>');
+  });
 });

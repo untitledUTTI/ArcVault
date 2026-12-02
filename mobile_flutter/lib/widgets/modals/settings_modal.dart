@@ -9,6 +9,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/academic_engines.dart';
 import '../../core/arc_typography.dart';
 import '../../core/device_layout.dart';
+import '../../core/free_cursor.dart';
 import '../../core/open_source_licenses.dart';
 import '../../core/tutorial_flow.dart';
 import '../../i18n/dictionaries.dart';
@@ -177,7 +178,7 @@ class _SettingsModalState extends State<SettingsModal> {
                 _tabChip(SettingsTab.archive, LucideIcons.folderCog, isZh ? '目录与归档' : 'Archive'),
                 _tabChip(SettingsTab.device, LucideIcons.smartphone, isZh ? '触控与多端' : 'Touch & Sync'),
                 _tabChip(SettingsTab.ai, LucideIcons.cpu, isZh ? 'AI 与 Skills' : 'AI & Skills'),
-                _tabChip(SettingsTab.about, LucideIcons.info, isZh ? '关于穹档' : 'About'),
+                _tabChip(SettingsTab.about, LucideIcons.info, isZh ? '关于文溯' : 'About'),
               ],
             ),
           ),
@@ -621,7 +622,7 @@ class _SettingsModalState extends State<SettingsModal> {
                     const SizedBox(height: 4),
                     Text(
                       isZh
-                          ? 'ArcVault 穹档 · 学术版本管理与审阅工作台 12345'
+                          ? 'ArcVault 文溯 · 学术版本管理与审阅工作台 12345'
                           : 'ArcVault · Academic Archive & Review Workspace 12345',
                       style: uiPreviewStyle,
                     ),
@@ -1233,6 +1234,53 @@ class _SettingsModalState extends State<SettingsModal> {
                         ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  Divider(height: 1, color: t.borderSubtle),
+                  const SizedBox(height: 10),
+                  _sliderRow(
+                    label: isZh
+                        ? '自由光标边缘滚动最大速度'
+                        : 'Free Cursor Edge Scroll Max Speed',
+                    valueLabel: '${s.freeCursorMaxScrollSpeed.round()} px/s',
+                    value: s.freeCursorMaxScrollSpeed,
+                    min: kFreeCursorMaxScrollSpeedMin,
+                    max: kFreeCursorMaxScrollSpeedMax,
+                    onChanged: (v) => c.updateSettings(
+                      s.copyWith(
+                        freeCursorMaxScrollSpeed:
+                            normalizeFreeCursorMaxScrollSpeed((v / 100).round() * 100.0),
+                      ),
+                    ),
+                  ),
+                  Text(
+                    isZh
+                        ? '在页面顶部或底部左右移动自由光标时，横向滑动加速页面滚动的上限速度。'
+                        : 'Max auto-scroll speed when swiping left/right with the free cursor near the top or bottom edge.',
+                    style: TextStyle(fontSize: 11.5, color: t.textSecondary, height: 1.45),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final preset in [
+                        (label: isZh ? '柔和 800' : 'Gentle 800', speed: 800.0),
+                        (label: isZh ? '标准 1600' : 'Standard 1600', speed: 1600.0),
+                        (label: isZh ? '快速 2400' : 'Fast 2400', speed: 2400.0),
+                        (label: isZh ? '极速 3200' : 'Turbo 3200', speed: 3200.0),
+                      ])
+                        ChoiceChip(
+                          label: Text(preset.label, style: const TextStyle(fontSize: 11.5)),
+                          selected: s.freeCursorMaxScrollSpeed.round() == preset.speed.round(),
+                          onSelected: (_) {
+                            c.triggerHaptic(HapticPattern.selection);
+                            c.updateSettings(
+                              s.copyWith(freeCursorMaxScrollSpeed: preset.speed),
+                            );
+                          },
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -1755,7 +1803,7 @@ class _SettingsModalState extends State<SettingsModal> {
   List<Widget> _buildAboutTab(ArcThemeTokens t, bool isZh) {
     return [
       ScrubberSectionAnchor(
-        title: isZh ? '关于穹档' : 'About ArcVault',
+        title: isZh ? '关于文溯' : 'About ArcVault',
         child: ArcCardSurface(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -1769,7 +1817,7 @@ class _SettingsModalState extends State<SettingsModal> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('ArcVault · 穹档 Mobile v0.4.0',
+                      Text('ArcVault · 文溯 Mobile v0.4.0',
                           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: t.textPrimary)),
                       Text(isZh ? 'Flutter 手机 & 平板原生端 · MIT 开源协议' : 'Flutter Mobile & Tablet · MIT License',
                           style: TextStyle(fontSize: 12, color: t.textMuted)),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../core/document_layout_engine.dart';
 import '../../core/export_typography.dart';
+import '../../core/export_work_titles.dart';
 import '../../core/table_quote_engine.dart';
 import '../../models/archive_models.dart';
 import '../../state/app_controller.dart';
@@ -30,13 +31,14 @@ class ExportModal extends StatefulWidget {
 }
 
 class _ExportModalState extends State<ExportModal> {
-  int _stepIndex = 0; // 0: format & tables, 1: long quotes confirmation
+  int _stepIndex = 0; // 0: format & tables, 1: long quotes, 2: work titles / italics
   late String _mode;
   late TextEditingController _nameCtrl;
   late TextEditingController _coreTitleCtrl;
   late TextEditingController _coreAuthorCtrl;
   late TextEditingController _coreModByCtrl;
   late TextEditingController _coreRevCtrl;
+  late TextEditingController _newTitleCtrl;
 
   String? _targetDir;
   String? _selectedWordTplId;
@@ -50,6 +52,14 @@ class _ExportModalState extends State<ExportModal> {
 
   late Map<String, String> _tableOverrides;
   late Map<String, String> _quoteOverrides;
+  late Map<String, String> _workTitleOverrides;
+  late List<CustomWorkTitleTerm> _customWorkTitles;
+  List<AiDetectedWorkTitle> _aiWorkTitles = const [];
+  bool _aiScanningTitles = false;
+  String? _aiTitleStatus;
+  String _newTitleStyle = 'guillemet';
+  final Map<String, bool> _expandedTitleGroups = {};
+  bool _ignoredTitlesExpanded = false;
   Set<String> _cachedDocxQuoteKeys = const {};
 
   @override
@@ -67,6 +77,8 @@ class _ExportModalState extends State<ExportModal> {
     _selectedLatexTplId = doc?.defaultExportTemplateId;
     _tableOverrides = Map<String, String>.from(doc?.tablePresetOverrides ?? const {});
     _quoteOverrides = Map<String, String>.from(doc?.longQuoteOverrides ?? const {});
+    _workTitleOverrides = Map<String, String>.from(doc?.workTitleOverrides ?? const {});
+    _customWorkTitles = List<CustomWorkTitleTerm>.from(doc?.customWorkTitles ?? const []);
     _cachedDocxQuoteKeys =
         TableQuoteEngine.extractDocxQuoteKeysFromBase64(doc?.baseDocxBase64);
 
@@ -74,6 +86,7 @@ class _ExportModalState extends State<ExportModal> {
     _coreAuthorCtrl = TextEditingController(text: doc?.docCoreProperties?.creator ?? '');
     _coreModByCtrl = TextEditingController(text: doc?.docCoreProperties?.lastModifiedBy ?? '');
     _coreRevCtrl = TextEditingController(text: doc?.docCoreProperties?.revision ?? '');
+    _newTitleCtrl = TextEditingController();
   }
 
   @override
@@ -83,6 +96,7 @@ class _ExportModalState extends State<ExportModal> {
     _coreAuthorCtrl.dispose();
     _coreModByCtrl.dispose();
     _coreRevCtrl.dispose();
+    _newTitleCtrl.dispose();
     super.dispose();
   }
 
@@ -219,7 +233,91 @@ class _ExportModalState extends State<ExportModal> {
     widget.controller.updateActiveDocExportOverrides(longQuoteOverrides: _quoteOverrides);
   }
 
-  Future<void> _runExport({required bool shareAfter}) async {
+  void _setWorkTitleActionForKeys(List<String> keys, String? decision) {
+    setState(() {
+      for (final k in keys) {
+        if (decision == null || decision.isEmpty) {
+          _workTitleOverrides.remove(k);
+        } else {
+          _workTitleOverrides[k] = decision;
+        }
+      }
+    });
+    widget.controller.updateActiveDocExportOverrides(
+      workTitleOverrides: _workTitleOverrides,
+    );
+  }
+
+  void _includeAllSuspectedWorkTitles(WorkTitleAnalysisResult analysis) {
+    setState(() {
+      for (final item in analysis.suspectedItems) {
+        _workTitleOverrides[item.key] = item.suggestedStyle;
+      }
+    });
+    widget.controller.updateActiveDocExportOverrides(
+      workTitleOverrides: _workTitleOverrides,
+    );
+  }
+
+  void _addCustomWorkTitle() {
+    final trimmed = _newTitleCtrl.text.trim();
+    if (trimmed.isEmpty) return;
+    setState(() {
+      final idx = _customWorkTitles.indexWhere((t) => t.text == trimmed);
+      if (idx >= 0) {
+        _customWorkTitles[idx] =
+            CustomWorkTitleTerm(text: trimmed, style: _newTitleStyle);
+      } else {
+        _customWorkTitles.add(
+          CustomWorkTitleTerm(text: trimmed, style: _newTitleStyle),
+        );
+      }
+      _newTitleCtrl.clear();
+    });
+    widget.controller.updateActiveDocExportOverrides(
+      customWorkTitles: _customWorkTitles,
+    );
+  }
+
+  void _removeCustomWorkTitle(String text) {
+    setState(() {
+      _customWorkTitles.removeWhere((t) => t.text == text);
+    });
+    widget.controller.updateActiveDocExportOverrides(
+      customWorkTitles: _customWorkTitles,
+    );
+  }
+
+  Future<void> _runAiDetectWorkTitles(String effectiveLang) async {
+    if (_aiScanningTitles) return;
+    setState(() {
+      _aiScanningTitles = true;
+      _aiTitleStatus = null;
+    });
+    final isZh = widget.controller.settings.locale.isZh;
+    try {
+      final hits = await widget.controller.aiDetectWorkTitlesForActiveDoc(effectiveLang);
+      if (!mounted) return;
+      setState(() {
+        _aiWorkTitles = hits;
+        _aiTitleStatus = isZh
+            ? (hits.isNotEmpty
+                ? 'AI 识别到 ${hits.length} 处候选字段'
+                : 'AI 扫描完成，未发现额外需斜体/加书名号字段')
+            : 'AI found ${hits.length} item(s)';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _aiTitleStatus = e.toString());
+    } finally {
+      if (mounted) setState(() => _aiScanningTitles = false);
+    }
+  }
+
+  Future<void> _runExport({
+    required bool shareAfter,
+    required List<WorkTitleExportDecision> workTitleDecisions,
+  }) async {
     if (_exporting) return;
     setState(() => _exporting = true);
     try {
@@ -242,7 +340,10 @@ class _ExportModalState extends State<ExportModal> {
             : null,
         tablePresetOverrides: isWord ? _tableOverrides : null,
         longQuoteOverrides: needsQuotes ? _quoteOverrides : null,
-        paperLanguage: isWord ? _paperLanguage : null,
+        paperLanguage: _paperLanguage,
+        workTitleOverrides: _workTitleOverrides,
+        customWorkTitles: _customWorkTitles,
+        workTitleDecisions: workTitleDecisions,
       );
       if (ok && mounted) {
         final exportedName = _fullFileName;
@@ -286,6 +387,32 @@ class _ExportModalState extends State<ExportModal> {
           )
         : null;
 
+    final detectedLang = doc != null
+        ? ExportTypography.detectPaperLanguage(doc.activeText, doc.activeFormat)
+        : 'zh';
+    final effectiveLang = _paperLanguage == ExportPaperLanguage.auto
+        ? detectedLang
+        : _paperLanguage.wire;
+
+    final wtAnalysis = doc != null
+        ? ExportWorkTitles.analyzeWorkTitles(
+            bodyText: doc.activeText,
+            format: doc.activeFormat,
+            paperLanguage: effectiveLang,
+            overrides: _workTitleOverrides,
+            customTerms: _customWorkTitles,
+            aiCandidates: _aiWorkTitles,
+          )
+        : const WorkTitleAnalysisResult(
+            recommendedItems: [],
+            suspectedItems: [],
+            ignoredRecommendedItems: [],
+            allItems: [],
+            effectiveDecisions: [],
+          );
+
+    final activeStepIndex = (!needsQuoteConfirm && _stepIndex == 1) ? 0 : _stepIndex;
+
     final modes = <({String id, String zh, String en})>[
       (id: 'clean', zh: 'Word 交付版', en: 'Clean Word'),
       (id: 'redline', zh: 'Word 红线版', en: 'Redline Word'),
@@ -328,31 +455,39 @@ class _ExportModalState extends State<ExportModal> {
                 ),
               ],
             ),
-            if (needsQuoteConfirm) ...[
-              const SizedBox(height: 6),
-              SegmentedButton<int>(
-                segments: [
-                  ButtonSegment(
-                    value: 0,
-                    label: Text(isZh ? '1. 格式与表格' : '1. Format & Tables',
-                        style: const TextStyle(fontSize: 11.5)),
-                  ),
+            const SizedBox(height: 6),
+            SegmentedButton<int>(
+              segments: [
+                ButtonSegment(
+                  value: 0,
+                  label: Text(isZh ? '1. 格式' : '1. Format',
+                      style: const TextStyle(fontSize: 11)),
+                ),
+                if (needsQuoteConfirm)
                   ButtonSegment(
                     value: 1,
                     label: Text(
                       isZh
-                          ? '2. 长引用 (${lqAnalysis?.matchedItems.length ?? 0}/${lqAnalysis?.suspectedItems.length ?? 0})'
-                          : '2. Quotes (${lqAnalysis?.matchedItems.length ?? 0})',
-                      style: const TextStyle(fontSize: 11.5),
+                          ? '2. 引文(${lqAnalysis?.matchedItems.length ?? 0})'
+                          : '2. Quotes(${lqAnalysis?.matchedItems.length ?? 0})',
+                      style: const TextStyle(fontSize: 11),
                     ),
                   ),
-                ],
-                selected: {_stepIndex},
-                onSelectionChanged: (s) => setState(() => _stepIndex = s.first),
-              ),
-            ],
+                ButtonSegment(
+                  value: 2,
+                  label: Text(
+                    isZh
+                        ? '${needsQuoteConfirm ? 3 : 2}. 书名/斜体(${wtAnalysis.recommendedItems.length})'
+                        : '${needsQuoteConfirm ? 3 : 2}. Titles(${wtAnalysis.recommendedItems.length})',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ],
+              selected: {activeStepIndex},
+              onSelectionChanged: (s) => setState(() => _stepIndex = s.first),
+            ),
             const SizedBox(height: 10),
-            if (_stepIndex == 0) ...[
+            if (activeStepIndex == 0) ...[
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
@@ -539,80 +674,67 @@ class _ExportModalState extends State<ExportModal> {
                   },
                 ),
               ],
-              if (isWord) ...[
-                const SizedBox(height: 12),
-                Builder(builder: (context) {
-                  final detectedLang = doc != null
-                      ? ExportTypography.detectPaperLanguage(
-                          doc.activeText,
-                          doc.activeFormat,
-                        )
-                      : 'zh';
-                  final effectiveLang = _paperLanguage == ExportPaperLanguage.auto
-                      ? detectedLang
-                      : _paperLanguage.wire;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        isZh ? '论文语言与引号规范' : 'Paper Language & Quote Typography',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: t.textSecondary,
+              const SizedBox(height: 12),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    isZh ? '论文语言与排版规范' : 'Paper Language & Typography',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: t.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SegmentedButton<ExportPaperLanguage>(
+                    segments: [
+                      ButtonSegment(
+                        value: ExportPaperLanguage.auto,
+                        label: Text(
+                          isZh
+                              ? '自动(${detectedLang == 'en' ? '英' : '中'})'
+                              : 'Auto(${detectedLang == 'en' ? 'En' : 'Zh'})',
+                          style: const TextStyle(fontSize: 11.5),
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      SegmentedButton<ExportPaperLanguage>(
-                        segments: [
-                          ButtonSegment(
-                            value: ExportPaperLanguage.auto,
-                            label: Text(
-                              isZh
-                                  ? '自动(${detectedLang == 'en' ? '英' : '中'})'
-                                  : 'Auto(${detectedLang == 'en' ? 'En' : 'Zh'})',
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ),
-                          ButtonSegment(
-                            value: ExportPaperLanguage.zh,
-                            label: Text(
-                              isZh ? '中文论文' : 'Chinese',
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ),
-                          ButtonSegment(
-                            value: ExportPaperLanguage.en,
-                            label: Text(
-                              isZh ? '英文论文' : 'English',
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                          ),
-                        ],
-                        selected: {_paperLanguage},
-                        onSelectionChanged: (s) {
-                          final next = s.first;
-                          setState(() => _paperLanguage = next);
-                          c.updateActiveDocExportOverrides(
-                            exportPaperLanguage: next,
-                          );
-                        },
+                      ButtonSegment(
+                        value: ExportPaperLanguage.zh,
+                        label: Text(
+                          isZh ? '中文论文' : 'Chinese',
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        effectiveLang == 'en'
-                            ? (isZh
-                                ? '英文模式：正文引号转为手打弯引号（‘’ / “”）并锁定半角西文字体；参考文献注音字母（如 á）匹配模板正文西文字体。'
-                                : 'English mode: body quotes convert to curly quotes locked to half-width Western font; reference diacritics (e.g. á) match body Western font.')
-                            : (isZh
-                                ? '中文模式：正文引号转为手打中文弯引号（‘’ / “”）；参考文献注音字母（如 á）匹配模板正文西文字体。'
-                                : 'Chinese mode: body quotes convert to Chinese curly quotes; reference diacritics (e.g. á) match body Western font.'),
-                        style: TextStyle(fontSize: 11, color: t.textMuted),
+                      ButtonSegment(
+                        value: ExportPaperLanguage.en,
+                        label: Text(
+                          isZh ? '英文论文' : 'English',
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
                       ),
                     ],
-                  );
-                }),
-              ],
+                    selected: {_paperLanguage},
+                    onSelectionChanged: (s) {
+                      final next = s.first;
+                      setState(() => _paperLanguage = next);
+                      c.updateActiveDocExportOverrides(
+                        exportPaperLanguage: next,
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    effectiveLang == 'en'
+                        ? (isZh
+                            ? '英文模式：摘要「关键词：/ Keywords: 」将自动加粗；书名与术语默认建议斜体（可在下一步二次确认）。Word 中弯引号锁定半角西文字体。'
+                            : 'English mode: "Keywords: / 关键词：" auto-bolded; book titles default to italics (confirmed next). Word locks curly quotes to Western font.')
+                        : (isZh
+                            ? '中文模式：摘要「关键词：/ Keywords: 」将自动加粗；中文书名默认建议《书名号》、外文著作建议斜体（可在下一步二次确认）。'
+                            : 'Chinese mode: "关键词：/ Keywords: " auto-bolded; Chinese titles default to 《guillemets》 and Western to italics (confirmed next).'),
+                    style: TextStyle(fontSize: 11, color: t.textMuted),
+                  ),
+                ],
+              ),
               if (isWord && docTables.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Container(
@@ -905,7 +1027,7 @@ class _ExportModalState extends State<ExportModal> {
                   ],
                 ),
               ),
-            ] else if (lqAnalysis != null) ...[
+            ] else if (activeStepIndex == 1 && lqAnalysis != null) ...[
               /* Step 1: Long Quote Confirmation Flow */
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1106,16 +1228,494 @@ class _ExportModalState extends State<ExportModal> {
                     onChanged: (_) => _setQuoteDecision(item.key, 'include'),
                   ),
               ],
+            ] else ...[
+              /* Step 2: Work-Title (Book / Italic / Guillemet) Confirmation Flow */
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: t.bgSubtle.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Row(
+                  children: [
+                    Icon(LucideIcons.bookOpen, size: 15, color: t.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        isZh
+                            ? '已排除封面；摘要「关键词：/ Keywords: 」将自动加粗。请确认正文/参考文献中需斜体或加《书名号》的字段：'
+                            : 'Cover excluded; "Keywords: / 关键词：" auto-bolded. Confirm titles for italics or 《guillemets》:',
+                        style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    TextButton.icon(
+                      onPressed: (_aiScanningTitles ||
+                              c.effectiveAiPolicy == AiPrivacyPolicy.disabled)
+                          ? null
+                          : () => _runAiDetectWorkTitles(effectiveLang),
+                      icon: const Icon(LucideIcons.sparkles, size: 13),
+                      label: Text(
+                        _aiScanningTitles
+                            ? (isZh ? '识别中…' : 'Scanning…')
+                            : (isZh ? 'AI识别' : 'AI Scan'),
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_aiTitleStatus != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _aiTitleStatus!,
+                  style: TextStyle(fontSize: 11.5, color: t.accent),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: t.bgSubtle.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: t.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _newTitleCtrl,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: isZh
+                                  ? '手动补充书籍名或需斜体字段…'
+                                  : 'Add book title or term…',
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            style: const TextStyle(fontSize: 12),
+                            onChanged: (v) {
+                              if (v.trim().isNotEmpty) {
+                                setState(() {
+                                  _newTitleStyle =
+                                      ExportWorkTitles.suggestWorkTitleStyle(v);
+                                });
+                              } else {
+                                setState(() {});
+                              }
+                            },
+                            onSubmitted: (_) => _addCustomWorkTitle(),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        DropdownButton<String>(
+                          value: _newTitleStyle,
+                          isDense: true,
+                          items: [
+                            DropdownMenuItem(
+                              value: 'guillemet',
+                              child: Text(isZh ? '《书名号》' : '《》',
+                                  style: const TextStyle(fontSize: 12)),
+                            ),
+                            DropdownMenuItem(
+                              value: 'italic',
+                              child: Text(isZh ? '斜体' : 'Italic',
+                                  style: const TextStyle(fontSize: 12)),
+                            ),
+                          ],
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() => _newTitleStyle = val);
+                            }
+                          },
+                        ),
+                        const SizedBox(width: 4),
+                        FilledButton.tonal(
+                          onPressed: _newTitleCtrl.text.trim().isEmpty
+                              ? null
+                              : _addCustomWorkTitle,
+                          child: Text(isZh ? '添加' : 'Add',
+                              style: const TextStyle(fontSize: 11.5)),
+                        ),
+                      ],
+                    ),
+                    if (_customWorkTitles.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: _customWorkTitles
+                            .map((term) => InputChip(
+                                  label: Text(
+                                    term.style == 'guillemet'
+                                        ? '《${term.text}》'
+                                        : term.text,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontStyle: term.style == 'italic'
+                                          ? FontStyle.italic
+                                          : FontStyle.normal,
+                                    ),
+                                  ),
+                                  onDeleted: () =>
+                                      _removeCustomWorkTitle(term.text),
+                                ))
+                            .toList(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              Builder(builder: (context) {
+                List<({String text, List<WorkTitleCandidate> items, List<String> keys, String uniformAction, String suggestedStyle, String reasons})>
+                    groupItems(List<WorkTitleCandidate> list) {
+                  final map = <String, List<WorkTitleCandidate>>{};
+                  for (final it in list) {
+                    map.putIfAbsent(it.text, () => []).add(it);
+                  }
+                  return map.entries.map((e) {
+                    final actions = e.value.map((i) => i.effectiveAction).toSet();
+                    final uniform =
+                        actions.length == 1 ? e.value.first.effectiveAction : 'mixed';
+                    final reasons =
+                        e.value.map((i) => i.reasonLabel).toSet().join(' / ');
+                    return (
+                      text: e.key,
+                      items: e.value,
+                      keys: e.value.map((i) => i.key).toList(),
+                      uniformAction: uniform,
+                      suggestedStyle: e.value.first.suggestedStyle,
+                      reasons: reasons,
+                    );
+                  }).toList();
+                }
+
+                final recGroups = groupItems(wtAnalysis.recommendedItems);
+                final susGroups = groupItems(wtAnalysis.suspectedItems);
+                final ignGroups = groupItems(wtAnalysis.ignoredRecommendedItems);
+
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      isZh
+                          ? '已确认待格式化（${recGroups.length} 项 · ${wtAnalysis.recommendedItems.length} 处）'
+                          : 'Confirmed (${recGroups.length} terms / ${wtAnalysis.recommendedItems.length})',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.green,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    if (recGroups.isEmpty)
+                      Text(
+                        isZh
+                            ? '未检测到需要额外处理的未格式化书名或斜体字段。'
+                            : 'No unformatted titles detected.',
+                        style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                      )
+                    else
+                      for (final grp in recGroups) ...[
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: Colors.green.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                                color: Colors.green.withValues(alpha: 0.35)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      grp.uniformAction == 'guillemet'
+                                          ? '《${grp.text}》'
+                                          : grp.text,
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        fontStyle: grp.uniformAction == 'italic'
+                                            ? FontStyle.italic
+                                            : FontStyle.normal,
+                                        color: t.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  if (grp.items.length > 1)
+                                    Text(
+                                      isZh
+                                          ? '共 ${grp.items.length} 处'
+                                          : '${grp.items.length}x',
+                                      style: TextStyle(
+                                          fontSize: 10.5, color: t.textMuted),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '#${grp.items.first.blockIndex + 1} · ${grp.reasons} · ${grp.items.first.excerpt}',
+                                style: TextStyle(
+                                    fontSize: 11, color: t.textSecondary),
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  ChoiceChip(
+                                    label: Text(isZh ? '斜体' : 'Italic',
+                                        style: const TextStyle(fontSize: 11)),
+                                    selected: grp.uniformAction == 'italic',
+                                    onSelected: (_) =>
+                                        _setWorkTitleActionForKeys(
+                                            grp.keys, 'italic'),
+                                  ),
+                                  ChoiceChip(
+                                    label: Text(isZh ? '《书名号》' : '《》',
+                                        style: const TextStyle(fontSize: 11)),
+                                    selected: grp.uniformAction == 'guillemet',
+                                    onSelected: (_) =>
+                                        _setWorkTitleActionForKeys(
+                                            grp.keys, 'guillemet'),
+                                  ),
+                                  ActionChip(
+                                    label: Text(isZh ? '忽略' : 'Ignore',
+                                        style: const TextStyle(fontSize: 11)),
+                                    onPressed: () =>
+                                        _setWorkTitleActionForKeys(
+                                            grp.keys, 'ignore'),
+                                  ),
+                                ],
+                              ),
+                              if (grp.items.length > 1) ...[
+                                TextButton(
+                                  style: TextButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  onPressed: () => setState(() {
+                                    final gk = 'rec_${grp.text}';
+                                    _expandedTitleGroups[gk] =
+                                        !(_expandedTitleGroups[gk] ?? false);
+                                  }),
+                                  child: Text(
+                                    (_expandedTitleGroups['rec_${grp.text}'] ??
+                                            false)
+                                        ? (isZh ? '收起位置' : 'Hide')
+                                        : (isZh
+                                            ? '展开 ${grp.items.length} 处逐一调整'
+                                            : 'Inspect ${grp.items.length}'),
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                                if (_expandedTitleGroups['rec_${grp.text}'] ??
+                                    false)
+                                  for (final occ in grp.items)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              '#${occ.blockIndex + 1} · ${occ.excerpt}',
+                                              style: TextStyle(
+                                                fontSize: 10.5,
+                                                color: t.textSecondary,
+                                              ),
+                                            ),
+                                          ),
+                                          TextButton(
+                                            onPressed: () =>
+                                                _setWorkTitleActionForKeys(
+                                                    [occ.key], 'italic'),
+                                            child: Text(isZh ? '斜' : 'I',
+                                                style: const TextStyle(
+                                                    fontSize: 10.5)),
+                                          ),
+                                          TextButton(
+                                            onPressed: () =>
+                                                _setWorkTitleActionForKeys(
+                                                    [occ.key], 'guillemet'),
+                                            child: const Text('《》',
+                                                style:
+                                                    TextStyle(fontSize: 10.5)),
+                                          ),
+                                          TextButton(
+                                            onPressed: () =>
+                                                _setWorkTitleActionForKeys(
+                                                    [occ.key], 'ignore'),
+                                            child: Text(isZh ? '略' : 'Skip',
+                                                style: const TextStyle(
+                                                    fontSize: 10.5)),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    if (susGroups.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              isZh
+                                  ? '疑似候选（${susGroups.length} 项）'
+                                  : 'Suspected (${susGroups.length})',
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.amber,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () =>
+                                _includeAllSuspectedWorkTitles(wtAnalysis),
+                            icon: const Icon(LucideIcons.sparkles, size: 12),
+                            label: Text(isZh ? '全部确认' : 'Apply All',
+                                style: const TextStyle(fontSize: 11.5)),
+                          ),
+                        ],
+                      ),
+                      for (final grp in susGroups)
+                        Container(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: Colors.amber.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                                color: Colors.amber.withValues(alpha: 0.35)),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      grp.text,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: t.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      '#${grp.items.first.blockIndex + 1} · ${grp.reasons} · ${grp.items.first.excerpt}',
+                                      style: TextStyle(
+                                          fontSize: 11, color: t.textSecondary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              FilledButton.tonal(
+                                onPressed: () => _setWorkTitleActionForKeys(
+                                  grp.keys,
+                                  grp.suggestedStyle,
+                                ),
+                                child: Text(
+                                  grp.suggestedStyle == 'guillemet'
+                                      ? (isZh ? '加《》' : '《》')
+                                      : (isZh ? '斜体' : 'Italic'),
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                    if (ignGroups.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      InkWell(
+                        onTap: () => setState(() =>
+                            _ignoredTitlesExpanded = !_ignoredTitlesExpanded),
+                        child: Row(
+                          children: [
+                            Icon(
+                              _ignoredTitlesExpanded
+                                  ? LucideIcons.chevronDown
+                                  : LucideIcons.chevronRight,
+                              size: 14,
+                              color: t.textMuted,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              isZh
+                                  ? '已忽略的自动推荐 (${ignGroups.length})'
+                                  : 'Ignored Suggestions (${ignGroups.length})',
+                              style:
+                                  TextStyle(fontSize: 11.5, color: t.textMuted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_ignoredTitlesExpanded)
+                        for (final grp in ignGroups)
+                          ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              '${grp.text} (${grp.items.length})',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            trailing: TextButton(
+                              onPressed: () =>
+                                  _setWorkTitleActionForKeys(grp.keys, null),
+                              child: Text(isZh ? '恢复' : 'Restore',
+                                  style: const TextStyle(fontSize: 11)),
+                            ),
+                          ),
+                    ],
+                  ],
+                );
+              }),
             ],
             const SizedBox(height: 16),
-            if (needsQuoteConfirm && _stepIndex == 0)
+            if (activeStepIndex == 0)
               FilledButton.icon(
-                onPressed: () => setState(() => _stepIndex = 1),
-                icon: const Icon(LucideIcons.quote, size: 15),
+                onPressed: () => setState(
+                    () => _stepIndex = needsQuoteConfirm ? 1 : 2),
+                icon: Icon(
+                  needsQuoteConfirm ? LucideIcons.quote : LucideIcons.bookOpen,
+                  size: 15,
+                ),
+                label: Text(
+                  needsQuoteConfirm
+                      ? (isZh
+                          ? '下一步：长引用确认 (${lqAnalysis?.matchedItems.length ?? 0} 命中)'
+                          : 'Next: Confirm Long Quotes')
+                      : (isZh
+                          ? '下一步：书名号/斜体确认 (${wtAnalysis.recommendedItems.length} 项)'
+                          : 'Next: Confirm Titles & Italics'),
+                ),
+              )
+            else if (activeStepIndex == 1)
+              FilledButton.icon(
+                onPressed: () => setState(() => _stepIndex = 2),
+                icon: const Icon(LucideIcons.bookOpen, size: 15),
                 label: Text(
                   isZh
-                      ? '下一步：长引用确认 (${lqAnalysis?.matchedItems.length ?? 0} 命中)'
-                      : 'Next: Confirm Long Quotes',
+                      ? '下一步：书名号/斜体确认 (${wtAnalysis.recommendedItems.length} 项)'
+                      : 'Next: Confirm Titles & Italics',
                 ),
               )
             else
@@ -1123,7 +1723,13 @@ class _ExportModalState extends State<ExportModal> {
                 children: [
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _exporting ? null : () => _runExport(shareAfter: true),
+                      onPressed: _exporting
+                          ? null
+                          : () => _runExport(
+                                shareAfter: true,
+                                workTitleDecisions:
+                                    wtAnalysis.effectiveDecisions,
+                              ),
                       icon: const Icon(LucideIcons.share2, size: 15),
                       label: Text(isZh ? '导出并分享' : 'Export & Share'),
                     ),
@@ -1131,7 +1737,13 @@ class _ExportModalState extends State<ExportModal> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: FilledButton.icon(
-                      onPressed: _exporting ? null : () => _runExport(shareAfter: false),
+                      onPressed: _exporting
+                          ? null
+                          : () => _runExport(
+                                shareAfter: false,
+                                workTitleDecisions:
+                                    wtAnalysis.effectiveDecisions,
+                              ),
                       icon: const Icon(LucideIcons.download, size: 15),
                       label: Text(
                         _exporting

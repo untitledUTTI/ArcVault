@@ -214,7 +214,7 @@ export const TUTORIAL_MODULES: TutorialModuleDef[] = [
           '高亮按钮就是位于左侧栏最底部的「回收站」入口！放入回收站的文档项目将永久保留、永不自动清理，随时可预览或一键还原到原空间。请点击「回收站」按钮打开查看：',
         bullets: [
           '所有从左侧栏移入的文档都会集中保存在这里，版本历史、分支与批注完整无损。',
-          '不同于普通系统回收站，穹档回收站支持永久保留，不会因时间过期而自动清空。',
+          '不同于普通系统回收站，文溯回收站支持永久保留，不会因时间过期而自动清空。',
         ],
         scene: 'workspace-sidebar',
         targetSelectors: ['[data-tour="sidebar-trash-btn"]'],
@@ -412,7 +412,7 @@ export const TUTORIAL_MODULES: TutorialModuleDef[] = [
         moduleId: 'version-dome',
         title: '底部穹顶弧形时间轴与跨版本考古',
         description:
-          '下方高亮区就是穹档的核心时间轴：主弧线展示主线里程碑，内圈虚线弧展示平行分支；点击任意两颗版本节点再点「对比」，即可生成逐行 Diff；在中间搜索框输入关键词还能直接搜出历史上任意旧版本里的段落！',
+          '下方高亮区就是文溯的核心时间轴：主弧线展示主线里程碑，内圈虚线弧展示平行分支；点击任意两颗版本节点再点「对比」，即可生成逐行 Diff；在中间搜索框输入关键词还能直接搜出历史上任意旧版本里的段落！',
         scene: 'timeline-dome',
         targetSelectors: ['[data-tour="timeline-panel"]'],
         preferredPlacement: 'top',

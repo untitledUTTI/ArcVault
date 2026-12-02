@@ -153,8 +153,8 @@ class _TextCluster {
   final String kind; // 'normal' | 'quote' | 'diacritic'
 }
 
-class _VisibleTextSlot {
-  const _VisibleTextSlot({
+class VisibleTextSlot {
+  const VisibleTextSlot({
     required this.runEl,
     required this.textEl,
     required this.rawText,
@@ -163,6 +163,20 @@ class _VisibleTextSlot {
   final XmlElement runEl;
   final XmlElement textEl;
   final String rawText;
+}
+
+class KeywordLabelMatch {
+  const KeywordLabelMatch({
+    required this.prefixStart,
+    required this.prefixEnd,
+    required this.labelCore,
+    required this.trailingSpace,
+  });
+
+  final int prefixStart;
+  final int prefixEnd;
+  final String labelCore;
+  final String trailingSpace;
 }
 
 class ExportTypography {
@@ -974,18 +988,18 @@ class ExportTypography {
     return out.toString();
   }
 
-  static String _wrapXmlFragment(String rawXml) =>
+  static String wrapXmlFragment(String rawXml) =>
       '<w:document xmlns:w="$_wNs" xmlns:m="$_mNs" xmlns:r="$_rNs" xmlns:wp="$_wpNs" xmlns:a="$_aNs" xmlns:pic="$_picNs" xmlns:v="$_vNs" xmlns:mc="$_mcNs" xmlns:w14="$_w14Ns">$rawXml</w:document>';
 
-  static String _unwrapSerializedFragment(String serializedRoot) {
+  static String unwrapSerializedFragment(String serializedRoot) {
     final m = RegExp(r'^<w:document\b[^>]*>([\s\S]*)</w:document>$')
         .firstMatch(serializedRoot);
     return m != null ? m.group(1)! : serializedRoot;
   }
 
-  static ({List<_VisibleTextSlot> slots, Set<XmlElement> runsWithVisibleText})
-      _collectVisibleRunsInContainer(XmlElement container) {
-    final slots = <_VisibleTextSlot>[];
+  static ({List<VisibleTextSlot> slots, Set<XmlElement> runsWithVisibleText})
+      collectVisibleRunsInContainer(XmlElement container) {
+    final slots = <VisibleTextSlot>[];
     final runsWithVisibleText = <XmlElement>{};
     final inInstrMode = <bool>[];
 
@@ -1018,7 +1032,7 @@ class ExportTypography {
           if (!hasInstrText && !currentlyInFieldCode) {
             for (final rc in rChildren) {
               if (rc.localName == 't') {
-                slots.add(_VisibleTextSlot(
+                slots.add(VisibleTextSlot(
                   runEl: ch,
                   textEl: rc,
                   rawText: rc.innerText,
@@ -1108,7 +1122,7 @@ class ExportTypography {
       }
     }
 
-    final parsedFrag = XmlDocument.parse(_wrapXmlFragment(fragments.toString()));
+    final parsedFrag = XmlDocument.parse(wrapXmlFragment(fragments.toString()));
     final newRuns =
         parsedFrag.rootElement.childElements.map((e) => e.copy()).toList();
     final idx = parent.children.indexOf(runEl);
@@ -1130,7 +1144,7 @@ class ExportTypography {
     }
 
     try {
-      final dom = XmlDocument.parse(_wrapXmlFragment(rawXml));
+      final dom = XmlDocument.parse(wrapXmlFragment(rawXml));
       final root = dom.rootElement;
       final paragraphs =
           root.descendants.whereType<XmlElement>().where((e) => e.localName == 'p').toList();
@@ -1138,7 +1152,7 @@ class ExportTypography {
 
       var anyModified = false;
       for (final container in containers) {
-        final collected = _collectVisibleRunsInContainer(container);
+        final collected = collectVisibleRunsInContainer(container);
         if (collected.slots.isEmpty) continue;
 
         final newTextsByNode = <XmlElement, String>{};
@@ -1183,9 +1197,377 @@ class ExportTypography {
       }
 
       if (!anyModified) return rawXml;
-      return _unwrapSerializedFragment(root.toXmlString());
+      return unwrapSerializedFragment(root.toXmlString());
     } catch (_) {
       return rawXml;
     }
+  }
+
+  static bool _isRPrBoolFlagEnabled(XmlElement? rPrEl, String tagName) {
+    if (rPrEl == null) return false;
+    final el = rPrEl.childElements.where((c) => c.localName == tagName).firstOrNull;
+    if (el == null) return false;
+    final val = _getWAttr(el, 'val').toLowerCase();
+    return val != '0' && val != 'false';
+  }
+
+  static void _enableBoolTagInRPr(
+    List<XmlElement> children,
+    String tagName, [
+    String? csTagName,
+  ]) {
+    final el = children.where((c) => c.localName == tagName).firstOrNull;
+    if (el != null) {
+      _removeAttrVariants(el, ['val']);
+    } else {
+      children.add(XmlElement(XmlName(tagName, 'w')));
+    }
+    if (csTagName != null) {
+      final csEl = children.where((c) => c.localName == csTagName).firstOrNull;
+      if (csEl != null) {
+        final val = _getWAttr(csEl, 'val').toLowerCase();
+        if (val == '0' || val == 'false') {
+          _removeAttrVariants(csEl, ['val']);
+        }
+      }
+    }
+  }
+
+  static String mergeRPrXml(
+    String? baseRPrXml, {
+    bool bold = false,
+    bool italic = false,
+    bool strike = false,
+  }) {
+    if (!bold && !italic && !strike) {
+      return baseRPrXml ?? '';
+    }
+    try {
+      return _mutateAndSortRPrXml(baseRPrXml, (children) {
+        if (bold) _enableBoolTagInRPr(children, 'b', 'bCs');
+        if (italic) _enableBoolTagInRPr(children, 'i', 'iCs');
+        if (strike) _enableBoolTagInRPr(children, 'strike');
+      });
+    } catch (_) {
+      var inner = '';
+      if (baseRPrXml != null && baseRPrXml.isNotEmpty) {
+        final m = RegExp(r'^<w:rPr(?:\s[^>]*)?>([\s\S]*)</w:rPr>$')
+            .firstMatch(baseRPrXml);
+        if (m != null) inner = m.group(1)!;
+      }
+      if (bold && !RegExp(r'<w:b(?:\s|/|>)', caseSensitive: false).hasMatch(inner)) {
+        inner += '<w:b/>';
+      }
+      if (italic && !RegExp(r'<w:i(?:\s|/|>)', caseSensitive: false).hasMatch(inner)) {
+        inner += '<w:i/>';
+      }
+      if (strike && !RegExp(r'<w:strike(?:\s|/|>)', caseSensitive: false).hasMatch(inner)) {
+        inner += '<w:strike/>';
+      }
+      return inner.isNotEmpty ? '<w:rPr>$inner</w:rPr>' : '';
+    }
+  }
+
+  static final RegExp _zhKwWithColonRe = RegExp(
+    r'^(\s*)((?:[\[【]\s*)?关\s*键\s*词(?:\s*[\]】])?\s*[:：])([ \t]?)',
+  );
+  static final RegExp _zhKwInCtxRe = RegExp(
+    r'^(\s*)((?:[\[【]\s*)?关\s*键\s*词(?:\s*[\]】])?)(?=\s+\S)([ \t]?)',
+  );
+  static final RegExp _enKwWithColonRe = RegExp(
+    r'^(\s*)((?:[\[【]\s*)?key\s*words?(?:\s*[\]】])?\s*[:：])([ \t]?)',
+    caseSensitive: false,
+  );
+  static final RegExp _enKwInCtxRe = RegExp(
+    r'^(\s*)((?:[\[【]\s*)?key\s*words?(?:\s*[\]】])?)(?=\s+(?!(?:are|is|were|was|have|has|had|can|could|will|would|may|might|should|must|do|did|does)\b)\S)([ \t]?)',
+    caseSensitive: false,
+  );
+
+  static KeywordLabelMatch? detectKeywordLabelPrefix(
+    String plainText, {
+    String? semanticRole,
+  }) {
+    if (plainText.isEmpty) return null;
+    final inZhKw = semanticRole == 'zhAbstractKeywords';
+    final inEnKw = semanticRole == 'enAbstractKeywords';
+
+    final m = _zhKwWithColonRe.firstMatch(plainText) ??
+        _enKwWithColonRe.firstMatch(plainText) ??
+        (inZhKw ? _zhKwInCtxRe.firstMatch(plainText) : null) ??
+        (inEnKw ? _enKwInCtxRe.firstMatch(plainText) : null);
+    if (m == null) return null;
+
+    final leading = m.group(1) ?? '';
+    final labelCore = m.group(2) ?? '';
+    final trailingSpace = m.group(3) ?? '';
+    final prefixStart = leading.length;
+    final prefixEnd = prefixStart + labelCore.length + trailingSpace.length;
+    return KeywordLabelMatch(
+      prefixStart: prefixStart,
+      prefixEnd: prefixEnd,
+      labelCore: labelCore,
+      trailingSpace: trailingSpace,
+    );
+  }
+
+  static String? _serializeRPrClean(XmlElement? rPrEl) {
+    if (rPrEl == null) return null;
+    return rPrEl.toXmlString().replaceAll(
+          RegExp(
+            r'\s+xmlns:w="http://schemas\.openxmlformats\.org/wordprocessingml/2006/main"',
+          ),
+          '',
+        );
+  }
+
+  static String applyKeywordPrefixBoldToOoxml(
+    String rawParagraphXml, {
+    String? semanticRole,
+  }) {
+    if (rawParagraphXml.isEmpty) return rawParagraphXml;
+    if (semanticRole != 'zhAbstractKeywords' &&
+        semanticRole != 'enAbstractKeywords' &&
+        !RegExp(r'(?:关\s*键\s*词|key\s*words?)', caseSensitive: false)
+            .hasMatch(rawParagraphXml)) {
+      return rawParagraphXml;
+    }
+
+    try {
+      final dom = XmlDocument.parse(wrapXmlFragment(rawParagraphXml));
+      final root = dom.rootElement;
+      final paragraphs =
+          root.descendants.whereType<XmlElement>().where((e) => e.localName == 'p').toList();
+      final container = paragraphs.isNotEmpty ? paragraphs.first : root;
+      final collected = collectVisibleRunsInContainer(container);
+      if (collected.slots.isEmpty) return rawParagraphXml;
+
+      final plainText = collected.slots.map((s) => s.rawText).join();
+      final kwMatch = detectKeywordLabelPrefix(plainText, semanticRole: semanticRole);
+      if (kwMatch == null) return rawParagraphXml;
+
+      final prefixStart = kwMatch.prefixStart;
+      final prefixEnd = kwMatch.prefixEnd;
+      if (prefixEnd <= prefixStart) return rawParagraphXml;
+
+      final runSpans =
+          <XmlElement, List<({VisibleTextSlot slot, int start, int end})>>{};
+      final orderedRuns = <XmlElement>[];
+      var offset = 0;
+      for (final slot in collected.slots) {
+        final start = offset;
+        final end = start + slot.rawText.length;
+        offset = end;
+        if (end <= prefixStart || start >= prefixEnd) continue;
+        if (!runSpans.containsKey(slot.runEl)) {
+          runSpans[slot.runEl] = [];
+          orderedRuns.add(slot.runEl);
+        }
+        runSpans[slot.runEl]!.add((slot: slot, start: start, end: end));
+      }
+
+      if (orderedRuns.isEmpty) return rawParagraphXml;
+
+      var modified = false;
+      for (final runEl in orderedRuns) {
+        final parent = runEl.parent;
+        if (parent == null) continue;
+        final spans = runSpans[runEl]!;
+        final rChildren = runEl.childElements.toList();
+        final rPrEl = rChildren.where((c) => c.localName == 'rPr').firstOrNull;
+        if (_isRPrBoolFlagEnabled(rPrEl, 'b')) continue;
+
+        final baseRPrXml = _serializeRPrClean(rPrEl);
+        final boldRPrXml = mergeRPrXml(baseRPrXml, bold: true);
+        final spanByText = {for (final sp in spans) sp.slot.textEl: sp};
+        final tChildren = rChildren.where((c) => c.localName == 't').toList();
+        final allCovered = tChildren.every((tEl) {
+          final sp = spanByText[tEl];
+          return sp != null && sp.start >= prefixStart && sp.end <= prefixEnd;
+        });
+
+        if (allCovered) {
+          final parsedRPr = XmlDocument.parse(wrapXmlFragment(boldRPrXml));
+          final newRPrEl = parsedRPr.rootElement.childElements.firstOrNull?.copy();
+          if (newRPrEl != null) {
+            if (rPrEl != null) {
+              final rIdx = runEl.children.indexOf(rPrEl);
+              if (rIdx >= 0) runEl.children[rIdx] = newRPrEl;
+            } else {
+              runEl.children.insert(0, newRPrEl);
+            }
+            modified = true;
+          }
+          continue;
+        }
+
+        final fragments = StringBuffer();
+        final baseRPrOut = baseRPrXml ?? '';
+        for (final rc in rChildren) {
+          final ln = rc.localName;
+          if (ln == 'rPr') continue;
+          if (ln != 't') {
+            final serialized = rc.toXmlString().replaceAll(
+                  RegExp(
+                    r'\s+xmlns:w="http://schemas\.openxmlformats\.org/wordprocessingml/2006/main"',
+                  ),
+                  '',
+                );
+            fragments.write('<w:r>$baseRPrOut$serialized</w:r>');
+            continue;
+          }
+          final sp = spanByText[rc];
+          final txt = rc.innerText;
+          if (sp == null || sp.end <= prefixStart || sp.start >= prefixEnd) {
+            fragments.write(
+              '<w:r>$baseRPrOut<w:t xml:space="preserve">${_escapeXml(txt)}</w:t></w:r>',
+            );
+            continue;
+          }
+          final localStart = (prefixStart - sp.start).clamp(0, txt.length);
+          final localEnd = (prefixEnd - sp.start).clamp(0, txt.length);
+          if (localStart > 0) {
+            fragments.write(
+              '<w:r>$baseRPrOut<w:t xml:space="preserve">${_escapeXml(txt.substring(0, localStart))}</w:t></w:r>',
+            );
+          }
+          if (localEnd > localStart) {
+            fragments.write(
+              '<w:r>$boldRPrXml<w:t xml:space="preserve">${_escapeXml(txt.substring(localStart, localEnd))}</w:t></w:r>',
+            );
+          }
+          if (localEnd < txt.length) {
+            fragments.write(
+              '<w:r>$baseRPrOut<w:t xml:space="preserve">${_escapeXml(txt.substring(localEnd))}</w:t></w:r>',
+            );
+          }
+        }
+
+        final parsedFrag = XmlDocument.parse(wrapXmlFragment(fragments.toString()));
+        final newRuns =
+            parsedFrag.rootElement.childElements.map((e) => e.copy()).toList();
+        final pIdx = parent.children.indexOf(runEl);
+        if (pIdx >= 0) {
+          parent.children.removeAt(pIdx);
+          parent.children.insertAll(pIdx, newRuns);
+          modified = true;
+        }
+      }
+
+      if (!modified) return rawParagraphXml;
+      return unwrapSerializedFragment(root.toXmlString());
+    } catch (_) {
+      return rawParagraphXml;
+    }
+  }
+
+  static String applyKeywordPrefixBoldToBlockText(
+    String content,
+    EditorFormat format, {
+    String? semanticRole,
+  }) {
+    if (content.isEmpty) return content;
+
+    if (format == EditorFormat.markdown) {
+      final alreadyBold = RegExp(
+        r'^(\s*)\*\*((?:[\[【]\s*)?(?:关\s*键\s*词|key\s*words?)(?:\s*[\]】])?(?:\s*[:：])?)\*\*([ \t]*)',
+        caseSensitive: false,
+      ).firstMatch(content);
+      if (alreadyBold != null) {
+        final after = content.substring(alreadyBold.end);
+        final outsideColon = RegExp(r'^([:：])([ \t]*)').firstMatch(after);
+        if (outsideColon != null &&
+            !RegExp(r'[:：]$').hasMatch(alreadyBold.group(2)!)) {
+          final rest = after.substring(outsideColon.end);
+          final space = (outsideColon.group(2) ?? '').isNotEmpty
+              ? outsideColon.group(2)!
+              : (alreadyBold.group(3) ?? '');
+          return '${alreadyBold.group(1)}**${alreadyBold.group(2)}${outsideColon.group(1)}**$space$rest';
+        }
+        return content;
+      }
+
+      final kw = detectKeywordLabelPrefix(content, semanticRole: semanticRole);
+      if (kw == null) return content;
+      final leading = content.substring(0, kw.prefixStart);
+      final rest = content.substring(kw.prefixEnd);
+      final trimmedLabel = kw.labelCore.trimRight();
+      final lastChar = trimmedLabel.isNotEmpty
+          ? trimmedLabel.substring(trimmedLabel.length - 1)
+          : '';
+      final spaceAfter = kw.trailingSpace.isNotEmpty
+          ? kw.trailingSpace
+          : (rest.isNotEmpty &&
+                  !RegExp(r'^\s').hasMatch(rest) &&
+                  RegExp(r'[A-Za-z0-9]').hasMatch(lastChar)
+              ? ' '
+              : '');
+      return '$leading**$trimmedLabel**$spaceAfter$rest';
+    }
+
+    // LaTeX
+    final alreadyTexBold = RegExp(
+      r'^(\s*)\\textbf\{((?:[\[【]\s*)?(?:关\s*键\s*词|key\s*words?)(?:\s*[\]】])?(?:\s*[:：])?[ \t]*)\}',
+      caseSensitive: false,
+    ).firstMatch(content);
+    if (alreadyTexBold != null) {
+      final after = content.substring(alreadyTexBold.end);
+      final outsideColon = RegExp(r'^([:：][ \t]*)').firstMatch(after);
+      if (outsideColon != null &&
+          !RegExp(r'[:：][ \t]*$').hasMatch(alreadyTexBold.group(2)!)) {
+        final rest = after.substring(outsideColon.end);
+        return '${alreadyTexBold.group(1)}\\textbf{${alreadyTexBold.group(2)}${outsideColon.group(1)}}$rest';
+      }
+      return content;
+    }
+
+    final kw = detectKeywordLabelPrefix(content, semanticRole: semanticRole);
+    if (kw == null) return content;
+    final leading = content.substring(0, kw.prefixStart);
+    final rest = content.substring(kw.prefixEnd);
+    return '$leading\\textbf{${kw.labelCore}${kw.trailingSpace}}$rest';
+  }
+
+  static String applyKeywordPrefixBoldToDocumentText(
+    String bodyText,
+    EditorFormat format,
+  ) {
+    final rawBlocks = TableQuoteEngine.normalizeBodyLines(bodyText);
+    if (rawBlocks.isEmpty) return bodyText;
+
+    final parsedEntries = <({int rawIdx, ParsedEditBlock block})>[];
+    for (var i = 0; i < rawBlocks.length; i++) {
+      final blk = TableQuoteEngine.classifyEditedBlock(rawBlocks[i], format);
+      if (blk != null) {
+        parsedEntries.add((rawIdx: i, block: blk));
+      }
+    }
+    final roles = ExportTemplateEngine.resolveExportSemanticRoles(
+      parsedEntries.map((e) => e.block).toList(),
+    );
+
+    var changed = false;
+    final out = List<String>.from(rawBlocks);
+    for (var k = 0; k < parsedEntries.length; k++) {
+      final entry = parsedEntries[k];
+      if (entry.block.kind != 'paragraph') continue;
+      final role = roles[k];
+      final nextContent = applyKeywordPrefixBoldToBlockText(
+        entry.block.content,
+        format,
+        semanticRole: role,
+      );
+      if (nextContent != entry.block.content) {
+        changed = true;
+        if (entry.block.isQuote) {
+          out[entry.rawIdx] = format == EditorFormat.markdown
+              ? nextContent.split('\n').map((l) => '> $l').join('\n')
+              : '\\begin{quote}\n$nextContent\n\\end{quote}';
+        } else {
+          out[entry.rawIdx] = nextContent;
+        }
+      }
+    }
+
+    return changed ? out.join('\n\n') : bodyText;
   }
 }

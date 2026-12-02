@@ -16,7 +16,7 @@ import type {
 import { classifyEditedBlock, normalizeBodyLines } from './tableQuoteEngine';
 import { resolveExportSemanticRoles } from './templateEngine';
 
-const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+export const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const M_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/math';
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const WP_NS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
@@ -898,13 +898,13 @@ export interface PostProcessTypographyOptions extends RunTypographyOptions {
   normalizeQuotes: boolean;
 }
 
-interface VisibleTextSlot {
+export interface VisibleTextSlot {
   runEl: XmlElement;
   textEl: XmlElement;
   rawText: string;
 }
 
-function collectVisibleRunsInContainer(container: XmlElement): {
+export function collectVisibleRunsInContainer(container: XmlElement): {
   slots: VisibleTextSlot[];
   runsWithVisibleText: Set<XmlElement>;
 } {
@@ -969,11 +969,11 @@ function collectVisibleRunsInContainer(container: XmlElement): {
   return { slots, runsWithVisibleText };
 }
 
-function wrapXmlFragment(rawXml: string): string {
+export function wrapXmlFragment(rawXml: string): string {
   return `<w:document xmlns:w="${W_NS}" xmlns:m="${M_NS}" xmlns:r="${R_NS}" xmlns:wp="${WP_NS}" xmlns:a="${A_NS}" xmlns:pic="${PIC_NS}" xmlns:v="${V_NS}" xmlns:mc="${MC_NS}" xmlns:w14="${W14_NS}">${rawXml}</w:document>`;
 }
 
-function unwrapSerializedFragment(serializedRoot: string): string {
+export function unwrapSerializedFragment(serializedRoot: string): string {
   const m = serializedRoot.match(/^<w:document\b[^>]*>([\s\S]*)<\/w:document>$/);
   return m ? m[1] : serializedRoot;
 }
@@ -1123,4 +1123,392 @@ export function postProcessOoxmlNodeTypography(
   } catch {
     return rawXml;
   }
+}
+
+export interface InlineFormatFlags {
+  bold?: boolean;
+  italic?: boolean;
+  strike?: boolean;
+}
+
+function isRPrBoolFlagEnabled(rPrEl: XmlElement | undefined, tagName: string): boolean {
+  if (!rPrEl) return false;
+  const el = childElements(rPrEl).find((c) => localName(c) === tagName);
+  if (!el) return false;
+  const val = getWAttr(el, 'val').toLowerCase();
+  return val !== '0' && val !== 'false';
+}
+
+function enableBoolTagInRPr(
+  doc: ReturnType<DOMParser['parseFromString']>,
+  children: XmlElement[],
+  tagName: string,
+  csTagName?: string,
+): void {
+  const el = children.find((c) => localName(c) === tagName);
+  if (el) {
+    removeAttrVariants(el, ['val']);
+  } else {
+    children.push(doc.createElementNS(W_NS, `w:${tagName}`));
+  }
+  if (csTagName) {
+    const csEl = children.find((c) => localName(c) === csTagName);
+    if (csEl) {
+      const val = getWAttr(csEl, 'val').toLowerCase();
+      if (val === '0' || val === 'false') {
+        removeAttrVariants(csEl, ['val']);
+      }
+    }
+  }
+}
+
+/**
+ * Safely merges inline formatting flags (<w:b/>, <w:i/>, <w:strike/>) into `<w:rPr>`
+ * while preserving ECMA-376 CT_RPr element ordering and overriding explicit `w:val="0"/"false"`.
+ */
+export function mergeRPrXml(
+  baseRPrXml: string | undefined,
+  fmt: InlineFormatFlags,
+): string {
+  const needsBold = Boolean(fmt.bold);
+  const needsItalic = Boolean(fmt.italic);
+  const needsStrike = Boolean(fmt.strike);
+
+  if (!needsBold && !needsItalic && !needsStrike) {
+    return baseRPrXml ?? '';
+  }
+
+  try {
+    return mutateAndSortRPrXml(baseRPrXml, (doc, _rPrEl, children) => {
+      if (needsBold) enableBoolTagInRPr(doc, children, 'b', 'bCs');
+      if (needsItalic) enableBoolTagInRPr(doc, children, 'i', 'iCs');
+      if (needsStrike) enableBoolTagInRPr(doc, children, 'strike');
+    });
+  } catch {
+    let inner = '';
+    if (baseRPrXml) {
+      const m = baseRPrXml.match(/^<w:rPr(?:\s[^>]*)?>([\s\S]*)<\/w:rPr>$/);
+      if (m) inner = m[1];
+    }
+    if (needsBold && !/<w:b(?:\s|\/|>)/.test(inner)) inner += '<w:b/>';
+    if (needsItalic && !/<w:i(?:\s|\/|>)/.test(inner)) inner += '<w:i/>';
+    if (needsStrike && !/<w:strike(?:\s|\/|>)/.test(inner)) inner += '<w:strike/>';
+    return inner ? `<w:rPr>${inner}</w:rPr>` : '';
+  }
+}
+
+export interface KeywordLabelMatch {
+  prefixStart: number;
+  prefixEnd: number;
+  labelCore: string;
+  trailingSpace: string;
+}
+
+const ZH_KW_WITH_COLON_RE = /^(\s*)((?:[\[【]\s*)?关\s*键\s*词(?:\s*[\]】])?\s*[:：])([ \t]?)/;
+const ZH_KW_IN_CTX_RE = /^(\s*)((?:[\[【]\s*)?关\s*键\s*词(?:\s*[\]】])?)(?=\s+\S)([ \t]?)/;
+const EN_KW_WITH_COLON_RE = /^(\s*)((?:[\[【]\s*)?key\s*words?(?:\s*[\]】])?\s*[:：])([ \t]?)/i;
+const EN_KW_IN_CTX_RE =
+  /^(\s*)((?:[\[【]\s*)?key\s*words?(?:\s*[\]】])?)(?=\s+(?!(?:are|is|were|was|have|has|had|can|could|will|would|may|might|should|must|do|did|does)\b)\S)([ \t]?)/i;
+
+export function detectKeywordLabelPrefix(
+  plainText: string,
+  semanticRole?: WordParagraphRoleKey,
+): KeywordLabelMatch | null {
+  if (!plainText) return null;
+  const inZhKw = semanticRole === 'zhAbstractKeywords';
+  const inEnKw = semanticRole === 'enAbstractKeywords';
+
+  const m =
+    plainText.match(ZH_KW_WITH_COLON_RE) ||
+    plainText.match(EN_KW_WITH_COLON_RE) ||
+    (inZhKw ? plainText.match(ZH_KW_IN_CTX_RE) : null) ||
+    (inEnKw ? plainText.match(EN_KW_IN_CTX_RE) : null);
+  if (!m) return null;
+
+  const leading = m[1] ?? '';
+  const labelCore = m[2] ?? '';
+  const trailingSpace = m[3] ?? '';
+  const prefixStart = leading.length;
+  const prefixEnd = prefixStart + labelCore.length + trailingSpace.length;
+  return {
+    prefixStart,
+    prefixEnd,
+    labelCore,
+    trailingSpace,
+  };
+}
+
+function serializeRPrClean(rPrEl: XmlElement | undefined, serializer: XMLSerializer): string | undefined {
+  if (!rPrEl) return undefined;
+  return serializer
+    .serializeToString(rPrEl)
+    .replace(/\s+xmlns:w="http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main"/g, '');
+}
+
+function buildRunXmlFragment(
+  baseRPrXml: string | undefined,
+  innerXml: string,
+): string {
+  return `<w:r>${baseRPrXml ?? ''}${innerXml}</w:r>`;
+}
+
+export function applyKeywordPrefixBoldToOoxml(
+  rawParagraphXml: string,
+  semanticRole?: WordParagraphRoleKey,
+): string {
+  if (!rawParagraphXml) return rawParagraphXml;
+  if (
+    semanticRole !== 'zhAbstractKeywords' &&
+    semanticRole !== 'enAbstractKeywords' &&
+    !/(?:关\s*键\s*词|key\s*words?)/i.test(rawParagraphXml)
+  ) {
+    return rawParagraphXml;
+  }
+
+  try {
+    const parser = new DOMParser();
+    const serializer = new XMLSerializer();
+    const dom = parser.parseFromString(wrapXmlFragment(rawParagraphXml), 'application/xml');
+    const root = dom.documentElement;
+    if (!root) return rawParagraphXml;
+
+    const allNodes = root.getElementsByTagName('*');
+    let targetContainer: XmlElement | undefined;
+    for (let i = 0; i < allNodes.length; i++) {
+      if (localName(allNodes[i]) === 'p') {
+        targetContainer = allNodes[i];
+        break;
+      }
+    }
+    const container = targetContainer ?? root;
+    const { slots } = collectVisibleRunsInContainer(container);
+    if (slots.length === 0) return rawParagraphXml;
+
+    const plainText = slots.map((s) => s.rawText).join('');
+    const kwMatch = detectKeywordLabelPrefix(plainText, semanticRole);
+    if (!kwMatch) return rawParagraphXml;
+
+    const { prefixStart, prefixEnd } = kwMatch;
+    if (prefixEnd <= prefixStart) return rawParagraphXml;
+
+    // Group slots by parent runEl with global offsets
+    interface RunSlotSpan {
+      slot: VisibleTextSlot;
+      globalStart: number;
+      globalEnd: number;
+    }
+    const runSpans = new Map<XmlElement, RunSlotSpan[]>();
+    const orderedRuns: XmlElement[] = [];
+    let offset = 0;
+    for (const slot of slots) {
+      const start = offset;
+      const end = start + slot.rawText.length;
+      offset = end;
+      if (end <= prefixStart || start >= prefixEnd) continue;
+      if (!runSpans.has(slot.runEl)) {
+        runSpans.set(slot.runEl, []);
+        orderedRuns.push(slot.runEl);
+      }
+      runSpans.get(slot.runEl)!.push({ slot, globalStart: start, globalEnd: end });
+    }
+
+    if (orderedRuns.length === 0) return rawParagraphXml;
+
+    let modified = false;
+    for (const runEl of orderedRuns) {
+      const parent = runEl.parentNode;
+      if (!parent) continue;
+      const spans = runSpans.get(runEl)!;
+      const rChildren = childElements(runEl);
+      const rPrEl = rChildren.find((c) => localName(c) === 'rPr');
+      if (isRPrBoolFlagEnabled(rPrEl, 'b')) {
+        continue;
+      }
+
+      const baseRPrXml = serializeRPrClean(rPrEl, serializer);
+      const boldRPrXml = mergeRPrXml(baseRPrXml, { bold: true });
+      const spanByTextEl = new Map(spans.map((sp) => [sp.slot.textEl, sp]));
+
+      // Fast check: are all <w:t> in this run completely covered by [prefixStart, prefixEnd)?
+      const tChildren = rChildren.filter((c) => localName(c) === 't');
+      const allFullyCovered = tChildren.every((tEl) => {
+        const sp = spanByTextEl.get(tEl);
+        return sp && sp.globalStart >= prefixStart && sp.globalEnd <= prefixEnd;
+      });
+
+      if (allFullyCovered) {
+        const parsedRPr = parser.parseFromString(wrapXmlFragment(boldRPrXml), 'application/xml');
+        const newRPrEl = parsedRPr.documentElement
+          ? childElements(parsedRPr.documentElement)[0]
+          : undefined;
+        if (newRPrEl) {
+          const imported = dom.importNode ? dom.importNode(newRPrEl, true) : newRPrEl;
+          if (rPrEl) {
+            runEl.replaceChild(imported, rPrEl);
+          } else {
+            runEl.insertBefore(imported, runEl.firstChild);
+          }
+          modified = true;
+        }
+        continue;
+      }
+
+      // Otherwise split the run cleanly around [prefixStart, prefixEnd)
+      const fragments: string[] = [];
+      for (const rc of rChildren) {
+        const ln = localName(rc);
+        if (ln === 'rPr') continue;
+        if (ln !== 't') {
+          const serializedChild = serializer
+            .serializeToString(rc)
+            .replace(/\s+xmlns:w="http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main"/g, '');
+          fragments.push(buildRunXmlFragment(baseRPrXml, serializedChild));
+          continue;
+        }
+        const sp = spanByTextEl.get(rc);
+        const txt = rc.textContent ?? '';
+        if (!sp || sp.globalEnd <= prefixStart || sp.globalStart >= prefixEnd) {
+          fragments.push(buildRunXmlFragment(baseRPrXml, `<w:t xml:space="preserve">${escapeXml(txt)}</w:t>`));
+          continue;
+        }
+        const localStart = Math.max(0, prefixStart - sp.globalStart);
+        const localEnd = Math.min(txt.length, prefixEnd - sp.globalStart);
+        if (localStart > 0) {
+          fragments.push(
+            buildRunXmlFragment(
+              baseRPrXml,
+              `<w:t xml:space="preserve">${escapeXml(txt.slice(0, localStart))}</w:t>`,
+            ),
+          );
+        }
+        if (localEnd > localStart) {
+          fragments.push(
+            buildRunXmlFragment(
+              boldRPrXml,
+              `<w:t xml:space="preserve">${escapeXml(txt.slice(localStart, localEnd))}</w:t>`,
+            ),
+          );
+        }
+        if (localEnd < txt.length) {
+          fragments.push(
+            buildRunXmlFragment(
+              baseRPrXml,
+              `<w:t xml:space="preserve">${escapeXml(txt.slice(localEnd))}</w:t>`,
+            ),
+          );
+        }
+      }
+
+      const parsedFrag = parser.parseFromString(wrapXmlFragment(fragments.join('')), 'application/xml');
+      if (parsedFrag.documentElement) {
+        for (const newRun of childElements(parsedFrag.documentElement)) {
+          const imported = dom.importNode ? dom.importNode(newRun, true) : newRun;
+          parent.insertBefore(imported, runEl);
+        }
+        parent.removeChild(runEl);
+        modified = true;
+      }
+    }
+
+    if (!modified) return rawParagraphXml;
+    return unwrapSerializedFragment(serializer.serializeToString(root));
+  } catch {
+    return rawParagraphXml;
+  }
+}
+
+export function applyKeywordPrefixBoldToBlockText(
+  content: string,
+  format: EditorFormat,
+  semanticRole?: WordParagraphRoleKey,
+): string {
+  if (!content) return content;
+
+  if (format === 'markdown') {
+    const alreadyBold = content.match(
+      /^(\s*)\*\*((?:[\[【]\s*)?(?:关\s*键\s*词|key\s*words?)(?:\s*[\]】])?(?:\s*[:：])?)\*\*([ \t]*)/i,
+    );
+    if (alreadyBold) {
+      // If colon was left outside `**`, pull it inside if followed immediately by colon
+      const after = content.slice(alreadyBold[0].length);
+      const outsideColon = after.match(/^([:：])([ \t]*)/);
+      if (outsideColon && !/[:：]$/.test(alreadyBold[2])) {
+        const rest = after.slice(outsideColon[0].length);
+        const space = outsideColon[2] || alreadyBold[3];
+        return `${alreadyBold[1]}**${alreadyBold[2]}${outsideColon[1]}**${space}${rest}`;
+      }
+      return content;
+    }
+
+    const kw = detectKeywordLabelPrefix(content, semanticRole);
+    if (!kw) return content;
+    const leading = content.slice(0, kw.prefixStart);
+    const rest = content.slice(kw.prefixEnd);
+    const trimmedLabel = kw.labelCore.trimEnd();
+    const spaceAfter = kw.trailingSpace || (rest && !/^\s/.test(rest) && /[A-Za-z0-9]/.test(trimmedLabel.slice(-1)) ? ' ' : '');
+    return `${leading}**${trimmedLabel}**${spaceAfter}${rest}`;
+  }
+
+  // LaTeX
+  const alreadyTexBold = content.match(
+    /^(\s*)\\textbf\{((?:[\[【]\s*)?(?:关\s*键\s*词|key\s*words?)(?:\s*[\]】])?(?:\s*[:：])?[ \t]*)\}/i,
+  );
+  if (alreadyTexBold) {
+    const after = content.slice(alreadyTexBold[0].length);
+    const outsideColon = after.match(/^([:：][ \t]*)/);
+    if (outsideColon && !/[:：][ \t]*$/.test(alreadyTexBold[2])) {
+      const rest = after.slice(outsideColon[0].length);
+      return `${alreadyTexBold[1]}\\textbf{${alreadyTexBold[2]}${outsideColon[1]}}${rest}`;
+    }
+    return content;
+  }
+
+  const kw = detectKeywordLabelPrefix(content, semanticRole);
+  if (!kw) return content;
+  const leading = content.slice(0, kw.prefixStart);
+  const rest = content.slice(kw.prefixEnd);
+  return `${leading}\\textbf{${kw.labelCore}${kw.trailingSpace}}${rest}`;
+}
+
+export function applyKeywordPrefixBoldToDocumentText(
+  bodyText: string,
+  format: EditorFormat,
+): string {
+  const rawBlocks = normalizeBodyLines(bodyText);
+  if (rawBlocks.length === 0) return bodyText;
+
+  const parsedEntries: Array<{
+    rawIdx: number;
+    block: NonNullable<ReturnType<typeof classifyEditedBlock>>;
+  }> = [];
+  for (let i = 0; i < rawBlocks.length; i++) {
+    const blk = classifyEditedBlock(rawBlocks[i], format);
+    if (blk) parsedEntries.push({ rawIdx: i, block: blk });
+  }
+  const roles = resolveExportSemanticRoles(parsedEntries.map((e) => e.block));
+
+  let changed = false;
+  const out = [...rawBlocks];
+  for (let k = 0; k < parsedEntries.length; k++) {
+    const { rawIdx, block } = parsedEntries[k];
+    if (block.kind !== 'paragraph') continue;
+    const role = roles[k];
+    const nextContent = applyKeywordPrefixBoldToBlockText(block.content, format, role);
+    if (nextContent !== block.content) {
+      changed = true;
+      if (block.isQuote) {
+        out[rawIdx] =
+          format === 'markdown'
+            ? nextContent
+                .split('\n')
+                .map((l) => `> ${l}`)
+                .join('\n')
+            : `\\begin{quote}\n${nextContent}\n\\end{quote}`;
+      } else {
+        out[rawIdx] = nextContent;
+      }
+    }
+  }
+
+  return changed ? out.join('\n\n') : bodyText;
 }

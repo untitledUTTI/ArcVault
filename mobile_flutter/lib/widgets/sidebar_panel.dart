@@ -71,6 +71,7 @@ class SidebarPanel extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
           child: GridView.count(
+            padding: EdgeInsets.zero,
             crossAxisCount: 2,
             mainAxisSpacing: 6,
             crossAxisSpacing: 6,

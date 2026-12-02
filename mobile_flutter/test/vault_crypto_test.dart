@@ -5,7 +5,7 @@ import 'package:arcvault_mobile/core/vault_crypto.dart';
 void main() {
   group('VaultCrypto desktop compatibility', () {
     test('encrypts and decrypts using PBKDF2-HMAC-SHA256 + AES-256-GCM envelope', () async {
-      const plaintext = 'ArcVault · 穹档 机密论文数据 94.2%';
+      const plaintext = 'ArcVault · 文溯 机密论文数据 94.2%';
       const passcode = 'arcvault-secret-2026';
 
       final envelopeJson = await VaultCrypto.encryptVaultText(plaintext, passcode);

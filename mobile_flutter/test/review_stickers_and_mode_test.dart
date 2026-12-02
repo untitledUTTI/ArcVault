@@ -282,11 +282,15 @@ void main() {
 
     testWidgets('WorkspaceShell enters 审阅模式 without deprecated 修订模式 strings and respects Back order',
         (tester) async {
+      final tempDir = Directory.systemTemp.createTempSync('arcvault_review_mode_test_');
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
       });
 
       SharedPreferences.setMockInitialValues({
@@ -296,15 +300,14 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
         const MethodChannel('plugins.flutter.io/path_provider'),
-        (call) async => '.',
+        (call) async => tempDir.path,
       );
 
       final controller = AppController();
-      await tester.runAsync(() async {
-        for (var i = 0; i < 40 && !controller.isReady; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 25));
-        }
-      });
+      for (var i = 0; i < 40 && !controller.isReady; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
 
       await tester.pumpWidget(ArcVaultMobileApp(controller: controller));
       await tester.pumpAndSettle();
@@ -313,20 +316,15 @@ void main() {
       await tester.tap(find.byTooltip('批注与修订'));
       await tester.pumpAndSettle();
 
-      // Verify orb menu contains "退出审阅模式" and zero "修订模式"
+      // Verify no orb menu and zero "修订模式"
       expect(find.textContaining('修订模式'), findsNothing);
-      await tester.tap(find.bySemanticsLabel('审阅模式菜单'));
-      await tester.pumpAndSettle();
-      expect(find.text('退出审阅模式'), findsOneWidget);
-
-      // First back press closes orb menu, second back press exits Review Mode
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(find.text('退出审阅模式'), findsNothing);
-
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
       expect(find.bySemanticsLabel('审阅模式菜单'), findsNothing);
+      expect(find.byType(ReviewSplitWorkspace), findsOneWidget);
+
+      // Back press exits Review Mode
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(ReviewSplitWorkspace), findsNothing);
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(

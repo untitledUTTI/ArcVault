@@ -76,6 +76,11 @@ import {
   resolveThemeScrubberShape,
 } from './TouchScrollScrubber';
 import {
+  FREE_CURSOR_MAX_SCROLL_SPEED_MAX,
+  FREE_CURSOR_MAX_SCROLL_SPEED_MIN,
+  normalizeFreeCursorMaxScrollSpeed,
+} from '../core/freeCursor';
+import {
   AI_CLOUD_FREE_PRESETS,
   AI_CLOUD_GENERAL_PRESETS,
   AI_LOCAL_RUNTIME_PRESETS,
@@ -647,7 +652,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         { id: 'archive', label: '归档与常规', icon: <FolderCog size={15} /> },
         { id: 'device', label: '多端与触控', icon: <Smartphone size={15} /> },
         { id: 'ai', label: 'AI 引擎与 Skills', icon: <Cpu size={15} /> },
-        { id: 'about', label: '关于穹档', icon: <Info size={15} /> },
+        { id: 'about', label: '关于文溯', icon: <Info size={15} /> },
       ]
     : [
         { id: 'appearance', label: 'Appearance & Themes', icon: <Palette size={15} /> },
@@ -718,7 +723,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="arc-modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <ArcVaultLogo size={24} theme={settings.theme} />
-            <strong>{isZh ? 'ArcVault · 穹档设置中心' : 'ArcVault Settings'}</strong>
+            <strong>{isZh ? 'ArcVault · 文溯设置中心' : 'ArcVault Settings'}</strong>
           </div>
           <button className="arc-btn arc-icon-btn" onClick={onClose} title={isZh ? '关闭 (Esc)' : 'Close (Esc)'}>
             <X size={14} />
@@ -2138,7 +2143,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       {isZh ? '实时排版预览（UI 字体 + 编辑器字体/字号/行距）：' : 'Live Typography Preview (UI + Editor font, size & line height):'}
                     </div>
                     {isZh
-                      ? '面向长文档演进的局部语义检索框架 ArcVault · 穹档，实现 94.2% 准确率提升。'
+                      ? '面向长文档演进的局部语义检索框架 ArcVault · 文溯，实现 94.2% 准确率提升。'
                       : 'ArcVault: A local-first semantic evolution framework for long-form manuscripts, achieving 94.2% retrieval accuracy.'}
                   </div>
                 </div>
@@ -2449,6 +2454,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 const gyro = normalizeGyroscopeSettings(settings.gyroscope ?? DEFAULT_GYROSCOPE);
                 const scrubber = normalizeScrollScrubberSettings(settings.scrollScrubber);
                 const resolvedShape = resolveThemeScrubberShape(settings.theme, scrubber.shape);
+                const isDesktopDevice = deviceEnv ? deviceEnv.isDesktop : false;
+                const showSimulatedPreview = !runtimeInfo.isTauri;
                 const previewMode: DevicePreviewOverride = settings.devicePreview ?? 'auto';
                 const previewOptions: Array<{
                   id: DevicePreviewOverride;
@@ -2470,41 +2477,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 return (
                   <>
                     <div className="arc-settings-card">
-                      <div className="arc-settings-card-title">
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <Smartphone size={15} color="var(--accent)" />
-                          {isZh ? '六端自适应与模拟预览设备' : 'Cross-Platform Adaptive Preview'}
-                        </span>
-                        {deviceEnv && (
-                          <span className="arc-badge">
-                            {isZh ? '当前：' : 'Current: '}
-                            {deviceEnv.os.toUpperCase()} · {deviceEnv.formFactor}
-                          </span>
-                        )}
-                      </div>
-                      <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                        {isZh
-                          ? '支持在 Windows / macOS 桌面上一键切换模拟手机与平板（iPad / Android Tablet）布局，体验抽屉导航、键盘快捷条、底部批注审阅卡片与吸边句库浮钮；切回「自动识别」即恢复真实视口。'
-                          : 'Simulate Phone or Tablet (iPad / Android) layouts directly on desktop to test drawer navigation, quick format bar, bottom annotation sheets, and edge-snapped capsule FAB. Switch back to "Auto Detect" to restore your real viewport.'}
-                      </p>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                        {previewOptions.map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            className={`arc-btn ${previewMode === opt.id ? 'arc-btn-primary' : ''}`}
-                            onClick={() => {
-                              onHaptic?.('selection');
-                              onUpdate({ devicePreview: opt.id });
-                            }}
-                          >
-                            {opt.icon}
-                            <span>{opt.label}</span>
-                          </button>
-                        ))}
-                      </div>
+                      {showSimulatedPreview && (
+                        <>
+                          <div className="arc-settings-card-title">
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <Smartphone size={15} color="var(--accent)" />
+                              {isZh ? '六端自适应与模拟预览设备' : 'Cross-Platform Adaptive Preview'}
+                            </span>
+                            {deviceEnv && (
+                              <span className="arc-badge">
+                                {isZh ? '当前：' : 'Current: '}
+                                {deviceEnv.os.toUpperCase()} · {deviceEnv.formFactor}
+                              </span>
+                            )}
+                          </div>
+                          <p style={{ margin: '0 0 10px', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                            {isZh
+                              ? '支持在 Windows / macOS 桌面上一键切换模拟手机与平板（iPad / Android Tablet）布局，体验抽屉导航、键盘快捷条、底部批注审阅卡片与吸边句库浮钮；切回「自动识别」即恢复真实视口。'
+                              : 'Simulate Phone or Tablet (iPad / Android) layouts directly on desktop to test drawer navigation, quick format bar, bottom annotation sheets, and edge-snapped capsule FAB. Switch back to "Auto Detect" to restore your real viewport.'}
+                          </p>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {previewOptions.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                className={`arc-btn ${previewMode === opt.id ? 'arc-btn-primary' : ''}`}
+                                onClick={() => {
+                                  onHaptic?.('selection');
+                                  onUpdate({ devicePreview: opt.id });
+                                }}
+                              >
+                                {opt.icon}
+                                <span>{opt.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
 
-                      <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }}>
+                      <div
+                        style={
+                          showSimulatedPreview
+                            ? { marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border-subtle)' }
+                            : undefined
+                        }
+                      >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                           <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
                             {isZh ? '大 R 角屏幕避让适配' : 'Display R-Corner Adaptation'}
@@ -2546,6 +2563,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
 
+                    {!isDesktopDevice && (
+                      <>
                     <div className="arc-settings-card">
                       <div className="arc-settings-card-title">
                         <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2712,22 +2731,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           </button>
                         </div>
 
-                        {gyroStatusMsg && (
-                          <div
-                            style={{
-                              padding: '8px 10px',
-                              borderRadius: 8,
-                              background: 'var(--bg-surface)',
-                              border: '1px solid var(--border-subtle)',
-                              fontSize: 12,
-                              color: 'var(--text-secondary)',
-                            }}
-                          >
-                            {gyroStatusMsg}
-                          </div>
-                        )}
+                      {gyroStatusMsg && (
+                        <div
+                          style={{
+                            padding: '8px 10px',
+                            borderRadius: 8,
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-subtle)',
+                            fontSize: 12,
+                            color: 'var(--text-secondary)',
+                          }}
+                        >
+                          {gyroStatusMsg}
+                        </div>
+                      )}
                       </div>
                     </div>
+                      </>
+                    )}
 
                     <div className="arc-settings-card">
                       <div className="arc-settings-card-title">
@@ -2822,6 +2843,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 {item.label}
                               </button>
                             ))}
+                          </div>
+                        </div>
+
+                        <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10, marginTop: 4 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                            <span>
+                              {isZh
+                                ? '自由光标顶部/底部左右滑动最大滚动速度'
+                                : 'Free Cursor Edge Scroll Max Speed'}
+                            </span>
+                            <span style={{ color: 'var(--text-muted)' }}>
+                              {normalizeFreeCursorMaxScrollSpeed(settings.freeCursorMaxScrollSpeed)} px/s
+                            </span>
+                          </div>
+                          <p style={{ margin: '0 0 8px', fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                            {isZh
+                              ? '在页面顶部或底部左右拖动自由光标时，横向滑动加速页面滚动的上限速度。'
+                              : 'Maximum page auto-scroll speed when swiping left/right with the free cursor near the top or bottom edge.'}
+                          </p>
+                          <ArcSlider
+                            ariaLabel={
+                              isZh
+                                ? '自由光标顶部/底部左右滑动最大滚动速度'
+                                : 'Free Cursor Edge Scroll Max Speed'
+                            }
+                            value={normalizeFreeCursorMaxScrollSpeed(settings.freeCursorMaxScrollSpeed)}
+                            min={FREE_CURSOR_MAX_SCROLL_SPEED_MIN}
+                            max={FREE_CURSOR_MAX_SCROLL_SPEED_MAX}
+                            step={100}
+                            formatValue={(v) => `${v} px/s`}
+                            onChange={(val) =>
+                              onUpdate({ freeCursorMaxScrollSpeed: normalizeFreeCursorMaxScrollSpeed(val) })
+                            }
+                          />
+                          <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+                            {[
+                              { label: isZh ? '柔和 800' : 'Gentle 800', speed: 800 },
+                              { label: isZh ? '标准 1600' : 'Standard 1600', speed: 1600 },
+                              { label: isZh ? '快速 2400' : 'Fast 2400', speed: 2400 },
+                              { label: isZh ? '极速 3200' : 'Turbo 3200', speed: 3200 },
+                            ].map((preset) => {
+                              const currentMaxSpeed = normalizeFreeCursorMaxScrollSpeed(
+                                settings.freeCursorMaxScrollSpeed,
+                              );
+                              return (
+                                <button
+                                  key={preset.speed}
+                                  type="button"
+                                  className={`arc-btn ${currentMaxSpeed === preset.speed ? 'arc-btn-primary' : ''}`}
+                                  style={{ height: 26, fontSize: 11.5 }}
+                                  onClick={() => {
+                                    onHaptic?.('selection');
+                                    onUpdate({ freeCursorMaxScrollSpeed: preset.speed });
+                                  }}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
                       </div>
@@ -3950,7 +4030,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <ArcVaultLogo size={46} theme={settings.theme} />
                       <div>
                         <div style={{ fontSize: 16, fontWeight: 700 }}>
-                          {isZh ? 'ArcVault · 穹档 v0.4' : 'ArcVault v0.4'}
+                          {isZh ? 'ArcVault · 文溯 v0.4' : 'ArcVault v0.4'}
                         </div>
                         <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 2 }}>
                           {isZh

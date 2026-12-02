@@ -6,6 +6,7 @@ export interface ResizeSashProps {
   style?: React.CSSProperties;
   className?: string;
   onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLDivElement>) => void;
 }
 
 /**
@@ -18,6 +19,7 @@ export const ResizeSash: React.FC<ResizeSashProps> = ({
   style,
   className,
   onPointerDown,
+  onContextMenu,
 }) => {
   const [hovered, setHovered] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -64,6 +66,7 @@ export const ResizeSash: React.FC<ResizeSashProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     clearLeaveTimer();
     if (e.pointerType === 'touch') {
       hoveredRef.current = false;
@@ -113,6 +116,7 @@ export const ResizeSash: React.FC<ResizeSashProps> = ({
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
       onPointerDown={handlePointerDown}
+      onContextMenu={onContextMenu}
     >
       <span className="arc-resizer-highlight" aria-hidden="true" />
       <span className="arc-resizer-pulses" aria-hidden="true">

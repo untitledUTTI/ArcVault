@@ -499,7 +499,7 @@ export const DiffViewerModal: React.FC<DiffViewerModalProps> = ({
                 }}
               >
                 {isZh
-                  ? '凡在修改中整段删除 ≥ 50 字的段落，穹档自动为你保留在此灵感回收库，方便后续写答辩 PPT、基金或 Discussion 时一键捡回。'
+                  ? '凡在修改中整段删除 ≥ 50 字的段落，文溯自动为你保留在此灵感回收库，方便后续写答辩 PPT、基金或 Discussion 时一键捡回。'
                   : 'Paragraphs ≥ 50 chars deleted during revisions are preserved here so you can recover them for slides, grants, or Discussion.'}
               </p>
               {darlings.length === 0 ? (

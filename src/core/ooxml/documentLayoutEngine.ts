@@ -96,10 +96,10 @@ export function createDefaultSectionConfig(
   };
 }
 
-export function createDefaultTocConfig(id: string = 'toc-1', isZh = true): DocumentTocConfig {
+export function createDefaultTocConfig(id: string = 'toc-1', _isZh = true): DocumentTocConfig {
   return {
     id,
-    title: isZh ? '目录' : 'Table of Contents',
+    title: '',
     minLevel: 1,
     maxLevel: 3,
     showPageNumbers: true,

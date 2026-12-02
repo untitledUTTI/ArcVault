@@ -119,7 +119,7 @@ class DocumentLayoutEngine {
   }) {
     return DocumentTocConfig(
       id: id,
-      title: isZh ? '目录' : 'Table of Contents',
+      title: '',
     );
   }
 

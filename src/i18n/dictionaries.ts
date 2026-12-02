@@ -1,5 +1,5 @@
 export const zhCN = {
-  brandName: 'ArcVault · 穹档',
+  brandName: 'ArcVault · 文溯',
   brandSubtitle: '个人数字档案库 & 论文演进工作台',
   spaces: {
     paper: '论文工作区',
@@ -48,7 +48,7 @@ export const zhCN = {
     'weather-live': '实时天气',
   },
   topbar: {
-    brandShort: '穹档',
+    brandShort: '文溯',
     preview: '预览',
     toolbox: '工具箱',
     layout: '布局',
@@ -234,7 +234,7 @@ export const zhCN = {
       archive: '归档与常规',
       device: '多端与触控',
       ai: 'AI 引擎与 Skills',
-      about: '关于穹档',
+      about: '关于文溯',
     },
     replayTutorial: '重播互动使用教程（支持自选板块）',
   },
@@ -247,7 +247,7 @@ export const zhCN = {
   },
   welcome: {
     badge: '首次启动 · 欢迎',
-    title: '欢迎使用 ArcVault · 穹档',
+    title: '欢迎使用 ArcVault · 文溯',
     subtitle: '本地优先的个人数字档案库与学术论文演进工作台',
     windowHintDesktop:
       '进入教程前，可拖动顶部栏或空白处调整窗口位置、拖拽边缘缩放大小，或一键最大化窗口',

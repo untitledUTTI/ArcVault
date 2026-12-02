@@ -121,7 +121,7 @@ export async function enrollBiometricUnlock(
       const cred = (await navigator.credentials.create({
         publicKey: {
           challenge,
-          rp: { name: 'ArcVault 穹档' },
+          rp: { name: 'ArcVault 文溯' },
           user: {
             id: userId,
             name: 'arcvault-vault-owner',

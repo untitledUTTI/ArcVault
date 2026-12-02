@@ -493,6 +493,34 @@ describe('docParser (.doc native support)', () => {
     expect(xmlExtracted.text).toContain('Word 2003 XML 正文');
     expect(xmlExtracted.annotations.some((a) => a.type === 'comment' && a.commentText === 'XML批注内容')).toBe(true);
     expect(xmlExtracted.annotations.some((a) => a.type === 'revision' && a.suggestedText === '新增文字')).toBe(true);
+
+    // Word 2003 XML coalescing: consecutive ins + dense replace + nested del inside ins + multi-paragraph ins
+    const coalescedXmlDoc =
+      '<?xml version="1.0" encoding="UTF-8"?>' +
+      '<w:wordDocument xmlns:w="http://schemas.microsoft.com/office/word/2003/wordml" xmlns:aml="http://schemas.microsoft.com/aml/2001/core">' +
+      '<w:body>' +
+      '<w:p><w:r><w:t>方法概述：</w:t></w:r>' +
+      '<aml:del aml:author="导师" aml:date="2026-12-01T10:00:00Z"><w:r><w:delText>采用简单规则</w:delText></w:r></aml:del>' +
+      '<w:proofErr w:type="spellStart"/>' +
+      '<aml:ins aml:author="导师" aml:date="2026-12-01T10:00:01Z"><w:r><w:t>提出自适应</w:t></w:r></aml:ins>' +
+      '<aml:ins aml:author="导师" aml:date="2026-12-01T10:00:02Z"><w:r><w:t>分层框架</w:t></w:r><aml:del aml:author="导师"><w:r><w:delText>废弃词</w:delText></w:r></aml:del></aml:ins>' +
+      '<w:r><w:t>以</w:t></w:r>' +
+      '<aml:del aml:author="导师" aml:date="2026-12-01T10:00:03Z"><w:r><w:delText>提高准确率</w:delText></w:r></aml:del>' +
+      '<aml:ins aml:author="导师" aml:date="2026-12-01T10:00:04Z"><w:r><w:t>显著提升跨模态召回率</w:t></w:r></aml:ins>' +
+      '</w:p>' +
+      '<w:p><aml:ins aml:author="导师" aml:date="2026-12-01T10:01:00Z"><w:r><w:t>补充段落一。</w:t></w:r></aml:ins></w:p>' +
+      '<w:p><aml:ins aml:author="导师" aml:date="2026-12-01T10:01:01Z"><w:r><w:t>补充段落二。</w:t></w:r></aml:ins></w:p>' +
+      '</w:body></w:wordDocument>';
+    const coalescedXmlBundle = await parseDocBytes(new TextEncoder().encode(coalescedXmlDoc));
+    const coalescedXmlExt = extractBodyWithCoverIndex(coalescedXmlBundle, 0, 'markdown');
+    const xmlRevs = coalescedXmlExt.annotations.filter((a) => a.type === 'revision');
+    expect(xmlRevs).toHaveLength(2);
+    expect(xmlRevs[0].revisionKind).toBe('replace');
+    expect(xmlRevs[0].originalText).toBe('采用简单规则以提高准确率');
+    expect(xmlRevs[0].suggestedText).toBe('提出自适应分层框架以显著提升跨模态召回率');
+    expect(xmlRevs[0].suggestedText).not.toContain('废弃词');
+    expect(xmlRevs[1].revisionKind).toBe('insert');
+    expect(xmlRevs[1].suggestedText).toBe('补充段落一。\n\n补充段落二。');
   });
 
   it('delegates renamed .docx files (ZIP bytes with .doc extension) seamlessly', async () => {

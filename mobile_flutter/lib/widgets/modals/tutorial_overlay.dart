@@ -1323,7 +1323,7 @@ class _TutorialOverlayState extends State<TutorialOverlay> {
                 icon: const Icon(LucideIcons.checkCircle2, size: 15),
                 label: Text(_remainingSec > 0
                     ? '请等待 $_remainingSec 秒...'
-                    : '进入 ArcVault · 穹档'),
+                    : '进入 ArcVault · 文溯'),
                 style: FilledButton.styleFrom(
                     backgroundColor: t.accent, foregroundColor: t.accentText),
               ),

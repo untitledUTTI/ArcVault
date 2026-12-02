@@ -72,7 +72,7 @@ class TopBar extends StatelessWidget {
               tooltip: d.openMenu,
               onTap: onOpenDrawer,
             ),
-          ArcVaultLogo(size: 24, themeId: s.theme),
+          ArcVaultLogo(size: 32, themeId: s.theme),
           const SizedBox(width: 8),
           Expanded(
             child: Column(

@@ -617,16 +617,78 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
       return;
     }
 
-    if (didMove &&
-        commitGlobalPoint != null &&
-        re != null &&
-        re.attached) {
-      final pos = re.getPositionForPoint(commitGlobalPoint);
-      final safeOffset = pos.offset.clamp(0, ctrl.text.length);
-      ctrl.selection = TextSelection.collapsed(
-        offset: safeOffset,
-        affinity: pos.affinity,
-      );
+    if (didMove && commitGlobalPoint != null) {
+      final doc = widget.controller.activeDoc;
+      final currentEditingStart = _editingParaStart;
+      if (widget.reviewMode && doc != null && currentEditingStart != null) {
+        final annotatedParas =
+            extractAnnotatedParagraphs(doc.activeText, doc.annotations);
+        final paraRects = <FreeCursorParagraphRect>[];
+        for (final p in annotatedParas) {
+          RenderBox? box;
+          if (p.start == currentEditingStart && re != null && re.attached) {
+            box = re;
+          } else {
+            final ro = _paraRichKeys[p.start]?.currentContext?.findRenderObject();
+            if (ro is RenderBox && ro.attached) {
+              box = ro;
+            }
+          }
+          if (box != null) {
+            final top = box.localToGlobal(Offset.zero).dy;
+            paraRects.add(FreeCursorParagraphRect(
+              paraStart: p.start,
+              top: top,
+              bottom: top + box.size.height,
+            ));
+          }
+        }
+        final hitParaStart =
+            resolveFreeCursorParagraphStart(paraRects, commitGlobalPoint.dy);
+        if (hitParaStart != null && hitParaStart != currentEditingStart) {
+          AnnotatedParagraphBlock? targetPara;
+          for (final p in annotatedParas) {
+            if (p.start == hitParaStart) {
+              targetPara = p;
+              break;
+            }
+          }
+          if (targetPara != null) {
+            final sess = _paraSession;
+            if (sess != null &&
+                sess.paraStart == currentEditingStart &&
+                sess.dirty) {
+              _triggerDirtyParaConfirm(false);
+              return;
+            }
+            int offset = targetPara.text.length;
+            final ro = _paraRichKeys[hitParaStart]?.currentContext?.findRenderObject();
+            if (ro is RenderParagraph && ro.attached) {
+              final localPos = ro.globalToLocal(commitGlobalPoint);
+              offset = ro
+                  .getPositionForOffset(localPos)
+                  .offset
+                  .clamp(0, targetPara.text.length);
+            }
+            _startParaEditSession(
+              doc,
+              targetPara,
+              widget.controller.selectedAnnotationId,
+              cursorOffset: offset,
+            );
+            widget.controller.triggerHaptic(HapticPattern.selection);
+            return;
+          }
+        }
+      }
+      if (re != null && re.attached) {
+        final pos = re.getPositionForPoint(commitGlobalPoint);
+        final safeOffset = pos.offset.clamp(0, ctrl.text.length);
+        ctrl.selection = TextSelection.collapsed(
+          offset: safeOffset,
+          affinity: pos.affinity,
+        );
+      }
     } else if (hadSelection && initialOffset != null) {
       final safeOffset = initialOffset.clamp(0, ctrl.text.length);
       ctrl.selection = TextSelection.collapsed(

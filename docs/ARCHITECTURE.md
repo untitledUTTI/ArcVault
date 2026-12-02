@@ -1,7 +1,7 @@
-# ArcVault · 穹档 — 产品设计与跨端架构方案
+# ArcVault · 文溯 — 产品设计与跨端架构方案
 
-> **"Arc（穹）" 寓意穹顶庇护、环天顶弧光与跨越版本的连续弧线。**
-> ArcVault · 穹档是一款 **Local-First（本地优先）、端到端加密（E2EE）** 的跨平台个人数字档案库与学术写作工作台，覆盖 **Windows / macOS / Web** 与 **Android（手机 + 平板）/ iOS / iPadOS** 六端场景。
+> **"Arc（溯）" 寓意跨越版本的连续演进轨迹与版本溯源；"Vault（典藏）" 寓意安全封存。**
+> ArcVault · 文溯是一款 **Local-First（本地优先）、端到端加密（E2EE）** 的跨平台个人数字档案库与学术写作工作台，覆盖 **Windows / macOS / Web** 与 **Android（手机 + 平板）/ iOS / iPadOS** 六端场景。
 
 ---
 

@@ -391,4 +391,66 @@ void main() {
     expect(restoredLayout?.sections[1].differentFirstPage, isTrue);
     expect(restoredLayout?.tocBlocks.first.title, '目录');
   });
+
+  test('detects Chinese Abstract heading as cover split boundary and preserves multi-paragraph auto TOC without adding title', () {
+    final arch = Archive();
+    const ct =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>';
+    const rels =
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>';
+    const docXml = '''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:p><w:r><w:t>某某大学硕士学位论文</w:t></w:r></w:p>
+    <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p><w:r><w:t>原创性声明</w:t></w:r></w:p>
+    <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p><w:r><w:t>摘 要</w:t></w:r></w:p>
+    <w:p><w:r><w:t>本文研究了多模态检索。</w:t></w:r></w:p>
+    <w:p><w:r><w:t>目录</w:t></w:r></w:p>
+    <w:p>
+      <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+      <w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r>
+      <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+      <w:r><w:t>1 引言 1</w:t></w:r>
+    </w:p>
+    <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr><w:r><w:t>2 相关工作 3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+    <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1 引言</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>''';
+    arch.addFile(ArchiveFile('[Content_Types].xml', utf8.encode(ct).length, utf8.encode(ct)));
+    arch.addFile(ArchiveFile('_rels/.rels', utf8.encode(rels).length, utf8.encode(rels)));
+    arch.addFile(ArchiveFile('word/document.xml', utf8.encode(docXml).length, utf8.encode(docXml)));
+    final bytes = Uint8List.fromList(ZipEncoder().encode(arch));
+
+    final bundle = OoxmlEngine.parseDocxBytes(bytes);
+    expect(bundle.detectedCoverEndIndex, 4);
+
+    final extracted = OoxmlEngine.extractBodyWithCoverIndex(
+      bundle,
+      bundle.detectedCoverEndIndex,
+      EditorFormat.markdown,
+    );
+    expect(extracted.text, contains('摘 要'));
+    expect(extracted.text, contains('<!-- arc:toc id="toc-1" -->'));
+    expect(extracted.text, isNot(contains('2 相关工作 3')));
+    expect(extracted.layoutSidecar?.tocBlocks.length, 1);
+    expect(extracted.layoutSidecar?.tocBlocks.first.title, '');
+
+    final exported = OoxmlEngine.exportToDocx(
+      coverXmlNodes: extracted.coverXmlNodes,
+      bodyText: extracted.text,
+      format: EditorFormat.markdown,
+      citationsSidecar: const [],
+      layoutSidecar: extracted.layoutSidecar,
+      mode: 'clean',
+      title: 'TOC',
+      author: 'ArcVault',
+    );
+    final outArch = ZipDecoder().decodeBytes(exported);
+    final outDocXml = utf8.decode(outArch.findFile('word/document.xml')!.content as List<int>);
+    expect(outDocXml, contains('TOC \\o &quot;1-3&quot;'));
+    expect(outDocXml, isNot(contains('<w:pStyle w:val="TOCHeading"/>')));
+  });
 }

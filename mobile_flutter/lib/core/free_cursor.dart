@@ -107,6 +107,18 @@ class FreeCursorAutoScrollConfig {
 const FreeCursorAutoScrollConfig kDefaultFreeCursorAutoScrollConfig =
     FreeCursorAutoScrollConfig();
 
+const double kFreeCursorMaxScrollSpeedMin = 400.0;
+const double kFreeCursorMaxScrollSpeedMax = 4000.0;
+
+double normalizeFreeCursorMaxScrollSpeed(double? value) {
+  if (value == null || !value.isFinite) {
+    return kDefaultFreeCursorAutoScrollConfig.maxScrollSpeed;
+  }
+  return value
+      .clamp(kFreeCursorMaxScrollSpeedMin, kFreeCursorMaxScrollSpeedMax)
+      .roundToDouble();
+}
+
 class FreeCursorEdgeZone {
   const FreeCursorEdgeZone({
     required this.direction,
@@ -136,6 +148,43 @@ class FreeCursorScrollVelocity {
   final double boostSpeed;
   final double speed;
   final double signedSpeed;
+}
+
+class FreeCursorParagraphRect {
+  const FreeCursorParagraphRect({
+    required this.paraStart,
+    required this.top,
+    required this.bottom,
+  });
+
+  final int paraStart;
+  final double top;
+  final double bottom;
+}
+
+/// Resolve which paragraph in split-review mode should receive the dropped free cursor.
+/// Prefers an exact vertical hit [top, bottom]; otherwise picks the nearest paragraph vertically.
+int? resolveFreeCursorParagraphStart(
+  List<FreeCursorParagraphRect> paragraphs,
+  double globalY,
+) {
+  if (!globalY.isFinite || paragraphs.isEmpty) {
+    return null;
+  }
+  int? bestParaStart;
+  double bestDist = double.infinity;
+  for (final p in paragraphs) {
+    if (!p.top.isFinite || !p.bottom.isFinite) continue;
+    if (globalY >= p.top && globalY <= p.bottom) {
+      return p.paraStart;
+    }
+    final dist = globalY < p.top ? p.top - globalY : globalY - p.bottom;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestParaStart = p.paraStart;
+    }
+  }
+  return bestParaStart;
 }
 
 class FreeCursorScrollStep {
@@ -408,10 +457,15 @@ abstract class FreeCursorTarget {
 
 class FreeCursorController {
   FreeCursorController({
-    this.scrollConfig = kDefaultFreeCursorAutoScrollConfig,
-  });
+    FreeCursorAutoScrollConfig scrollConfig = kDefaultFreeCursorAutoScrollConfig,
+  }) : _scrollConfig = scrollConfig;
 
-  final FreeCursorAutoScrollConfig scrollConfig;
+  FreeCursorAutoScrollConfig _scrollConfig;
+  FreeCursorAutoScrollConfig get scrollConfig => _scrollConfig;
+
+  void updateScrollConfig(FreeCursorAutoScrollConfig config) {
+    _scrollConfig = config;
+  }
   final ValueNotifier<FreeCursorVisualState?> visualState =
       ValueNotifier<FreeCursorVisualState?>(null);
   final ValueNotifier<bool> isActive = ValueNotifier<bool>(false);

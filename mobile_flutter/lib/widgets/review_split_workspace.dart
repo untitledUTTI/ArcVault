@@ -1025,6 +1025,7 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
             children: [
               // Blackboard Top Toolbar
               Container(
+                width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                 decoration: const BoxDecoration(
                   color: Color(0xC70F1115),
@@ -1032,90 +1033,91 @@ class _ReviewSplitWorkspaceState extends State<ReviewSplitWorkspace> {
                     bottom: BorderSide(color: Color(0x17FFFFFF)),
                   ),
                 ),
-                child: Row(
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
-                    const Icon(LucideIcons.stickyNote, size: 14, color: Color(0xFFFBBF24)),
-                    const SizedBox(width: 6),
-                    Text(
-                      isZh ? '审阅黑板' : 'Review Board',
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFFF8FAFC),
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(LucideIcons.stickyNote, size: 14, color: Color(0xFFFBBF24)),
+                        const SizedBox(width: 6),
+                        Text(
+                          isZh ? '审阅黑板' : 'Review Board',
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFF8FAFC),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${commentNotes.length} · ${revisionNotes.length}',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            color: Color(0x99F8FAFC),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      '${commentNotes.length} · ${revisionNotes.length}',
-                      style: const TextStyle(
-                        fontSize: 10.5,
-                        color: Color(0x99F8FAFC),
-                      ),
-                    ),
-                    const Spacer(),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _BbToolbarBtn(
-                              icon: LucideIcons.palette,
-                              label: isZh ? '贴纸库' : 'Stickers',
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                setState(() => _stickerLibraryOpen = true);
-                              },
-                            ),
-                            const SizedBox(width: 4),
-                            _BbToolbarBtn(
-                              icon: LucideIcons.locateFixed,
-                              label: isZh ? '回到中心' : 'Center',
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.selection);
-                                setState(() {
-                                  _boardTransformCtrl.value = Matrix4.identity();
-                                });
-                              },
-                            ),
-                            const SizedBox(width: 4),
-                            _BbToolbarBtn(
-                              icon: LucideIcons.zoomOut,
-                              onTap: () => _zoomBlackboard(-0.15),
-                            ),
-                            const SizedBox(width: 4),
-                            _BbToolbarBtn(
-                              icon: LucideIcons.zoomIn,
-                              onTap: () => _zoomBlackboard(0.15),
-                            ),
-                            const SizedBox(width: 4),
-                            InkWell(
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _BbToolbarBtn(
+                          icon: LucideIcons.palette,
+                          label: isZh ? '贴纸库' : 'Stickers',
+                          onTap: () {
+                            widget.onHaptic(HapticPattern.selection);
+                            setState(() => _stickerLibraryOpen = true);
+                          },
+                        ),
+                        _BbToolbarBtn(
+                          icon: LucideIcons.locateFixed,
+                          label: isZh ? '回到中心' : 'Center',
+                          onTap: () {
+                            widget.onHaptic(HapticPattern.selection);
+                            setState(() {
+                              _boardTransformCtrl.value = Matrix4.identity();
+                            });
+                          },
+                        ),
+                        _BbToolbarBtn(
+                          icon: LucideIcons.zoomOut,
+                          onTap: () => _zoomBlackboard(-0.15),
+                        ),
+                        _BbToolbarBtn(
+                          icon: LucideIcons.zoomIn,
+                          onTap: () => _zoomBlackboard(0.15),
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(7),
+                          onTap: () {
+                            widget.onHaptic(HapticPattern.light);
+                            setState(() => _blackboardMode = false);
+                          },
+                          child: Container(
+                            height: 26,
+                            padding: const EdgeInsets.symmetric(horizontal: 9),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFD97706),
                               borderRadius: BorderRadius.circular(7),
-                              onTap: () {
-                                widget.onHaptic(HapticPattern.light);
-                                setState(() => _blackboardMode = false);
-                              },
-                              child: Container(
-                                height: 26,
-                                padding: const EdgeInsets.symmetric(horizontal: 9),
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFD97706),
-                                  borderRadius: BorderRadius.circular(7),
-                                ),
-                                child: Text(
-                                  isZh ? '返回编辑' : 'Edit',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white,
-                                  ),
-                                ),
+                            ),
+                            child: Text(
+                              isZh ? '返回编辑' : 'Edit',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
                               ),
                             ),
-                          ],
+                          ),
                         ),
-                      ),
+                      ],
                     ),
                   ],
                 ),

@@ -1320,6 +1320,41 @@ enum ExportPaperLanguage {
       );
 }
 
+class CustomWorkTitleTerm {
+  const CustomWorkTitleTerm({
+    required this.text,
+    required this.style, // 'italic' | 'guillemet'
+  });
+
+  final String text;
+  final String style;
+
+  Map<String, dynamic> toJson() => {
+        'text': text,
+        'style': style,
+      };
+
+  factory CustomWorkTitleTerm.fromJson(Map<String, dynamic> json) =>
+      CustomWorkTitleTerm(
+        text: json['text']?.toString() ?? '',
+        style: json['style']?.toString() == 'guillemet' ? 'guillemet' : 'italic',
+      );
+}
+
+class WorkTitleExportDecision {
+  const WorkTitleExportDecision({
+    required this.blockIndex,
+    required this.text,
+    required this.style, // 'italic' | 'guillemet'
+    this.replaceSurroundingQuotes = false,
+  });
+
+  final int blockIndex;
+  final String text;
+  final String style;
+  final bool replaceSurroundingQuotes;
+}
+
 class ExportTemplate {
   const ExportTemplate({
     required this.id,
@@ -2114,6 +2149,8 @@ class ArchiveDocument {
     this.tablePresetOverrides = const {},
     this.longQuoteOverrides = const {},
     this.exportPaperLanguage = ExportPaperLanguage.auto,
+    this.workTitleOverrides = const {},
+    this.customWorkTitles = const [],
     this.isSealed = false,
     this.sealedHash,
     this.sealedAt,
@@ -2151,6 +2188,8 @@ class ArchiveDocument {
   final Map<String, String> tablePresetOverrides;
   final Map<String, String> longQuoteOverrides;
   final ExportPaperLanguage exportPaperLanguage;
+  final Map<String, String> workTitleOverrides;
+  final List<CustomWorkTitleTerm> customWorkTitles;
   final bool isSealed;
   final String? sealedHash;
   final String? sealedAt;
@@ -2192,6 +2231,8 @@ class ArchiveDocument {
     Map<String, String>? tablePresetOverrides,
     Map<String, String>? longQuoteOverrides,
     ExportPaperLanguage? exportPaperLanguage,
+    Map<String, String>? workTitleOverrides,
+    List<CustomWorkTitleTerm>? customWorkTitles,
     bool? isSealed,
     String? sealedHash,
     bool clearSealedHash = false,
@@ -2235,6 +2276,8 @@ class ArchiveDocument {
       tablePresetOverrides: tablePresetOverrides ?? this.tablePresetOverrides,
       longQuoteOverrides: longQuoteOverrides ?? this.longQuoteOverrides,
       exportPaperLanguage: exportPaperLanguage ?? this.exportPaperLanguage,
+      workTitleOverrides: workTitleOverrides ?? this.workTitleOverrides,
+      customWorkTitles: customWorkTitles ?? this.customWorkTitles,
       isSealed: isSealed ?? this.isSealed,
       sealedHash: clearSealedHash ? null : (sealedHash ?? this.sealedHash),
       sealedAt: clearSealedAt ? null : (sealedAt ?? this.sealedAt),
@@ -2278,6 +2321,9 @@ class ArchiveDocument {
         if (longQuoteOverrides.isNotEmpty) 'longQuoteOverrides': longQuoteOverrides,
         if (exportPaperLanguage != ExportPaperLanguage.auto)
           'exportPaperLanguage': exportPaperLanguage.wire,
+        if (workTitleOverrides.isNotEmpty) 'workTitleOverrides': workTitleOverrides,
+        if (customWorkTitles.isNotEmpty)
+          'customWorkTitles': customWorkTitles.map((t) => t.toJson()).toList(),
         'isSealed': isSealed,
         if (sealedHash != null) 'sealedHash': sealedHash,
         if (sealedAt != null) 'sealedAt': sealedAt,
@@ -2359,6 +2405,17 @@ class ArchiveDocument {
           : const {},
       exportPaperLanguage:
           ExportPaperLanguage.fromWire(json['exportPaperLanguage'] as String?),
+      workTitleOverrides: json['workTitleOverrides'] is Map
+          ? Map<String, String>.from(
+              (json['workTitleOverrides'] as Map)
+                  .map((k, v) => MapEntry(k.toString(), v.toString())),
+            )
+          : const {},
+      customWorkTitles: (json['customWorkTitles'] as List<dynamic>?)
+              ?.map((e) => CustomWorkTitleTerm.fromJson(Map<String, dynamic>.from(e as Map)))
+              .where((t) => t.text.trim().isNotEmpty)
+              .toList() ??
+          const [],
       isSealed: json['isSealed'] == true,
       sealedHash: json['sealedHash'] as String?,
       sealedAt: json['sealedAt'] as String?,
@@ -3050,7 +3107,7 @@ class SyncSettingsModel {
     this.enabled = false,
     this.mode = SyncMode.lan,
     this.deviceId = 'dev_mobile_primary',
-    this.deviceName = '我的穹档移动端',
+    this.deviceName = '我的文溯移动端',
     this.e2eePassphrase = '',
     this.lanPort = 47820,
     this.lanPeerUrl = '',
@@ -3190,7 +3247,7 @@ class SyncSettingsModel {
       enabled: json['enabled'] == true,
       mode: SyncMode.fromWire(json['mode'] as String?),
       deviceId: json['deviceId']?.toString() ?? 'dev_mobile_primary',
-      deviceName: json['deviceName']?.toString() ?? '我的穹档移动端',
+      deviceName: json['deviceName']?.toString() ?? '我的文溯移动端',
       e2eePassphrase: json['e2eePassphrase']?.toString() ?? '',
       lanPort: ((json['lanPort'] as num?)?.toInt() ?? 47820).clamp(1024, 65535),
       lanPeerUrl: json['lanPeerUrl']?.toString() ?? '',
@@ -3442,6 +3499,7 @@ class AppSettingsModel {
     this.monet = const MonetSettingsModel(),
     this.haptics = const HapticsSettingsModel(),
     this.scrollScrubber = const ScrollScrubberSettingsModel(),
+    this.freeCursorMaxScrollSpeed = 1600.0,
     this.reviewEditStrategy = ReviewEditStrategy.smartSplit,
     this.displayCornerMode = DisplayCornerAdaptationMode.auto,
     this.quickBarWidthFraction = 1.0,
@@ -3473,6 +3531,7 @@ class AppSettingsModel {
   final MonetSettingsModel monet;
   final HapticsSettingsModel haptics;
   final ScrollScrubberSettingsModel scrollScrubber;
+  final double freeCursorMaxScrollSpeed;
   final ReviewEditStrategy reviewEditStrategy;
   final DisplayCornerAdaptationMode displayCornerMode;
   final double quickBarWidthFraction;
@@ -3504,6 +3563,7 @@ class AppSettingsModel {
     MonetSettingsModel? monet,
     HapticsSettingsModel? haptics,
     ScrollScrubberSettingsModel? scrollScrubber,
+    double? freeCursorMaxScrollSpeed,
     ReviewEditStrategy? reviewEditStrategy,
     DisplayCornerAdaptationMode? displayCornerMode,
     double? quickBarWidthFraction,
@@ -3536,6 +3596,10 @@ class AppSettingsModel {
       monet: monet ?? this.monet,
       haptics: haptics ?? this.haptics,
       scrollScrubber: scrollScrubber ?? this.scrollScrubber,
+      freeCursorMaxScrollSpeed:
+          (freeCursorMaxScrollSpeed ?? this.freeCursorMaxScrollSpeed)
+              .clamp(400.0, 4000.0)
+              .roundToDouble(),
       reviewEditStrategy: reviewEditStrategy ?? this.reviewEditStrategy,
       displayCornerMode: displayCornerMode ?? this.displayCornerMode,
       quickBarWidthFraction: (quickBarWidthFraction ?? this.quickBarWidthFraction).clamp(0.55, 1.0),
@@ -3569,6 +3633,7 @@ class AppSettingsModel {
         'monet': monet.toJson(),
         'haptics': haptics.toJson(),
         'scrollScrubber': scrollScrubber.toJson(),
+        'freeCursorMaxScrollSpeed': freeCursorMaxScrollSpeed,
         'reviewEditStrategy': reviewEditStrategy.wire,
         'displayCornerMode': displayCornerMode.wire,
         'quickBarWidthFraction': quickBarWidthFraction,
@@ -3620,6 +3685,11 @@ class AppSettingsModel {
             ? Map<String, dynamic>.from(json['scrollScrubber'] as Map)
             : null,
       ),
+      freeCursorMaxScrollSpeed: (json['freeCursorMaxScrollSpeed'] as num?)
+              ?.toDouble()
+              .clamp(400.0, 4000.0)
+              .roundToDouble() ??
+          1600.0,
       reviewEditStrategy: ReviewEditStrategy.fromWire(json['reviewEditStrategy'] as String?),
       displayCornerMode: DisplayCornerAdaptationMode.fromWire(json['displayCornerMode'] as String?),
       quickBarWidthFraction:

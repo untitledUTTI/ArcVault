@@ -83,7 +83,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
     duration: const Duration(milliseconds: 2200),
   );
   bool _reviewMode = false;
-  bool _reviewOrbMenuOpen = false;
   bool Function()? _reviewBackHandler;
   bool Function()? _exitReviewGuard;
   bool _timelineCollapsed = false;
@@ -95,17 +94,14 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
     if (open) {
       setState(() {
         _reviewMode = true;
-        _reviewOrbMenuOpen = false;
       });
       return;
     }
     if (_exitReviewGuard?.call() == true) {
-      setState(() => _reviewOrbMenuOpen = false);
       return;
     }
     setState(() {
       _reviewMode = false;
-      _reviewOrbMenuOpen = false;
     });
   }
 
@@ -197,7 +193,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
       _inlineModal = null;
       _drawerOpen = false;
       _reviewMode = false;
-      _reviewOrbMenuOpen = false;
 
       switch (scene) {
         case TutorialSceneId.workspaceSidebar:
@@ -366,7 +361,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
       _inlineModal = null;
       _drawerOpen = false;
       _reviewMode = false;
-      _reviewOrbMenuOpen = false;
     });
     _drawerAnim.reverse();
     c.ensureDemoSceneDocument('doc_thesis_demo', 'sp_paper');
@@ -379,6 +373,9 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
     final t = context.arcTheme;
     final s = c.settings;
     final doc = c.activeDoc;
+    _freeCursorController.updateScrollConfig(
+      FreeCursorAutoScrollConfig(maxScrollSpeed: s.freeCursorMaxScrollSpeed),
+    );
 
     return ValueListenableBuilder<DisplayCornerRadii>(
       valueListenable: DisplayCornerMetricsStore.instance.radii,
@@ -438,10 +435,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
         }
         if (_drawerOpen) {
           _setDrawerOpen(false);
-          return;
-        }
-        if (_reviewOrbMenuOpen) {
-          setState(() => _reviewOrbMenuOpen = false);
           return;
         }
         if (_reviewMode && (_reviewBackHandler?.call() ?? false)) {
@@ -627,18 +620,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                 ],
               ),
 
-              // Floating Review Mode Top-Right Orb & Menu
-              if (_reviewMode) ...[
-                if (_reviewOrbMenuOpen)
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () => setState(() => _reviewOrbMenuOpen = false),
-                    ),
-                  ),
-                _buildReviewOrbOverlay(c, layout, t),
-              ],
-
               // Left Drawer Backdrop + Panel (Phone & Tablet Portrait) with slide+fade animation
               if (layout.isCompact)
                 AnimatedBuilder(
@@ -780,7 +761,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                                             Expanded(
                                               child: Text(
                                                 s.locale.isZh
-                                                    ? '再按一次返回键退出穹档'
+                                                    ? '再按一次返回键退出文溯'
                                                     : 'Press Back again to exit ArcVault',
                                                 style: TextStyle(
                                                   fontSize: 12.5,
@@ -850,7 +831,7 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                     _cleanupTutorialScenes();
                     await c.completeTutorial();
                     c.showToast(s.locale.isZh
-                        ? '欢迎使用 ArcVault · 穹档！可随时在「更多 / 设置」中重播使用教程'
+                        ? '欢迎使用 ArcVault · 文溯！可随时在「更多 / 设置」中重播使用教程'
                         : 'Welcome to ArcVault! Replay the tutorial anytime from Menu / Settings.');
                   },
                   onCloseReplay: () {
@@ -962,174 +943,6 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
               child: modalWidget,
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildReviewOrbOverlay(
-    AppController c,
-    DeviceLayoutInfo layout,
-    ArcThemeTokens t,
-  ) {
-    final d = ArcStrings.of(c.settings.locale);
-    final openCount = c.activeDoc?.annotations
-            .where((a) => a.status == AnnotationStatus.open)
-            .length ??
-        0;
-
-    return Positioned(
-      top: layout.reviewOrbTop,
-      right: layout.reviewOrbRight,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Semantics(
-            label: d.reviewModeMenu,
-            button: true,
-            child: InkWell(
-              borderRadius: layout.isCompact
-                  ? const BorderRadius.horizontal(left: Radius.circular(999))
-                  : BorderRadius.circular(999),
-              onTap: () {
-                c.triggerHaptic(HapticPattern.light);
-                setState(() => _reviewOrbMenuOpen = !_reviewOrbMenuOpen);
-              },
-              child: Container(
-                height: 36,
-                padding: EdgeInsets.only(
-                  left: 12,
-                  right: layout.isCompact ? 14 : 12,
-                ),
-                decoration: BoxDecoration(
-                  color: t.bgElevated.withValues(alpha: 0.92),
-                  borderRadius: layout.isCompact
-                      ? const BorderRadius.horizontal(left: Radius.circular(999))
-                      : BorderRadius.circular(999),
-                  border: Border.all(color: t.borderStrong),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: t.isDark ? 0.35 : 0.14),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (layout.isCompact)
-                      Icon(LucideIcons.menu, size: 16, color: t.textPrimary)
-                    else ...[
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: t.accent,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      Text(
-                        d.reviewShort,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: t.textPrimary,
-                        ),
-                      ),
-                      if (openCount > 0) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: t.accent,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '$openCount',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: t.accentText,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (_reviewOrbMenuOpen) ...[
-            const SizedBox(height: 8),
-            Padding(
-              padding: EdgeInsets.only(right: layout.isCompact ? 10 : 0),
-              child: SizedBox(
-                width: 176,
-                child: ArcSurface(
-                  borderRadius: 14,
-                  borderColor: t.borderStrong,
-                  padding: const EdgeInsets.all(8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      FilledButton(
-                        onPressed: () {
-                          c.triggerHaptic(HapticPattern.medium);
-                          _setReviewMode(false);
-                        },
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, 32),
-                          alignment: Alignment.centerLeft,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                        ),
-                        child: Text(
-                          d.exitReviewMode,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      OutlinedButton(
-                        onPressed: () {
-                          setState(() => _reviewOrbMenuOpen = false);
-                          c.saveMilestoneSnapshot();
-                        },
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 32),
-                          alignment: Alignment.centerLeft,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                        ),
-                        child: Text(
-                          d.snapshot,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      OutlinedButton(
-                        onPressed: () {
-                          setState(() => _reviewOrbMenuOpen = false);
-                          _openSettings(context, c);
-                        },
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: const Size(0, 32),
-                          alignment: Alignment.centerLeft,
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                        ),
-                        child: Text(
-                          d.settings,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
         ],
       ),
     );

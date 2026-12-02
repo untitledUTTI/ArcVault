@@ -70,6 +70,15 @@ class _CoverSplitModalState extends State<CoverSplitModal> {
                 ],
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Text(
+                isZh
+                    ? '文溯已智能识别「中文摘要」标题位置（摘要前 $_coverEndIndex 个封面/前置段落将无损封存，导出时原样拼回）。请点击选择「中文摘要」标题所在行：'
+                    : 'ArcVault detected the Chinese Abstract heading ($_coverEndIndex front-matter blocks before it will be sealed losslessly). Tap the Chinese Abstract heading line below:',
+                style: TextStyle(fontSize: 12, color: t.textSecondary, height: 1.45),
+              ),
+            ),
             Expanded(
               key: c.tourTargets.keyFor(TutorialTargetId.coverSplitBody),
               child: ListView.separated(
@@ -102,8 +111,10 @@ class _CoverSplitModalState extends State<CoverSplitModal> {
                             children: [
                               Text(
                                 isCover
-                                    ? '封面保留区 #${idx + 1}'
-                                    : (idx == _coverEndIndex ? '▼ 正文从此开始' : '正文段落 #${idx + 1}'),
+                                    ? (isZh ? '摘要前保留区 #${idx + 1}' : 'Before Abstract #${idx + 1}')
+                                    : (idx == _coverEndIndex
+                                        ? (isZh ? '▼ 中文摘要标题行' : '▼ Chinese Abstract Heading')
+                                        : (isZh ? '摘要及正文 #${idx + 1}' : 'Abstract & Body #${idx + 1}')),
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,

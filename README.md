@@ -1,6 +1,6 @@
-# ArcVault · 穹档
+# ArcVault · 文溯
 
-**ArcVault · 穹档** 是一款 **Local-First（本地优先）、端到端加密（E2EE）** 的跨平台个人数字档案库与学术论文演进工作台，覆盖 **Windows / macOS / Web** 与 **Android（手机 + 平板）/ iOS / iPadOS**：
+**ArcVault · 文溯** 是一款 **Local-First（本地优先）、端到端加密（E2EE）** 的跨平台个人数字档案库与学术论文演进工作台，覆盖 **Windows / macOS / Web** 与 **Android（手机 + 平板）/ iOS / iPadOS**：
 
 - **桌面端 & Web 预览**（根目录 `src/` + `src-tauri/`）：基于 **Tauri v2 + React 19 + TypeScript + Rust** 构建。
 - **移动端原生端**（[`mobile_flutter/`](mobile_flutter/README.md)）：基于 **Flutter + 纯 Dart 引擎** 独立构建，数据格式与加密协议和桌面端 100% 互通。
@@ -85,4 +85,4 @@ flutter build apk --release
 
 ## 开源许可
 
-本项目基于 [MIT License](LICENSE) 开源。软件中使用的第三方开源项目致谢与许可清单可在应用内「设置 → 关于穹档」中查看。
+本项目基于 [MIT License](LICENSE) 开源。软件中使用的第三方开源项目致谢与许可清单可在应用内「设置 → 关于文溯」中查看。

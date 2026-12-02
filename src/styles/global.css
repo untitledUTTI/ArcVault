@@ -147,6 +147,11 @@ html.is-resizing .arc-shell-resizer {
   grid-template-rows: 0px 1fr 0px;
 }
 
+.arc-app-shell.desktop-revision-mode {
+  grid-template-columns: 0px 1fr;
+  grid-template-rows: 42px 1fr 0px;
+}
+
 /* TopBar */
 .arc-topbar {
   grid-column: 1 / -1;
@@ -837,7 +842,8 @@ html.is-resizing .arc-shell-resizer {
 }
 
 .arc-app-shell.left-collapsed .arc-sidebar,
-.arc-app-shell.fullscreen-mode .arc-sidebar {
+.arc-app-shell.fullscreen-mode .arc-sidebar,
+.arc-app-shell.desktop-revision-mode .arc-sidebar {
   transform: translateX(-16px);
   opacity: 0;
   pointer-events: none;
@@ -1869,7 +1875,8 @@ html.is-resizing .arc-shell-resizer {
     background var(--arc-transition);
 }
 
-.arc-app-shell.fullscreen-mode .arc-timeline-panel {
+.arc-app-shell.fullscreen-mode .arc-timeline-panel,
+.arc-app-shell.desktop-revision-mode .arc-timeline-panel {
   transform: translateY(100%);
   opacity: 0;
   pointer-events: none;
@@ -5196,6 +5203,95 @@ textarea.arc-free-cursor-dragging {
   box-shadow: var(--shadow-lg);
   backdrop-filter: blur(14px);
   animation: arcFadeInUp 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.arc-revision-desktop-topbar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 12px;
+  height: 42px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  z-index: 220;
+  min-width: 0;
+}
+
+.arc-revision-desktop-topbar.is-immersive {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.arc-revision-desktop-topbar.is-macos-overlay {
+  padding-left: 78px;
+}
+
+.arc-revision-desktop-topbar .arc-revision-topbar-orb-wrap {
+  position: relative;
+  top: auto;
+  right: auto;
+  z-index: auto;
+}
+
+.arc-revision-desktop-topbar .arc-revision-topbar-orb {
+  height: 30px;
+  padding: 0 10px;
+  box-shadow: none;
+}
+
+.arc-revision-desktop-topbar .arc-revision-orb-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 230;
+}
+
+.arc-revision-split-menu {
+  position: fixed;
+  z-index: 950;
+  min-width: 152px;
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(14px);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  animation: arcFadeInUp 130ms ease-out both;
+}
+
+.arc-revision-split-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--arc-transition), color var(--arc-transition);
+}
+
+.arc-revision-split-menu-item:hover {
+  background: var(--bg-hover);
+}
+
+.arc-revision-split-menu-item.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .arc-revision-topbar-orb-wrap {

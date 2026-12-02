@@ -529,16 +529,19 @@ function classifyAcademicBlockRole(
 
   if (kind === 'paragraph') {
     if (
-      /^(?:【\s*)?关键词(?:\s*】)?\s*[:：]/.test(cleaned) ||
-      (context === 'zhAbstract' && /^(?:【\s*)?关键词/.test(compact))
+      /^(?:[\[【]\s*)?关\s*键\s*词(?:\s*[\]】])?\s*[:：]/.test(cleaned) ||
+      (context === 'zhAbstract' && /^(?:[\[【]\s*)?关\s*键\s*词/.test(compact))
     ) {
-      return { role: 'zhAbstractKeywords', nextContext: context, handled: true };
+      return { role: 'zhAbstractKeywords', nextContext: 'none', handled: true };
     }
     if (
-      /^key\s*words?\s*[:：]/i.test(cleaned) ||
-      (context === 'enAbstract' && /^key\s*words?\b/i.test(cleaned))
+      /^(?:[\[【]\s*)?key\s*words?(?:\s*[\]】])?\s*[:：]/i.test(cleaned) ||
+      (context === 'enAbstract' &&
+        /^(?:[\[【]\s*)?key\s*words?(?!\s+(?:are|is|were|was|have|has|had|can|could|will|would|may|might|should|must|do|did|does)\b)\b/i.test(
+          cleaned,
+        ))
     ) {
-      return { role: 'enAbstractKeywords', nextContext: context, handled: true };
+      return { role: 'enAbstractKeywords', nextContext: 'none', handled: true };
     }
     if (context === 'zhAbstract' || /摘要正文|zh.*abstract.*body/.test(styleLabel)) {
       return { role: 'zhAbstractBody', nextContext: 'zhAbstract', handled: true };

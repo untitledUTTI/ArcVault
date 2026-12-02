@@ -255,7 +255,7 @@ export async function seedInitialWorkspace(): Promise<{
 
   // Add one general contract/vault item to demonstrate Vault strict AI privacy lock
   const contractMd =
-    '# 科研项目联合研发保密协议\n\n甲方与乙方就智能档案与语义检索系统的技术资料保密事项达成如下条款：\n\n1. 保密资料包括未发表论文手稿、实验原始数据集与核心算法源码。\n2. 本档案已在穹档保险箱中启用只读封存校验，并强制锁定仅允许本地 AI，禁止文本流向云端接口。';
+    '# 科研项目联合研发保密协议\n\n甲方与乙方就智能档案与语义检索系统的技术资料保密事项达成如下条款：\n\n1. 保密资料包括未发表论文手稿、实验原始数据集与核心算法源码。\n2. 本档案已在文溯保险箱中启用只读封存校验，并强制锁定仅允许本地 AI，禁止文本流向云端接口。';
   const contractSealedHash = await sha256Hex(contractMd);
   const contractDoc: ArchiveDocument = {
     id: 'doc_vault_contract',
