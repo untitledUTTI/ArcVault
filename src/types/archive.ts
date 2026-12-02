@@ -872,6 +872,8 @@ export interface AppSettings {
   aiLocalModelPath?: string;
   aiDeepThinking?: boolean;
   aiThinkingEffort?: AiThinkingEffort;
+  /** Enable AI smart word/sentence/paragraph inline revision (default: true) */
+  aiInlineRevisionEnabled?: boolean;
   skills?: AiSkill[];
   phrasebank?: PhrasebankSettings;
   watchDirectory: string;

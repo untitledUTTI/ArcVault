@@ -566,6 +566,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                       snapshotBtnKey: c.tourTargets.keyFor(TutorialTargetId.mobileSnapshotBtn),
                       scrollController: _quickFormatScroll,
                       isZh: s.locale.isZh,
+                      keyboardDocked: layout.keyboardInset > 60,
+                      showFormatCategories: layout.keyboardInset > 60,
                       cornerMode: s.displayCornerMode,
                       readOnly: doc.isSealed,
                       activeFormat: doc.activeFormat,
@@ -594,6 +596,8 @@ class _WorkspaceShellState extends State<WorkspaceShell> with TickerProviderStat
                       onUndo: c.undo,
                       onRedo: c.redo,
                       onInsertSnippet: c.insertSnippet,
+                      onApplyFormat: (cmd, opts) =>
+                          c.applyQuickFormat(cmd, options: opts),
                       onToggleFormat: c.toggleActiveFormat,
                       onToggleSplitPreview: () {
                         c.toggleSplitPreview();

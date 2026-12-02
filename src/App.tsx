@@ -282,6 +282,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   aiLocalModelPath: '',
   aiDeepThinking: true,
   aiThinkingEffort: 'medium',
+  aiInlineRevisionEnabled: true,
   skills: BUILTIN_SKILLS,
   phrasebank: { ...DEFAULT_PHRASEBANK_SETTINGS },
   watchDirectory: 'D:\\Thesis_Drafts',
@@ -310,6 +311,7 @@ function loadSavedSettings(): AppSettings {
       ...parsed,
       aiLocalModelPath: parsed.aiLocalModelPath ?? '',
       aiDeepThinking: parsed.aiDeepThinking ?? true,
+      aiInlineRevisionEnabled: parsed.aiInlineRevisionEnabled ?? true,
       aiThinkingEffort:
         parsed.aiThinkingEffort === 'low' ||
         parsed.aiThinkingEffort === 'medium' ||
@@ -1623,6 +1625,53 @@ export function App() {
     scheduleDeferredFormatSync(activeDoc.id, activeDoc.activeFormat);
     showToast('已应用 AI 改写建议（可 Ctrl+Z 撤销）');
   };
+
+  const handleCommitAiInlineRevision = useCallback(
+    (params: {
+      targetFrom: number;
+      targetTo: number;
+      replacementText: string;
+      matchedAnnotationIds: string[];
+    }) => {
+      if (!activeDoc) return;
+      const matchedSet = new Set(params.matchedAnnotationIds);
+      commitDocMutation(
+        'AI 智能修改替换',
+        (cur) => {
+          const activeText = cur.activeFormat === 'markdown' ? cur.markdownText : cur.latexText;
+          const safeFrom = Math.max(0, Math.min(activeText.length, params.targetFrom));
+          const safeTo = Math.max(safeFrom, Math.min(activeText.length, params.targetTo));
+          const nextText =
+            activeText.slice(0, safeFrom) +
+            params.replacementText +
+            activeText.slice(safeTo);
+          const adjustedAnns = adjustAnchorsForTextEdit(activeText, nextText, cur.annotations).map(
+            (ann) => {
+              if (!matchedSet.has(ann.id) || ann.status !== 'open') return ann;
+              return {
+                ...ann,
+                status: ann.type === 'revision' ? ('accepted' as const) : ('resolved' as const),
+              };
+            },
+          );
+          return {
+            ...cur,
+            markdownText: cur.activeFormat === 'markdown' ? nextText : cur.markdownText,
+            latexText: cur.activeFormat === 'latex' ? nextText : cur.latexText,
+            annotations: adjustedAnns,
+          };
+        },
+        { skipClone: true },
+      );
+      scheduleDeferredFormatSync(activeDoc.id, activeDoc.activeFormat);
+      showToast(
+        settings.locale === 'zh-CN'
+          ? '已应用 AI 智能修改并同步更新关联批注/修订（可 Ctrl+Z 撤销）'
+          : 'Applied AI inline revision and updated linked annotations/revisions (Ctrl+Z to undo)',
+      );
+    },
+    [activeDoc, commitDocMutation, scheduleDeferredFormatSync, showToast, settings.locale],
+  );
 
   const handleBatchAcceptRevisions = useCallback(
     (targetIds?: string[]) => {
@@ -4124,6 +4173,7 @@ export function App() {
           onReplyComment={handleReplyComment}
           onAddAnnotation={handleAddAnnotation}
           onApplyAiSuggestion={handleApplyAiSuggestion}
+          onCommitAiInlineRevision={handleCommitAiInlineRevision}
           onBatchAcceptRevisions={handleBatchAcceptRevisions}
           onBatchRejectRevisions={handleBatchRejectRevisions}
           onBatchResolveComments={handleBatchResolveComments}

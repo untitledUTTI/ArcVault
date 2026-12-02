@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BookmarkPlus,
   Camera,
+  ChevronUp,
   Eye,
   EyeOff,
   GraduationCap,
@@ -10,14 +11,22 @@ import {
   Move,
   Redo2,
   Undo2,
+  X,
 } from 'lucide-react';
 import { resolveFreeCursorDisabled } from '../core/freeCursor';
+import {
+  QUICK_FORMAT_CATEGORIES,
+  type QuickFormatCategoryId,
+  type QuickFormatCommandId,
+  type QuickFormatOptions,
+} from '../core/quickFormat';
 import type { EditorFormat, HapticPattern } from '../types/archive';
 
 interface MobileQuickFormatBarProps {
   isZh?: boolean;
   inRevisionMode?: boolean;
   keyboardDocked?: boolean;
+  showFormatCategories?: boolean;
   readOnly: boolean;
   activeFormat: EditorFormat;
   splitPreview: boolean;
@@ -31,7 +40,8 @@ interface MobileQuickFormatBarProps {
   onFreeCursorEnd?: (cancelled: boolean) => void;
   onUndo: () => void;
   onRedo: () => void;
-  onInsertSnippet: (snippet: string, wrapPair?: [string, string]) => void;
+  onInsertSnippet?: (snippet: string, wrapPair?: [string, string]) => void;
+  onApplyFormat?: (commandId: QuickFormatCommandId, options?: QuickFormatOptions) => void;
   onToggleFormat: () => void;
   onToggleSplitPreview: () => void;
   onOpenAnnotations: () => void;
@@ -42,10 +52,14 @@ interface MobileQuickFormatBarProps {
   onHaptic: (pattern: HapticPattern) => void;
 }
 
+const TABLE_GRID_ROWS = 6;
+const TABLE_GRID_COLS = 6;
+
 export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
   isZh = true,
   inRevisionMode = false,
   keyboardDocked = false,
+  showFormatCategories,
   readOnly,
   activeFormat,
   splitPreview,
@@ -60,6 +74,7 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
   onUndo,
   onRedo,
   onInsertSnippet,
+  onApplyFormat,
   onToggleFormat,
   onToggleSplitPreview,
   onOpenAnnotations,
@@ -69,11 +84,19 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
   onSaveMilestone,
   onHaptic,
 }) => {
+  const barRef = useRef<HTMLDivElement | null>(null);
   const freeCursorBtnRef = useRef<HTMLButtonElement | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const draggingRef = useRef(false);
   const [freeCursorDragging, setFreeCursorDragging] = useState(false);
+  const [activeCategory, setActiveCategory] = useState<QuickFormatCategoryId | null>(null);
+  const [tableHover, setTableHover] = useState<{ rows: number; cols: number }>({
+    rows: 3,
+    cols: 3,
+  });
+
+  const formatGroupVisible = showFormatCategories ?? keyboardDocked;
 
   const isFreeCursorDisabled =
     freeCursorDisabled ??
@@ -93,6 +116,29 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
     onFreeCursorMove,
     onFreeCursorEnd,
   };
+
+  useEffect(() => {
+    if (!formatGroupVisible || readOnly) {
+      setActiveCategory(null);
+    }
+  }, [formatGroupVisible, readOnly]);
+
+  useEffect(() => {
+    if (!activeCategory) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (barRef.current?.contains(e.target as Node)) return;
+      setActiveCategory(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveCategory(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeCategory]);
 
   useEffect(() => {
     const btn = freeCursorBtnRef.current;
@@ -150,14 +196,108 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
     }
   }, [isFreeCursorDisabled]);
 
+  const executeFormatAction = (
+    commandId: QuickFormatCommandId,
+    options?: QuickFormatOptions,
+  ) => {
+    onHaptic('selection');
+    if (onApplyFormat) {
+      onApplyFormat(commandId, options);
+    } else if (onInsertSnippet) {
+      onInsertSnippet('');
+    }
+    setActiveCategory(null);
+  };
+
+  const activeCategoryMeta = activeCategory
+    ? QUICK_FORMAT_CATEGORIES.find((c) => c.id === activeCategory) ?? null
+    : null;
+
   return (
     <div
+      ref={barRef}
       className={`arc-mobile-quickbar ${inRevisionMode ? 'is-revision-bar' : ''} ${keyboardDocked ? 'is-keyboard-docked' : ''}`}
       data-tour="mobile-format-bar"
       role="toolbar"
       aria-label={isZh ? '移动端快捷学术工具栏' : 'Mobile Quick Format Bar'}
       onMouseDown={(e) => e.preventDefault()}
     >
+      {formatGroupVisible && activeCategoryMeta && !readOnly && (
+        <div
+          className="arc-quick-popover"
+          role="dialog"
+          aria-label={isZh ? activeCategoryMeta.labelZh : activeCategoryMeta.labelEn}
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          <div className="arc-quick-popover-header">
+            <span className="arc-quick-popover-title">
+              {isZh ? activeCategoryMeta.labelZh : activeCategoryMeta.labelEn}
+              <span className="arc-quick-popover-mode">
+                {activeFormat === 'latex' ? 'LaTeX' : 'MD'}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="arc-quick-popover-close"
+              aria-label={isZh ? '关闭菜单' : 'Close menu'}
+              onClick={() => setActiveCategory(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          {activeCategoryMeta.id === 'tableMath' && (
+            <div className="arc-quick-table-picker">
+              <div className="arc-quick-table-picker-label">
+                {isZh
+                  ? `插入 ${tableHover.rows} × ${tableHover.cols} 表格`
+                  : `Insert ${tableHover.rows} × ${tableHover.cols} Table`}
+              </div>
+              <div
+                className="arc-quick-table-grid"
+                style={{ gridTemplateColumns: `repeat(${TABLE_GRID_COLS}, 1fr)` }}
+                onMouseLeave={() => setTableHover({ rows: 3, cols: 3 })}
+              >
+                {Array.from({ length: TABLE_GRID_ROWS * TABLE_GRID_COLS }, (_, idx) => {
+                  const r = Math.floor(idx / TABLE_GRID_COLS) + 1;
+                  const c = (idx % TABLE_GRID_COLS) + 1;
+                  const active = r <= tableHover.rows && c <= tableHover.cols;
+                  return (
+                    <button
+                      key={`${r}-${c}`}
+                      type="button"
+                      className={`arc-quick-table-cell ${active ? 'is-selected' : ''}`}
+                      aria-label={`${r} x ${c}`}
+                      onMouseEnter={() => setTableHover({ rows: r, cols: c })}
+                      onFocus={() => setTableHover({ rows: r, cols: c })}
+                      onClick={() => executeFormatAction('tableGrid', { rows: r, cols: c })}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="arc-quick-popover-grid">
+            {activeCategoryMeta.actions.map((action) => (
+              <button
+                key={action.id}
+                type="button"
+                className="arc-quick-popover-action"
+                onClick={() => executeFormatAction(action.id)}
+              >
+                {action.shortTag && (
+                  <span className="arc-quick-popover-tag">{action.shortTag}</span>
+                )}
+                <span className="arc-quick-popover-label">
+                  {isZh ? action.labelZh : action.labelEn}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="arc-mobile-quickbar-scroll">
         <button
           type="button"
@@ -252,67 +392,33 @@ export const MobileQuickFormatBar: React.FC<MobileQuickFormatBarProps> = ({
           <Move size={15} />
         </button>
 
-        <span className="arc-quick-sep" />
-
-        <button
-          type="button"
-          className="arc-quick-btn arc-quick-mono"
-          disabled={readOnly}
-          onClick={() => {
-            onHaptic('selection');
-            onInsertSnippet(isZh ? '**粗体**' : '**bold**', ['**', '**']);
-          }}
-        >
-          B
-        </button>
-
-        <button
-          type="button"
-          className="arc-quick-btn arc-quick-mono"
-          disabled={readOnly}
-          onClick={() => {
-            onHaptic('selection');
-            onInsertSnippet('$x$', ['$', '$']);
-          }}
-        >
-          $
-        </button>
-
-        <button
-          type="button"
-          className="arc-quick-btn arc-quick-mono"
-          disabled={readOnly}
-          onClick={() => {
-            onHaptic('selection');
-            onInsertSnippet('\n$$\nE = mc^2\n$$\n', ['\n$$\n', '\n$$\n']);
-          }}
-        >
-          $$
-        </button>
-
-        <button
-          type="button"
-          className="arc-quick-btn arc-quick-mono"
-          disabled={readOnly}
-          onClick={() => {
-            onHaptic('selection');
-            onInsertSnippet(activeFormat === 'latex' ? '\\section{}' : '## ');
-          }}
-        >
-          #
-        </button>
-
-        <button
-          type="button"
-          className="arc-quick-btn arc-quick-mono"
-          disabled={readOnly}
-          onClick={() => {
-            onHaptic('selection');
-            onInsertSnippet('> ');
-          }}
-        >
-          &gt;
-        </button>
+        {formatGroupVisible && (
+          <>
+            <span className="arc-quick-sep" />
+            {QUICK_FORMAT_CATEGORIES.map((cat) => {
+              const isOpen = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  className={`arc-quick-btn arc-quick-category ${isOpen ? 'is-active' : ''}`}
+                  disabled={readOnly}
+                  aria-expanded={isOpen}
+                  onClick={() => {
+                    onHaptic('selection');
+                    setActiveCategory((prev) => (prev === cat.id ? null : cat.id));
+                  }}
+                >
+                  <span>{isZh ? cat.labelZh : cat.labelEn}</span>
+                  <ChevronUp
+                    size={12}
+                    className={`arc-quick-category-chevron ${isOpen ? 'is-open' : ''}`}
+                  />
+                </button>
+              );
+            })}
+          </>
+        )}
 
         <span className="arc-quick-sep" />
 

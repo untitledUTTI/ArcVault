@@ -3493,6 +3493,7 @@ class AppSettingsModel {
     this.aiLocalModelPath = '',
     this.aiDeepThinking = true,
     this.aiThinkingEffort = 'medium',
+    this.aiInlineRevisionEnabled = true,
     this.skills = const [],
     this.phrasebank = const PhrasebankSettingsModel(),
     this.typography = const TypographySettingsModel(),
@@ -3525,6 +3526,7 @@ class AppSettingsModel {
   final String aiLocalModelPath;
   final bool aiDeepThinking;
   final String aiThinkingEffort; // 'low' | 'medium' | 'high'
+  final bool aiInlineRevisionEnabled;
   final List<AiSkillModel> skills;
   final PhrasebankSettingsModel phrasebank;
   final TypographySettingsModel typography;
@@ -3557,6 +3559,7 @@ class AppSettingsModel {
     String? aiLocalModelPath,
     bool? aiDeepThinking,
     String? aiThinkingEffort,
+    bool? aiInlineRevisionEnabled,
     List<AiSkillModel>? skills,
     PhrasebankSettingsModel? phrasebank,
     TypographySettingsModel? typography,
@@ -3590,6 +3593,7 @@ class AppSettingsModel {
       aiLocalModelPath: aiLocalModelPath ?? this.aiLocalModelPath,
       aiDeepThinking: aiDeepThinking ?? this.aiDeepThinking,
       aiThinkingEffort: aiThinkingEffort ?? this.aiThinkingEffort,
+      aiInlineRevisionEnabled: aiInlineRevisionEnabled ?? this.aiInlineRevisionEnabled,
       skills: skills ?? this.skills,
       phrasebank: phrasebank ?? this.phrasebank,
       typography: typography ?? this.typography,
@@ -3627,6 +3631,7 @@ class AppSettingsModel {
         'aiLocalModelPath': aiLocalModelPath,
         'aiDeepThinking': aiDeepThinking,
         'aiThinkingEffort': aiThinkingEffort,
+        'aiInlineRevisionEnabled': aiInlineRevisionEnabled,
         'skills': skills.map((s) => s.toJson()).toList(),
         'phrasebank': phrasebank.toJson(),
         'typography': typography.toJson(),
@@ -3664,6 +3669,8 @@ class AppSettingsModel {
       aiLocalModelPath: json['aiLocalModelPath']?.toString() ?? '',
       aiDeepThinking: json['aiDeepThinking'] is bool ? json['aiDeepThinking'] as bool : true,
       aiThinkingEffort: _normalizeThinkingEffort(json['aiThinkingEffort']?.toString()),
+      aiInlineRevisionEnabled:
+          json['aiInlineRevisionEnabled'] is bool ? json['aiInlineRevisionEnabled'] as bool : true,
       skills: (json['skills'] as List<dynamic>?)
               ?.map((e) => AiSkillModel.fromJson(Map<String, dynamic>.from(e as Map)))
               .toList() ??

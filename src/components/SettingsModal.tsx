@@ -3410,6 +3410,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div
                     style={{
                       marginTop: 12,
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 12,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                        {isZh ? 'AI 智能词 / 句 / 段落修改' : 'AI Smart Word / Sentence / Paragraph Revision'}
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 3, lineHeight: 1.45 }}>
+                        {isZh
+                          ? '默认开启，同时支持普通编辑与审阅模式；划词后支持扩缩选循环、调用 Skills 与学术句库、严格满足批注/修订及连贯性检验。'
+                          : 'Enabled by default in both Standard and Review modes; supports expand/shrink selection cycling, Skills, Academic Phrasebank, annotation constraints & coherence verification.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`arc-btn ${(settings.aiInlineRevisionEnabled ?? true) ? 'arc-btn-primary' : ''}`}
+                      style={{ flexShrink: 0, height: 28, fontSize: 12, padding: '0 12px' }}
+                      onClick={() => {
+                        onHaptic?.('selection');
+                        onUpdate({
+                          aiInlineRevisionEnabled: !(settings.aiInlineRevisionEnabled ?? true),
+                        });
+                      }}
+                    >
+                      {(settings.aiInlineRevisionEnabled ?? true)
+                        ? isZh
+                          ? '已开启'
+                          : 'Enabled'
+                        : isZh
+                          ? '已关闭'
+                          : 'Disabled'}
+                    </button>
+                  </div>
+
+                  <div
+                    style={{
+                      marginTop: 12,
                       padding: '9px 11px',
                       borderRadius: 8,
                       background: 'var(--bg-surface)',

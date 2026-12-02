@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -1685,6 +1686,25 @@ class _SettingsModalState extends State<SettingsModal> {
               ),
             ],
             const SizedBox(height: 10),
+            SwitchListTile.adaptive(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                isZh ? 'AI 智能词 / 句 / 段落修改' : 'AI Smart Word / Sentence / Paragraph Revision',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                isZh
+                    ? '默认开启（支持普通编辑与审阅模式）；划词支持扩缩选循环、Skills、学术句库、批注约束与连贯性检验'
+                    : 'Default On (Standard & Review modes); supports expand/shrink selection, Skills, Phrasebank & coherence check',
+                style: TextStyle(fontSize: 11, color: t.textMuted),
+              ),
+              value: s.aiInlineRevisionEnabled,
+              onChanged: (v) {
+                c.triggerHaptic(HapticPattern.selection);
+                c.updateSettings(s.copyWith(aiInlineRevisionEnabled: v));
+              },
+            ),
+            const SizedBox(height: 10),
             Row(
               children: [
                 ElevatedButton.icon(
@@ -1806,26 +1826,117 @@ class _SettingsModalState extends State<SettingsModal> {
               ],
             ),
             const Divider(height: 20),
-            Text(isZh ? '第三方开源项目致谢与许可清单' : 'Open Source Acknowledgments',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: t.textPrimary)),
-            const SizedBox(height: 8),
-            ...kOpenSourceProjects.map((p) => Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+            Row(
+              children: [
+                Icon(LucideIcons.scale, size: 15, color: t.accent),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    isZh
+                        ? '致谢与开源许可 (${kOpenSourceProjects.length})'
+                        : 'Open Source Credits & Licenses (${kOpenSourceProjects.length})',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: t.textPrimary),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              isZh
+                  ? '本软件的构建离不开以下优秀开源项目（轻点链接可复制项目主页）'
+                  : 'Built with the following open-source projects (tap link to copy)',
+              style: TextStyle(fontSize: 11, color: t.textMuted),
+            ),
+            const SizedBox(height: 10),
+            ...kOpenSourceProjects.map((p) => Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: t.bgSurface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: t.borderSubtle),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(
-                            child: Text(p.name,
-                                style: TextStyle(
-                                    fontSize: 12.5, fontWeight: FontWeight.w700, color: t.textPrimary)),
+                            child: Text(
+                              p.name,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: t.textPrimary,
+                              ),
+                            ),
                           ),
-                          Text(p.license, style: TextStyle(fontSize: 11, color: t.accent)),
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: t.accentSoft,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              p.license,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: t.accent,
+                              ),
+                            ),
+                          ),
                         ],
                       ),
-                      Text(isZh ? p.descriptionZh : p.descriptionEn,
-                          style: TextStyle(fontSize: 11.5, color: t.textSecondary)),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${isZh ? '作者：' : 'Author: '}${p.author}',
+                        style: TextStyle(fontSize: 11, color: t.textMuted),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        isZh ? p.descriptionZh : p.descriptionEn,
+                        style: TextStyle(fontSize: 11.5, height: 1.45, color: t.textSecondary),
+                      ),
+                      const SizedBox(height: 5),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () async {
+                          await Clipboard.setData(ClipboardData(text: p.url));
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              duration: const Duration(seconds: 2),
+                              content: Text(
+                                isZh ? '已复制项目地址：${p.url}' : 'Copied URL: ${p.url}',
+                              ),
+                            ),
+                          );
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(LucideIcons.externalLink, size: 11, color: t.accent),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  p.url,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: t.accent,
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     ],
                   ),
                 )),

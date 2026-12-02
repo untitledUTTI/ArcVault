@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -8,18 +9,22 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../core/ai_inline_revision.dart';
 import '../core/academic_engines.dart';
 import '../core/arc_typography.dart';
 import '../core/command_history.dart';
 import '../core/device_layout.dart';
 import '../core/document_layout_engine.dart';
 import '../core/free_cursor.dart';
+import '../core/quick_format.dart';
 import '../core/review_stickers.dart';
+import '../core/selection_scope.dart';
 import '../core/tutorial_flow.dart';
 import '../i18n/dictionaries.dart';
 import '../models/archive_models.dart';
 import '../state/app_controller.dart';
 import '../theme/arc_theme.dart';
+import 'ai_inline_revision_card.dart';
 import 'mobile_quick_format_bar.dart';
 import 'review_split_workspace.dart';
 import 'sticker_picker_tabs.dart';
@@ -334,6 +339,29 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
   _PendingParaConfirm? _pendingParaConfirm;
   bool _suppressBlurConfirm = false;
 
+  static bool _hasPlayedFirstInlineDemo = false;
+  ({
+    String id,
+    String phase,
+    InlineRevisionStage stage,
+    int targetFrom,
+    int targetTo,
+    int containerFrom,
+    int containerTo,
+    bool isSubParagraphSelection,
+    String originalContainerText,
+    String userInstruction,
+    bool shouldAutoDemo,
+    AiInlineRevisionResult? result,
+  })? _aiInlineSession;
+  ({int from, int to})? _selectionCapsuleRange;
+  ({int from, int to})? _selectionAnchorRange;
+  bool _capsulePromptExpanded = false;
+  final TextEditingController _capsuleInstructionCtrl = TextEditingController();
+  Timer? _selectionDebounceTimer;
+  String _lastSelSig = '';
+  int _inlineRunNonce = 0;
+
   @override
   void initState() {
     super.initState();
@@ -360,6 +388,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
     _lastFmt = doc?.activeFormat;
     _lastLocateNonce = widget.controller.locateNonce;
     _paraFocusNode.addListener(_onParaFocusChanged);
+    _textController.addListener(_onEditorSelectionChanged);
+    _paraEditCtrl.addListener(_onParaSelectionChanged);
 
     _loadCustomStickers();
     if (doc != null) {
@@ -368,6 +398,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
     widget.onRegisterReviewBackHandler?.call(_handleReviewBack);
     widget.onRegisterExitReviewGuard?.call(() => _triggerDirtyParaConfirm(true));
     widget.freeCursorController?.attachTarget(this);
+    widget.controller.registerQuickFormatHandler(_handleQuickFormat);
   }
 
   @override
@@ -378,10 +409,21 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
       oldWidget.freeCursorController?.detachTarget(this);
       widget.freeCursorController?.attachTarget(this);
     }
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.unregisterQuickFormatHandler(_handleQuickFormat);
+      widget.controller.registerQuickFormatHandler(_handleQuickFormat);
+    }
     if ((doc != null &&
             (doc.id != _lastDocId || doc.activeFormat != _lastFmt)) ||
         oldWidget.reviewMode != widget.reviewMode) {
       widget.freeCursorController?.cancelDrag();
+    }
+    if (doc != null && doc.id != _lastDocId) {
+      _aiInlineSession = null;
+      _selectionCapsuleRange = null;
+      _selectionAnchorRange = null;
+      _capsulePromptExpanded = false;
+      _capsuleInstructionCtrl.clear();
     }
     final t = ArcThemeTokens.fromSettings(widget.controller.settings);
     _textController.commentColor = t.commentColor;
@@ -436,14 +478,55 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
     }
   }
 
+  void _handleQuickFormat(
+    QuickFormatCommandId commandId,
+    QuickFormatOptions options,
+  ) {
+    final doc = widget.controller.activeDoc;
+    if (doc == null || doc.isSealed) return;
+    final inParaReview = widget.reviewMode && _editingParaStart != null;
+    if (widget.reviewMode && !inParaReview) return;
+    final ctrl = inParaReview ? _paraEditCtrl : _textController;
+    final sel = ctrl.selection;
+    final len = ctrl.text.length;
+    final start = sel.isValid ? sel.start.clamp(0, len) : len;
+    final end = sel.isValid ? sel.end.clamp(start, len) : len;
+    final res = applyQuickFormatEdit(
+      ctrl.text,
+      start,
+      end,
+      commandId,
+      doc.activeFormat,
+      options: options,
+    );
+    ctrl.value = TextEditingValue(
+      text: res.text,
+      selection: TextSelection(
+        baseOffset: res.selectionStart,
+        extentOffset: res.selectionEnd,
+      ),
+    );
+    if (!inParaReview) {
+      widget.controller.updateActiveDocumentText(
+        res.text,
+        historyLabel: '快捷格式',
+      );
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    widget.controller.unregisterQuickFormatHandler(_handleQuickFormat);
     widget.freeCursorController?.detachTarget(this);
     widget.onRegisterReviewBackHandler?.call(null);
     widget.onRegisterExitReviewGuard?.call(null);
     _editorFocusNode.dispose();
     _paraFocusNode.removeListener(_onParaFocusChanged);
+    _textController.removeListener(_onEditorSelectionChanged);
+    _paraEditCtrl.removeListener(_onParaSelectionChanged);
+    _selectionDebounceTimer?.cancel();
+    _capsuleInstructionCtrl.dispose();
     _paraFocusNode.dispose();
     _paraEditCtrl.dispose();
     _textController.dispose();
@@ -471,6 +554,398 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
       visit(rootCtx);
     }
     return found;
+  }
+
+  void _scheduleSelectionCapsule(int from, int to) {
+    final doc = widget.controller.activeDoc;
+    final s = widget.controller.settings;
+    if (!s.aiInlineRevisionEnabled || doc == null || doc.isSealed || _aiInlineSession != null) {
+      return;
+    }
+    final safeFrom = from.clamp(0, doc.activeText.length);
+    final safeTo = to.clamp(safeFrom, doc.activeText.length);
+    if (safeTo <= safeFrom) {
+      if (_selectionCapsuleRange != null && mounted) {
+        setState(() {
+          _selectionCapsuleRange = null;
+          _selectionAnchorRange = null;
+          _capsulePromptExpanded = false;
+        });
+      }
+      _lastSelSig = '';
+      return;
+    }
+    final sig = '$safeFrom:$safeTo';
+    if (sig == _lastSelSig) return;
+    _selectionDebounceTimer?.cancel();
+    _selectionDebounceTimer = Timer(const Duration(milliseconds: 220), () {
+      if (!mounted || _disposed || _aiInlineSession != null) return;
+      final txt = doc.activeText.substring(safeFrom, safeTo);
+      if (txt.trim().isEmpty) return;
+      _lastSelSig = sig;
+      setState(() {
+        _selectionCapsuleRange = (from: safeFrom, to: safeTo);
+        _selectionAnchorRange ??= (from: safeFrom, to: safeTo);
+      });
+    });
+  }
+
+  void _onEditorSelectionChanged() {
+    if (widget.reviewMode) return;
+    final sel = _textController.selection;
+    if (!sel.isValid || sel.isCollapsed) {
+      _scheduleSelectionCapsule(0, 0);
+      return;
+    }
+    _scheduleSelectionCapsule(sel.start, sel.end);
+  }
+
+  void _onParaSelectionChanged() {
+    if (!widget.reviewMode || _editingParaStart == null) return;
+    final sel = _paraEditCtrl.selection;
+    if (!sel.isValid || sel.isCollapsed) {
+      _scheduleSelectionCapsule(0, 0);
+      return;
+    }
+    final base = _editingParaStart!;
+    _scheduleSelectionCapsule(base + sel.start, base + sel.end);
+  }
+
+  void _cycleSelectionScope(ArchiveDocument doc) {
+    final cur = _selectionCapsuleRange;
+    if (cur == null) return;
+    final anchor = _selectionAnchorRange ?? cur;
+    final state = inspectSelectionCycle(
+      doc.activeText,
+      TextSpanRange(from: anchor.from, to: anchor.to),
+      TextSpanRange(from: cur.from, to: cur.to),
+      format: doc.activeFormat,
+    );
+    widget.controller.triggerHaptic(HapticPattern.selection);
+    final nextFrom = state.nextRange.from;
+    final nextTo = state.nextRange.to;
+    _lastSelSig = '$nextFrom:$nextTo';
+
+    if (!widget.reviewMode) {
+      _textController.selection = TextSelection(baseOffset: nextFrom, extentOffset: nextTo);
+    } else if (_editingParaStart != null) {
+      final base = _editingParaStart!;
+      if (nextFrom >= base && nextTo <= base + _paraEditCtrl.text.length) {
+        _paraEditCtrl.selection = TextSelection(
+          baseOffset: nextFrom - base,
+          extentOffset: nextTo - base,
+        );
+      }
+    }
+    setState(() {
+      _selectionCapsuleRange = (from: nextFrom, to: nextTo);
+    });
+  }
+
+  Future<void> _startAiInlineGeneration({
+    required ArchiveDocument doc,
+    required AppSettingsModel s,
+    required int targetFrom,
+    required int targetTo,
+    required String userInstruction,
+    bool isRegenerate = false,
+  }) async {
+    if (doc.isSealed) return;
+    final policy = widget.controller.effectiveAiPolicy;
+    if (policy == AiPrivacyPolicy.disabled && s.aiProvider != 'offline-smart') {
+      widget.controller.showToast(
+        s.locale.isZh
+            ? '当前文档已禁用 AI 访问，请切换安全策略后重试。'
+            : 'AI access is disabled for this document.',
+      );
+      return;
+    }
+
+    final runNonce = ++_inlineRunNonce;
+    final fullText = doc.activeText;
+    final container = resolveContainerBlockRange(
+      fullText,
+      targetFrom,
+      targetTo,
+      format: doc.activeFormat,
+    );
+    final originalContainerText =
+        fullText.substring(container.containerFrom, container.containerTo);
+    final shouldAutoDemo = !isRegenerate && !_hasPlayedFirstInlineDemo;
+
+    setState(() {
+      _selectionCapsuleRange = null;
+      _selectionAnchorRange = null;
+      _capsulePromptExpanded = false;
+      _editingParaStart = null;
+      _aiInlineSession = (
+        id: 'ai_rev_${runNonce}_${DateTime.now().millisecondsSinceEpoch}',
+        phase: 'generating',
+        stage: InlineRevisionStage.skills,
+        targetFrom: targetFrom,
+        targetTo: targetTo,
+        containerFrom: container.containerFrom,
+        containerTo: container.containerTo,
+        isSubParagraphSelection: container.isSubParagraphSelection,
+        originalContainerText: originalContainerText,
+        userInstruction: userInstruction,
+        shouldAutoDemo: shouldAutoDemo,
+        result: null,
+      );
+    });
+
+    try {
+      final res = await runAiInlineRevisionPipeline(
+        fullText: fullText,
+        targetFrom: targetFrom,
+        targetTo: targetTo,
+        containerFrom: container.containerFrom,
+        containerTo: container.containerTo,
+        isSubParagraphSelection: container.isSubParagraphSelection,
+        format: doc.activeFormat,
+        settings: s,
+        policy: policy,
+        annotations: doc.annotations,
+        citationsSidecar: doc.citationsSidecar,
+        userInstruction: userInstruction,
+        onStageChange: (stage) {
+          if (!mounted || _inlineRunNonce != runNonce || _aiInlineSession == null) return;
+          final cur = _aiInlineSession!;
+          setState(() {
+            _aiInlineSession = (
+              id: cur.id,
+              phase: cur.phase,
+              stage: stage,
+              targetFrom: cur.targetFrom,
+              targetTo: cur.targetTo,
+              containerFrom: cur.containerFrom,
+              containerTo: cur.containerTo,
+              isSubParagraphSelection: cur.isSubParagraphSelection,
+              originalContainerText: cur.originalContainerText,
+              userInstruction: cur.userInstruction,
+              shouldAutoDemo: cur.shouldAutoDemo,
+              result: cur.result,
+            );
+          });
+        },
+      );
+      if (!mounted || _inlineRunNonce != runNonce || _aiInlineSession == null) return;
+      if (res.phrasebankFallback) {
+        widget.controller.showToast(
+          s.locale.isZh
+              ? '当前语境未匹配到合适的学术句库句式，AI 已自由发挥生成。'
+              : 'No suitable Phrasebank frame matched; composed freely.',
+        );
+      }
+      final cur = _aiInlineSession!;
+      setState(() {
+        _aiInlineSession = (
+          id: cur.id,
+          phase: 'ready',
+          stage: InlineRevisionStage.coherence,
+          targetFrom: cur.targetFrom,
+          targetTo: cur.targetTo,
+          containerFrom: cur.containerFrom,
+          containerTo: cur.containerTo,
+          isSubParagraphSelection: cur.isSubParagraphSelection,
+          originalContainerText: cur.originalContainerText,
+          userInstruction: cur.userInstruction,
+          shouldAutoDemo: cur.shouldAutoDemo,
+          result: res,
+        );
+      });
+    } catch (e) {
+      if (!mounted || _inlineRunNonce != runNonce) return;
+      setState(() => _aiInlineSession = null);
+      widget.controller.showToast(
+        s.locale.isZh ? 'AI 修改生成失败：$e' : 'AI revision failed: $e',
+      );
+    }
+  }
+
+  Widget _buildActiveInlineCard(
+    ArchiveDocument doc,
+    AppSettingsModel s,
+    ArcThemeTokens t,
+  ) {
+    final sess = _aiInlineSession!;
+    return AiInlineRevisionCard(
+      key: ValueKey(sess.id),
+      theme: s.theme,
+      monet: s.monet,
+      typography: s.typography,
+      isZh: s.locale.isZh,
+      phase: sess.phase,
+      stage: sess.stage,
+      originalContainerText: sess.originalContainerText,
+      result: sess.result,
+      shouldAutoDemo: sess.shouldAutoDemo,
+      onAutoDemoFinished: () {
+        _hasPlayedFirstInlineDemo = true;
+      },
+      onConfirmReplace: () {
+        final res = sess.result;
+        if (res == null) return;
+        if (sess.shouldAutoDemo) _hasPlayedFirstInlineDemo = true;
+        widget.controller.commitAiInlineRevision(
+          targetFrom: sess.targetFrom,
+          targetTo: sess.targetTo,
+          replacementText: res.revisedTargetText,
+          matchedAnnotationIds: res.matchedAnnotationIds,
+        );
+        setState(() => _aiInlineSession = null);
+      },
+      onRegenerate: () {
+        _hasPlayedFirstInlineDemo = true;
+        _startAiInlineGeneration(
+          doc: doc,
+          s: s,
+          targetFrom: sess.targetFrom,
+          targetTo: sess.targetTo,
+          userInstruction: sess.userInstruction,
+          isRegenerate: true,
+        );
+      },
+      onDiscard: () {
+        _inlineRunNonce++;
+        setState(() => _aiInlineSession = null);
+      },
+      onHaptic: widget.controller.triggerHaptic,
+    );
+  }
+
+  Widget _buildSelectionAiCapsule(
+    ArchiveDocument doc,
+    AppSettingsModel s,
+    ArcThemeTokens t,
+  ) {
+    final cur = _selectionCapsuleRange!;
+    final anchor = _selectionAnchorRange ?? cur;
+    final state = inspectSelectionCycle(
+      doc.activeText,
+      TextSpanRange(from: anchor.from, to: anchor.to),
+      TextSpanRange(from: cur.from, to: cur.to),
+      format: doc.activeFormat,
+    );
+    final cycleLabel = cycleActionLabel(state.nextAction, isZh: s.locale.isZh);
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 10, left: 12, right: 12),
+        child: ArcSurface(
+          borderRadius: _capsulePromptExpanded ? 18 : 999,
+          borderColor: t.borderStrong,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => _cycleSelectionScope(doc),
+                    icon: const Icon(LucideIcons.maximize2, size: 12),
+                    label: Text(cycleLabel, style: const TextStyle(fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 30),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      shape: const StadiumBorder(),
+                    ),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () {
+                      widget.controller.triggerHaptic(HapticPattern.medium);
+                      if (!_capsulePromptExpanded) {
+                        setState(() => _capsulePromptExpanded = true);
+                        return;
+                      }
+                      _startAiInlineGeneration(
+                        doc: doc,
+                        s: s,
+                        targetFrom: cur.from,
+                        targetTo: cur.to,
+                        userInstruction: _capsuleInstructionCtrl.text,
+                      );
+                    },
+                    icon: const Icon(LucideIcons.sparkles, size: 12),
+                    label: Text(
+                      _capsulePromptExpanded
+                          ? (s.locale.isZh ? '开始生成' : 'Generate')
+                          : (s.locale.isZh ? '确定' : 'Confirm'),
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 30),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      shape: const StadiumBorder(),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    iconSize: 15,
+                    onPressed: () => setState(() {
+                      _selectionCapsuleRange = null;
+                      _selectionAnchorRange = null;
+                      _capsulePromptExpanded = false;
+                    }),
+                    icon: const Icon(LucideIcons.x),
+                  ),
+                ],
+              ),
+              if (_capsulePromptExpanded) ...[
+                const SizedBox(height: 6),
+                Container(
+                  width: 300,
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: t.bgSubtle.withValues(alpha: 0.68),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: t.borderSubtle.withValues(alpha: 0.85),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(LucideIcons.sparkles, size: 12, color: t.accent),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: TextField(
+                          controller: _capsuleInstructionCtrl,
+                          autofocus: true,
+                          style: TextStyle(fontSize: 12, color: t.textPrimary),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            border: InputBorder.none,
+                            hintText: s.locale.isZh
+                                ? '可选：补充微调要求（如“更凝练”），回车生成'
+                                : 'Optional tweak prompt, press Enter',
+                            hintStyle: TextStyle(fontSize: 11.5, color: t.textMuted),
+                            contentPadding: const EdgeInsets.symmetric(vertical: 6),
+                          ),
+                          onSubmitted: (val) {
+                            widget.controller.triggerHaptic(HapticPattern.medium);
+                            _startAiInlineGeneration(
+                              doc: doc,
+                              s: s,
+                              targetFrom: cur.from,
+                              targetTo: cur.to,
+                              userInstruction: val,
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -1466,6 +1941,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
             _buildPendingParaConfirmOverlay(doc, s.locale.isZh, t),
           if (_longPressMenu != null)
             _buildLongPressCapsuleOverlay(d, t),
+          if (_selectionCapsuleRange != null && _aiInlineSession == null)
+            _buildSelectionAiCapsule(doc, s, t),
         ],
       ),
     );
@@ -1487,6 +1964,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
       isZh: s.locale.isZh,
       inReviewMode: true,
       keyboardDocked: keyboardDocked,
+      showFormatCategories: widget.keyboardOpen,
       cornerMode: s.displayCornerMode,
       readOnly: doc.isSealed,
       activeFormat: doc.activeFormat,
@@ -1505,6 +1983,7 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
       onUndo: c.undo,
       onRedo: c.redo,
       onInsertSnippet: c.insertSnippet,
+      onApplyFormat: (cmd, opts) => c.applyQuickFormat(cmd, options: opts),
       onToggleFormat: c.toggleActiveFormat,
       onToggleSplitPreview: c.toggleSplitPreview,
       onOpenAnnotations: () {
@@ -1575,6 +2054,19 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
                     itemCount: annotatedParas.length,
                     itemBuilder: (context, index) {
                       final p = annotatedParas[index];
+                      final sess = _aiInlineSession;
+                      final overlapsInline = sess != null &&
+                          p.start <= sess.containerTo &&
+                          p.end >= sess.containerFrom;
+                      final isFirstOverlappingInline = overlapsInline &&
+                          !annotatedParas
+                              .take(index)
+                              .any((prev) =>
+                                  prev.start <= sess.containerTo &&
+                                  prev.end >= sess.containerFrom);
+                      if (overlapsInline && !isFirstOverlappingInline) {
+                        return const SizedBox.shrink();
+                      }
                       final hasSelected =
                           p.annotations.any((a) => a.id == selectedId);
                       final isEditingThis =
@@ -1729,8 +2221,10 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
                                   ],
                                 ),
                                 const SizedBox(height: 5),
-                                isEditingThis
-                                    ? TextField(
+                                if (isFirstOverlappingInline)
+                                  _buildActiveInlineCard(doc, s, t)
+                                else if (isEditingThis)
+                                  TextField(
                                         key: _paraTextFieldKey,
                                         controller: _paraEditCtrl,
                                         focusNode: _paraFocusNode,
@@ -1765,7 +2259,8 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
                                           c.updateActiveDocumentText(nextFull);
                                         },
                                       )
-                                    : GestureDetector(
+                                else
+                                  GestureDetector(
                                         behavior: HitTestBehavior.opaque,
                                         onTapUp: (details) {
                                           final offset = _resolveTapOffset(
@@ -2346,64 +2841,94 @@ class _EditorWorkspaceState extends State<EditorWorkspace>
       s.typography,
       baseStyle: TextStyle(color: t.textPrimary),
     );
+    final sess = _aiInlineSession;
+    final activeText = doc.activeText;
 
     return TouchScrollScrubberOverlay(
       scrollController: _editorScroll,
-      documentText: doc.activeText,
+      documentText: activeText,
       fallbackTitle: doc.title,
       scrubberSettings: s.scrollScrubber,
       onHaptic: widget.controller.triggerHaptic,
       isZh: s.locale.isZh,
       child: KeyedSubtree(
         key: _editorViewportKey,
-        child: SingleChildScrollView(
-          controller: _editorScroll,
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
-          child: TextField(
-            key: _editorTextFieldKey,
-            controller: _textController,
-            focusNode: _editorFocusNode,
-            readOnly: doc.isSealed,
-            showCursor: _freeCursorActive ? false : null,
-            cursorColor: _freeCursorActive ? Colors.transparent : null,
-          maxLines: null,
-          keyboardType: TextInputType.multiline,
-          onTap: _checkSelectionForAnnotation,
-          onChanged: (val) => widget.controller.updateActiveDocumentText(val),
-          contextMenuBuilder: (context, editableTextState) {
-            final items = <ContextMenuButtonItem>[
-              if (widget.onSetReviewMode != null)
-                ContextMenuButtonItem(
-                  label: d.enterReviewMode,
-                  onPressed: () {
-                    final sel = _textController.selection;
-                    if (sel.isValid) {
-                      final annId = _findAnnotationAtOffset(doc, sel.baseOffset);
-                      if (annId != null) {
-                        widget.controller.selectAnnotation(annId);
-                      }
-                    }
-                    editableTextState.hideToolbar();
-                    widget.controller.triggerHaptic(HapticPattern.medium);
-                    widget.onSetReviewMode?.call(true);
-                  },
-                ),
-              ...editableTextState.contextMenuButtonItems,
-            ];
-            return AdaptiveTextSelectionToolbar.buttonItems(
-              anchors: editableTextState.contextMenuAnchors,
-              buttonItems: items,
-            );
-          },
-          style: editorStyle,
-          decoration: InputDecoration(
-            border: InputBorder.none,
-            hintText: s.locale.isZh
-                ? '在此开始学术写作或导入 .docx...'
-                : 'Start writing or import a .docx file...',
-            hintStyle: TextStyle(color: t.textMuted),
-          ),
-        ),
+        child: Stack(
+          children: [
+            SingleChildScrollView(
+              controller: _editorScroll,
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 80),
+              child: sess != null
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (sess.containerFrom > 0)
+                          SelectableText(
+                            activeText.substring(
+                              0,
+                              sess.containerFrom.clamp(0, activeText.length),
+                            ),
+                            style: editorStyle,
+                          ),
+                        _buildActiveInlineCard(doc, s, t),
+                        if (sess.containerTo < activeText.length)
+                          SelectableText(
+                            activeText.substring(
+                              sess.containerTo.clamp(0, activeText.length),
+                            ),
+                            style: editorStyle,
+                          ),
+                      ],
+                    )
+                  : TextField(
+                      key: _editorTextFieldKey,
+                      controller: _textController,
+                      focusNode: _editorFocusNode,
+                      readOnly: doc.isSealed,
+                      showCursor: _freeCursorActive ? false : null,
+                      cursorColor: _freeCursorActive ? Colors.transparent : null,
+                      maxLines: null,
+                      keyboardType: TextInputType.multiline,
+                      onTap: _checkSelectionForAnnotation,
+                      onChanged: (val) => widget.controller.updateActiveDocumentText(val),
+                      contextMenuBuilder: (context, editableTextState) {
+                        final items = <ContextMenuButtonItem>[
+                          if (widget.onSetReviewMode != null)
+                            ContextMenuButtonItem(
+                              label: d.enterReviewMode,
+                              onPressed: () {
+                                final sel = _textController.selection;
+                                if (sel.isValid) {
+                                  final annId = _findAnnotationAtOffset(doc, sel.baseOffset);
+                                  if (annId != null) {
+                                    widget.controller.selectAnnotation(annId);
+                                  }
+                                }
+                                editableTextState.hideToolbar();
+                                widget.controller.triggerHaptic(HapticPattern.medium);
+                                widget.onSetReviewMode?.call(true);
+                              },
+                            ),
+                          ...editableTextState.contextMenuButtonItems,
+                        ];
+                        return AdaptiveTextSelectionToolbar.buttonItems(
+                          anchors: editableTextState.contextMenuAnchors,
+                          buttonItems: items,
+                        );
+                      },
+                      style: editorStyle,
+                      decoration: InputDecoration(
+                        border: InputBorder.none,
+                        hintText: s.locale.isZh
+                            ? '在此开始学术写作或导入 .docx...'
+                            : 'Start writing or import a .docx file...',
+                        hintStyle: TextStyle(color: t.textMuted),
+                      ),
+                    ),
+            ),
+            if (_selectionCapsuleRange != null && sess == null)
+              _buildSelectionAiCapsule(doc, s, t),
+          ],
         ),
       ),
     );

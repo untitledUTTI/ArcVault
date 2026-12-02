@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useImperativeHandle, useRef } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { EditorState, StateEffect, StateField, RangeSetBuilder } from '@codemirror/state';
 import {
   EditorView,
@@ -10,6 +11,11 @@ import {
 import { markdown } from '@codemirror/lang-markdown';
 import { defaultKeymap } from '@codemirror/commands';
 import { estimateOffscreenAnchorTop } from '../core/annotationLayout';
+import {
+  applyQuickFormatEdit,
+  type QuickFormatCommandId,
+  type QuickFormatOptions,
+} from '../core/quickFormat';
 import {
   type FreeCursorBounds,
   type FreeCursorSessionSnapshot,
@@ -51,6 +57,11 @@ export interface EditorSelectionInfo {
 
 export interface DocumentEditorHandle {
   insertAtCursor: (text: string) => void;
+  applyQuickFormat: (
+    commandId: QuickFormatCommandId,
+    format: EditorFormat,
+    options?: QuickFormatOptions,
+  ) => void;
   replaceRange: (from: number, to: number, text: string) => void;
   selectAndScrollTo: (from: number, to: number, shouldFocus?: boolean) => void;
   getPositionTop: (pos: number) => number | null;
@@ -60,6 +71,7 @@ export interface DocumentEditorHandle {
   commitFreeCursorAtClientPoint: (clientX: number, clientY: number, fallbackPos?: number) => void;
   collapseFreeCursorToPos: (pos: number) => void;
   restoreFreeCursorSelection: (anchor: number, head: number) => void;
+  requestLayoutMeasure: () => void;
 }
 
 interface DocumentEditorProps {
@@ -72,6 +84,9 @@ interface DocumentEditorProps {
   layoutSidecar?: DocumentLayoutSidecar;
   hoveredAnnotationId: string | null;
   selectedAnnotationId?: string | null;
+  aiInlineRevisionEnabled?: boolean;
+  aiInlineBlockRange?: { from: number; to: number; id: string } | null;
+  renderAiInlineCard?: () => React.ReactNode;
   onChange: (nextText: string) => void;
   onHoverAnnotation: (id: string | null) => void;
   onClickAnnotation: (id: string) => void;
@@ -85,6 +100,15 @@ interface DocumentEditorProps {
     selectedText?: string;
     selectionFrom?: number;
     selectionTo?: number;
+  }) => void;
+  onSelectionCapsuleTrigger?: (info: {
+    x: number;
+    y: number;
+    annotationId: string | null;
+    hasSelection: boolean;
+    selectedText: string;
+    selectionFrom: number;
+    selectionTo: number;
   }) => void;
   onAnchorsMeasured: (geometries: Record<string, AnchorGeometry>) => void;
   onSelectionChange?: (info: EditorSelectionInfo) => void;
@@ -640,6 +664,75 @@ const structureDecoField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+interface AiInlineSlotPayload {
+  range: { from: number; to: number; id: string } | null;
+  onMountSlot: (el: HTMLDivElement | null) => void;
+}
+
+const setAiInlineSlotPayload = StateEffect.define<AiInlineSlotPayload>();
+
+class AiInlineSlotWidget extends WidgetType {
+  constructor(
+    private readonly id: string,
+    private readonly onMountSlot: (el: HTMLDivElement | null) => void,
+  ) {
+    super();
+  }
+
+  eq(other: WidgetType): boolean {
+    return other instanceof AiInlineSlotWidget && other.id === this.id;
+  }
+
+  toDOM(): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'arc-ai-rev-cm-slot';
+    el.setAttribute('data-ai-rev-slot', this.id);
+    this.onMountSlot(el);
+    return el;
+  }
+
+  destroy(): void {
+    this.onMountSlot(null);
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+const aiInlineSlotField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decos, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(setAiInlineSlotPayload)) {
+        const { range, onMountSlot } = eff.value;
+        if (!range) return Decoration.none;
+        const docLen = tr.state.doc.length;
+        const from = Math.max(0, Math.min(docLen, range.from));
+        const to = Math.max(from, Math.min(docLen, range.to));
+        if (to <= from) return Decoration.none;
+        const builder = new RangeSetBuilder<Decoration>();
+        builder.add(
+          from,
+          to,
+          Decoration.replace({
+            widget: new AiInlineSlotWidget(range.id, onMountSlot),
+            block: true,
+          }),
+        );
+        return builder.finish();
+      }
+    }
+    if (tr.docChanged) {
+      return decos.map(tr.changes);
+    }
+    return decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
 interface CachedLayoutRects {
   scrollerLeft: number;
   scrollerTop: number;
@@ -722,18 +815,27 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
   layoutSidecar,
   hoveredAnnotationId,
   selectedAnnotationId = null,
+  aiInlineRevisionEnabled = true,
+  aiInlineBlockRange = null,
+  renderAiInlineCard,
   onChange,
   onHoverAnnotation,
   onClickAnnotation,
   onEditStructureAnchor,
   onDeleteStructureAnchor,
   onLongPressMenu,
+  onSelectionCapsuleTrigger,
   onAnchorsMeasured,
   onSelectionChange,
   scrollContainerRef,
 }, ref) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const [aiSlotNode, setAiSlotNode] = useState<HTMLDivElement | null>(null);
+  const suppressNextCapsuleRef = useRef(false);
+  const pointerDownInsideRef = useRef(false);
+  const selectionCapsuleTimerRef = useRef<number | null>(null);
+  const lastTriggeredSelRef = useRef<string>('');
   const structureCallbacksRef = useRef<StructureWidgetCallbacks>({
     onEdit: onEditStructureAnchor,
     onDelete: onDeleteStructureAnchor,
@@ -755,10 +857,13 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
     annotations,
     hoveredAnnotationId,
     selectedAnnotationId,
+    aiInlineRevisionEnabled,
+    aiInlineBlockRange,
     onChange,
     onHoverAnnotation,
     onClickAnnotation,
     onLongPressMenu,
+    onSelectionCapsuleTrigger,
     onAnchorsMeasured,
     onSelectionChange,
   });
@@ -767,10 +872,13 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
     annotations,
     hoveredAnnotationId,
     selectedAnnotationId,
+    aiInlineRevisionEnabled,
+    aiInlineBlockRange,
     onChange,
     onHoverAnnotation,
     onClickAnnotation,
     onLongPressMenu,
+    onSelectionCapsuleTrigger,
     onAnchorsMeasured,
     onSelectionChange,
   };
@@ -789,6 +897,29 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
           changes: { from, to, insert: text },
           selection: { anchor: caret },
           effects: EditorView.scrollIntoView(caret, { y: 'nearest' }),
+        });
+        view.focus();
+      },
+      applyQuickFormat(
+        commandId: QuickFormatCommandId,
+        format: EditorFormat,
+        options?: QuickFormatOptions,
+      ) {
+        const view = viewRef.current;
+        if (!view || latestPropsRef.current.readOnly) return;
+        const docText = view.state.doc.toString();
+        const main = view.state.selection.main;
+        const from = Math.min(main.from, main.to);
+        const to = Math.max(main.from, main.to);
+        const result = applyQuickFormatEdit(docText, from, to, commandId, format, options);
+        if (result.text === docText && result.selectionStart === from && result.selectionEnd === to) {
+          view.focus();
+          return;
+        }
+        view.dispatch({
+          changes: { from: 0, to: docText.length, insert: result.text },
+          selection: { anchor: result.selectionStart, head: result.selectionEnd },
+          effects: EditorView.scrollIntoView(result.selectionEnd, { y: 'nearest' }),
         });
         view.focus();
       },
@@ -812,9 +943,13 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
         const docLen = view.state.doc.length;
         const safeFrom = Math.max(0, Math.min(docLen, from));
         const safeTo = Math.max(safeFrom, Math.min(docLen, to));
+        suppressNextCapsuleRef.current = true;
         view.dispatch({
           selection: { anchor: safeFrom, head: safeTo },
           effects: EditorView.scrollIntoView(safeFrom, { y: 'center' }),
+        });
+        requestAnimationFrame(() => {
+          suppressNextCapsuleRef.current = false;
         });
         if (shouldFocus) {
           view.focus();
@@ -953,6 +1088,11 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
         if (!view.hasFocus) {
           view.focus();
         }
+      },
+      requestLayoutMeasure() {
+        const view = viewRef.current;
+        view?.requestMeasure();
+        scheduleMeasureAnchors('layout');
       },
     }),
     [scrollContainerRef],
@@ -1121,6 +1261,21 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
             callbacksRef: structureCallbacksRef,
           })),
           structureDecoField,
+          aiInlineSlotField,
+          EditorView.atomicRanges.of((v) => v.state.field(aiInlineSlotField)),
+          EditorState.changeFilter.of((tr) => {
+            const activeRange = latestPropsRef.current.aiInlineBlockRange;
+            if (!activeRange || !tr.docChanged) return true;
+            // Allow full-doc programmatic sync / replacement while blocking user edits inside locked AI range
+            let touchesLocked = false;
+            tr.changes.iterChangedRanges((fromA, toA) => {
+              if (fromA === 0 && toA === tr.startState.doc.length) return;
+              if (fromA < activeRange.to && toA > activeRange.from) {
+                touchesLocked = true;
+              }
+            });
+            return !touchesLocked;
+          }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) {
               latestPropsRef.current.onChange(update.state.doc.toString());
@@ -1131,6 +1286,54 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
               if (selSig !== lastSelSigRef.current) {
                 lastSelSigRef.current = selSig;
                 latestPropsRef.current.onSelectionChange?.(info);
+              }
+              if (update.selectionSet && !update.docChanged) {
+                if (selectionCapsuleTimerRef.current !== null) {
+                  window.clearTimeout(selectionCapsuleTimerRef.current);
+                  selectionCapsuleTimerRef.current = null;
+                }
+                const main = update.state.selection.main;
+                const sFrom = Math.min(main.from, main.to);
+                const sTo = Math.max(main.from, main.to);
+                if (
+                  sTo > sFrom &&
+                  !pointerDownInsideRef.current &&
+                  !suppressNextCapsuleRef.current &&
+                  latestPropsRef.current.aiInlineRevisionEnabled &&
+                  !latestPropsRef.current.readOnly &&
+                  !latestPropsRef.current.aiInlineBlockRange &&
+                  latestPropsRef.current.onSelectionCapsuleTrigger
+                ) {
+                  const sig = `${sFrom}:${sTo}`;
+                  if (sig !== lastTriggeredSelRef.current) {
+                    selectionCapsuleTimerRef.current = window.setTimeout(() => {
+                      selectionCapsuleTimerRef.current = null;
+                      const curView = viewRef.current;
+                      if (!curView || pointerDownInsideRef.current || suppressNextCapsuleRef.current) return;
+                      const curMain = curView.state.selection.main;
+                      const curFrom = Math.min(curMain.from, curMain.to);
+                      const curTo = Math.max(curMain.from, curMain.to);
+                      if (curTo <= curFrom) return;
+                      const selText = curView.state.doc.sliceString(curFrom, curTo);
+                      if (!selText.trim()) return;
+                      lastTriggeredSelRef.current = `${curFrom}:${curTo}`;
+                      const coords = curView.coordsAtPos(curTo) ?? curView.coordsAtPos(curFrom);
+                      if (coords) {
+                        latestPropsRef.current.onSelectionCapsuleTrigger?.({
+                          x: (coords.left + coords.right) * 0.5,
+                          y: coords.top,
+                          annotationId: null,
+                          hasSelection: true,
+                          selectedText: selText,
+                          selectionFrom: curFrom,
+                          selectionTo: curTo,
+                        });
+                      }
+                    }, 220);
+                  }
+                } else if (sTo <= sFrom) {
+                  lastTriggeredSelRef.current = '';
+                }
               }
             }
             if (update.docChanged || update.geometryChanged) {
@@ -1200,6 +1403,9 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
       }
     };
     const onPointerDownLp = (e: PointerEvent) => {
+      if (e.button === 0 || e.pointerType !== 'mouse') {
+        pointerDownInsideRef.current = true;
+      }
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (!latestPropsRef.current.onLongPressMenu) return;
       // Do not hijack native cursor/selection handle dragging when text is already selected
@@ -1227,6 +1433,41 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
         });
       }, 480);
     };
+    const onPointerUpLp = (e: PointerEvent) => {
+      clearLp();
+      pointerDownInsideRef.current = false;
+      if (
+        latestPropsRef.current.aiInlineRevisionEnabled &&
+        !latestPropsRef.current.readOnly &&
+        !latestPropsRef.current.aiInlineBlockRange &&
+        latestPropsRef.current.onSelectionCapsuleTrigger &&
+        !suppressNextCapsuleRef.current
+      ) {
+        const main = view.state.selection.main;
+        const sFrom = Math.min(main.from, main.to);
+        const sTo = Math.max(main.from, main.to);
+        if (sTo > sFrom) {
+          const selText = view.state.doc.sliceString(sFrom, sTo);
+          if (selText.trim()) {
+            lastTriggeredSelRef.current = `${sFrom}:${sTo}`;
+            const coords = view.coordsAtPos(sTo);
+            latestPropsRef.current.onSelectionCapsuleTrigger({
+              x: coords ? (coords.left + coords.right) * 0.5 : e.clientX,
+              y: coords ? coords.top : e.clientY,
+              annotationId: null,
+              hasSelection: true,
+              selectedText: selText,
+              selectionFrom: sFrom,
+              selectionTo: sTo,
+            });
+          }
+        }
+      }
+    };
+    const onPointerCancelLp = () => {
+      clearLp();
+      pointerDownInsideRef.current = false;
+    };
     const onPointerMoveLp = (e: PointerEvent) => {
       if (longPressTimer === null) return;
       if (Math.hypot(e.clientX - startX, e.clientY - startY) > 8) {
@@ -1236,8 +1477,8 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
     document.addEventListener('selectionchange', clearLp);
     hostEl.addEventListener('pointerdown', onPointerDownLp, { passive: true });
     hostEl.addEventListener('pointermove', onPointerMoveLp, { passive: true });
-    hostEl.addEventListener('pointerup', clearLp, { passive: true });
-    hostEl.addEventListener('pointercancel', clearLp, { passive: true });
+    hostEl.addEventListener('pointerup', onPointerUpLp, { passive: true });
+    hostEl.addEventListener('pointercancel', onPointerCancelLp, { passive: true });
 
     viewRef.current = view;
     const initSel = extractSelectionInfo(view.state);
@@ -1254,11 +1495,15 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
 
     return () => {
       clearLp();
+      if (selectionCapsuleTimerRef.current !== null) {
+        window.clearTimeout(selectionCapsuleTimerRef.current);
+        selectionCapsuleTimerRef.current = null;
+      }
       document.removeEventListener('selectionchange', clearLp);
       hostEl.removeEventListener('pointerdown', onPointerDownLp);
       hostEl.removeEventListener('pointermove', onPointerMoveLp);
-      hostEl.removeEventListener('pointerup', clearLp);
-      hostEl.removeEventListener('pointercancel', clearLp);
+      hostEl.removeEventListener('pointerup', onPointerUpLp);
+      hostEl.removeEventListener('pointercancel', onPointerCancelLp);
       view.destroy();
       viewRef.current = null;
     };
@@ -1336,7 +1581,29 @@ export const DocumentEditor = React.forwardRef<DocumentEditorHandle, DocumentEdi
     });
   }, [layoutSidecar, format, isZh, readOnly]);
 
-  return <div ref={hostRef} />;
+  // Sync AI inline revision block widget slot
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (!aiInlineBlockRange) {
+      setAiSlotNode(null);
+    }
+    view.dispatch({
+      effects: setAiInlineSlotPayload.of({
+        range: aiInlineBlockRange,
+        onMountSlot: setAiSlotNode,
+      }),
+    });
+    scheduleMeasureAnchors('layout');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aiInlineBlockRange?.id, aiInlineBlockRange?.from, aiInlineBlockRange?.to]);
+
+  return (
+    <>
+      <div ref={hostRef} />
+      {aiSlotNode && renderAiInlineCard ? createPortal(renderAiInlineCard(), aiSlotNode) : null}
+    </>
+  );
 });
 
 DocumentEditor.displayName = 'DocumentEditor';

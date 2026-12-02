@@ -1,7 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import katex from 'katex';
-import { Check, ClipboardPaste, Copy, GraduationCap, Layers, MessageSquarePlus, Pencil, Plus, Scissors, Search, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { Check, ClipboardPaste, Copy, Expand, GraduationCap, Layers, MessageSquarePlus, Pencil, Pin, PinOff, Plus, Scissors, Search, ShieldAlert, Sparkles, Type, X } from 'lucide-react';
+import { AiInlineRevisionCard } from './AiInlineRevisionCard';
+import {
+  runAiInlineRevisionPipeline,
+  type AiInlineRevisionResult,
+  type InlineRevisionStage,
+} from '../core/aiInlineRevision';
+import {
+  getCycleActionLabelKey,
+  inspectSelectionCycle,
+  resolveContainerBlockRange,
+  type TextRange,
+} from '../core/selectionScope';
 import {
   createDefaultSectionConfig,
   createDefaultTocConfig,
@@ -21,6 +33,8 @@ import { OfficePreviewPane } from './OfficePreviewPane';
 import { ResizeSash } from './ResizeSash';
 import { PhrasebankCapsule } from './phrasebank/PhrasebankCapsule';
 import { MobileQuickFormatBar } from './MobileQuickFormatBar';
+import { DesktopCapsuleFormatPopover } from './DesktopCapsuleFormatPopover';
+import { applyQuickFormatEdit, type QuickFormatCommandId, type QuickFormatOptions } from '../core/quickFormat';
 import { RevisionSplitWorkspace } from './RevisionSplitWorkspace';
 import {
   DEFAULT_ANNOTATION_FILTER,
@@ -132,6 +146,12 @@ interface EditorWorkspaceProps {
     commentText: string;
   }) => string | void;
   onApplyAiSuggestion: (id: string, rewrite: string) => void;
+  onCommitAiInlineRevision?: (params: {
+    targetFrom: number;
+    targetTo: number;
+    replacementText: string;
+    matchedAnnotationIds: string[];
+  }) => void;
   onBatchAcceptRevisions?: (targetIds?: string[]) => void;
   onBatchRejectRevisions?: (targetIds?: string[]) => void;
   onBatchResolveComments?: (targetIds?: string[]) => void;
@@ -148,6 +168,65 @@ interface EditorWorkspaceProps {
 function formatFootnoteLabel(id: string): string {
   const short = id.replace(/^fn/i, '');
   return short || id;
+}
+
+let hasPlayedFirstInlineDemo = false;
+
+interface AiInlineSessionState {
+  id: string;
+  phase: 'generating' | 'ready';
+  stage: InlineRevisionStage;
+  targetFrom: number;
+  targetTo: number;
+  containerFrom: number;
+  containerTo: number;
+  isSubParagraphSelection: boolean;
+  originalContainerText: string;
+  userInstruction: string;
+  shouldAutoDemo: boolean;
+  result: AiInlineRevisionResult | null;
+}
+
+function getMirrorSelectionOffsets(
+  mirrorEl: HTMLElement | null,
+  maxLen: number,
+): { from: number; to: number; text: string; rect: DOMRect } | null {
+  if (!mirrorEl || typeof window === 'undefined') return null;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  if (!mirrorEl.contains(range.startContainer) || !mirrorEl.contains(range.endContainer)) {
+    return null;
+  }
+  const text = sel.toString();
+  if (!text.trim()) return null;
+
+  const walker = document.createTreeWalker(mirrorEl, NodeFilter.SHOW_TEXT);
+  let pos = 0;
+  let from = -1;
+  let to = -1;
+  let node = walker.nextNode();
+  while (node) {
+    const val = node.textContent ?? '';
+    const cleanLen = val === '\u200B' ? 0 : val.length;
+    if (node === range.startContainer) {
+      from = pos + Math.min(cleanLen, range.startOffset);
+    }
+    if (node === range.endContainer) {
+      to = pos + Math.min(cleanLen, range.endOffset);
+      break;
+    }
+    pos += cleanLen;
+    node = walker.nextNode();
+  }
+  if (from < 0 || to <= from) return null;
+  const rect = range.getBoundingClientRect();
+  return {
+    from: Math.max(0, Math.min(maxLen, from)),
+    to: Math.max(0, Math.min(maxLen, to)),
+    text,
+    rect,
+  };
 }
 
 function renderInlinePreviewHtml(text: string): string {
@@ -396,6 +475,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   onReplyComment,
   onAddAnnotation,
   onApplyAiSuggestion,
+  onCommitAiInlineRevision,
   onBatchAcceptRevisions,
   onBatchRejectRevisions,
   onBatchResolveComments,
@@ -472,6 +552,18 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     selectedText?: string;
     selectionFrom?: number;
     selectionTo?: number;
+  } | null>(null);
+  const [capsuleFormatOpen, setCapsuleFormatOpen] = useState(false);
+  const [capsulePinned, setCapsulePinned] = useState(false);
+  const [capsuleHovered, setCapsuleHovered] = useState(false);
+  const longPressCapsuleRef = useRef<HTMLDivElement>(null);
+  const capsulePopoverRef = useRef<HTMLDivElement>(null);
+  const [capsuleLayout, setCapsuleLayout] = useState<{
+    left: number;
+    top: number;
+    popoverLeft: number;
+    popoverMaxHeight: number;
+    placement: 'top' | 'bottom';
   } | null>(null);
   const [pendingCommentDraft, setPendingCommentDraft] = useState<{
     anchorStart: number;
@@ -611,6 +703,12 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   const alignRefineTimerRef = useRef<number | null>(null);
 
   const currentText = activeFormat === 'markdown' ? doc.markdownText : doc.latexText;
+  const aiInlineEnabled = settings.aiInlineRevisionEnabled ?? true;
+  const [aiInlineSession, setAiInlineSession] = useState<AiInlineSessionState | null>(null);
+  const capsuleAnchorRangeRef = useRef<TextRange | null>(null);
+  const [capsulePromptExpanded, setCapsulePromptExpanded] = useState(false);
+  const [capsuleInstruction, setCapsuleInstruction] = useState('');
+  const inlineGenRunIdRef = useRef(0);
 
   // Reset active selection and filters when switching documents
   useEffect(() => {
@@ -618,7 +716,276 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     setHoveredId(null);
     setSelectionInfo(null);
     setAnnFilter(DEFAULT_ANNOTATION_FILTER);
+    setAiInlineSession(null);
+    capsuleAnchorRangeRef.current = null;
+    setCapsulePromptExpanded(false);
+    setCapsuleInstruction('');
   }, [doc.id]);
+
+  useEffect(() => {
+    if (!longPressMenu) {
+      setCapsulePromptExpanded(false);
+      setCapsuleInstruction('');
+    }
+  }, [longPressMenu]);
+
+  const openSelectionCapsule = useCallback(
+    (info: {
+      x: number;
+      y: number;
+      annotationId: string | null;
+      hasSelection?: boolean;
+      selectedText?: string;
+      selectionFrom?: number;
+      selectionTo?: number;
+    }) => {
+      if (
+        info.hasSelection &&
+        info.selectionFrom !== undefined &&
+        info.selectionTo !== undefined &&
+        info.selectionTo > info.selectionFrom
+      ) {
+        capsuleAnchorRangeRef.current = {
+          from: info.selectionFrom,
+          to: info.selectionTo,
+        };
+      }
+      setCapsulePromptExpanded(false);
+      setCapsuleInstruction('');
+      setLongPressMenu(info);
+    },
+    [],
+  );
+
+  const capsuleCycleState = useMemo(() => {
+    if (
+      !longPressMenu?.hasSelection ||
+      longPressMenu.selectionFrom === undefined ||
+      longPressMenu.selectionTo === undefined ||
+      longPressMenu.selectionTo <= longPressMenu.selectionFrom
+    ) {
+      return null;
+    }
+    const curRange: TextRange = {
+      from: longPressMenu.selectionFrom,
+      to: longPressMenu.selectionTo,
+    };
+    const anchor = capsuleAnchorRangeRef.current ?? curRange;
+    return inspectSelectionCycle(currentText, anchor, curRange, activeFormat);
+  }, [longPressMenu, currentText, activeFormat]);
+
+  const handleCycleSelectionScope = useCallback(() => {
+    if (!capsuleCycleState || !longPressMenu) return;
+    onHaptic?.('selection');
+    const { nextRange } = capsuleCycleState;
+    const nextText = currentText.slice(nextRange.from, nextRange.to);
+    if (!revisionMode) {
+      documentEditorRef.current?.selectAndScrollTo(nextRange.from, nextRange.to, true);
+    } else if (editingParaStart !== null) {
+      const ta = paraTextareaMapRef.current.get(editingParaStart);
+      if (
+        ta &&
+        nextRange.from >= editingParaStart &&
+        nextRange.to <= editingParaStart + ta.value.length
+      ) {
+        ta.focus();
+        ta.setSelectionRange(
+          nextRange.from - editingParaStart,
+          nextRange.to - editingParaStart,
+        );
+      }
+    }
+    setLongPressMenu((prev) =>
+      prev
+        ? {
+            ...prev,
+            hasSelection: nextRange.to > nextRange.from,
+            selectedText: nextText,
+            selectionFrom: nextRange.from,
+            selectionTo: nextRange.to,
+          }
+        : prev,
+    );
+  }, [capsuleCycleState, longPressMenu, currentText, revisionMode, editingParaStart, onHaptic]);
+
+  const executeAiInlineGeneration = useCallback(
+    async (opts: {
+      targetFrom: number;
+      targetTo: number;
+      userInstruction: string;
+      isRegenerate?: boolean;
+    }) => {
+      if (doc.isSealed) return;
+      if (effectiveAiPolicy === 'disabled' && settings.aiProvider !== 'offline-smart') {
+        onNotify(
+          settings.locale === 'zh-CN'
+            ? '当前文档已禁用 AI 访问，请在顶部安全策略中切换后重试。'
+            : 'AI access is disabled for this document.',
+        );
+        return;
+      }
+
+      const runId = ++inlineGenRunIdRef.current;
+      const { containerFrom, containerTo, isSubParagraphSelection } = resolveContainerBlockRange(
+        currentText,
+        opts.targetFrom,
+        opts.targetTo,
+        activeFormat,
+      );
+      const originalContainerText = currentText.slice(containerFrom, containerTo);
+      const shouldAutoDemo = !opts.isRegenerate && !hasPlayedFirstInlineDemo;
+
+      setLongPressMenu(null);
+      setCapsuleFormatOpen(false);
+      setEditingParaStart(null);
+      setAiInlineSession({
+        id: `ai_rev_${runId}_${Date.now()}`,
+        phase: 'generating',
+        stage: 'skills',
+        targetFrom: opts.targetFrom,
+        targetTo: opts.targetTo,
+        containerFrom,
+        containerTo,
+        isSubParagraphSelection,
+        originalContainerText,
+        userInstruction: opts.userInstruction,
+        shouldAutoDemo,
+        result: null,
+      });
+
+      try {
+        const result = await runAiInlineRevisionPipeline({
+          fullText: currentText,
+          targetFrom: opts.targetFrom,
+          targetTo: opts.targetTo,
+          containerFrom,
+          containerTo,
+          isSubParagraphSelection,
+          format: activeFormat,
+          settings,
+          policy: effectiveAiPolicy,
+          annotations: doc.annotations,
+          citationsSidecar: doc.citationsSidecar,
+          userInstruction: opts.userInstruction,
+          onStageChange: (stage) => {
+            if (inlineGenRunIdRef.current !== runId) return;
+            setAiInlineSession((prev) => (prev ? { ...prev, stage } : null));
+          },
+        });
+
+        if (inlineGenRunIdRef.current !== runId) return;
+
+        if (result.phrasebankFallback) {
+          onNotify(dict.annotations.inlineAi.phrasebankFallbackToast);
+        }
+
+        setAiInlineSession((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: 'ready',
+                stage: 'coherence',
+                result,
+              }
+            : null,
+        );
+      } catch (err) {
+        if (inlineGenRunIdRef.current !== runId) return;
+        setAiInlineSession(null);
+        onNotify(
+          err instanceof Error
+            ? err.message
+            : settings.locale === 'zh-CN'
+              ? 'AI 修改生成失败，请稍后重试。'
+              : 'AI revision generation failed.',
+        );
+      }
+    },
+    [
+      doc.isSealed,
+      doc.annotations,
+      doc.citationsSidecar,
+      effectiveAiPolicy,
+      settings,
+      currentText,
+      activeFormat,
+      onNotify,
+      dict.annotations.inlineAi.phrasebankFallbackToast,
+    ],
+  );
+
+  const renderAiInlineCard = useCallback(() => {
+    if (!aiInlineSession) return null;
+    const isZhLocal = settings.locale === 'zh-CN';
+    return (
+      <AiInlineRevisionCard
+        theme={settings.theme}
+        monet={settings.monet}
+        isZh={isZhLocal}
+        phase={aiInlineSession.phase}
+        stage={aiInlineSession.stage}
+        originalContainerText={aiInlineSession.originalContainerText}
+        result={aiInlineSession.result}
+        shouldAutoDemo={aiInlineSession.shouldAutoDemo}
+        onAutoDemoFinished={() => {
+          hasPlayedFirstInlineDemo = true;
+        }}
+        onConfirmReplace={() => {
+          if (!aiInlineSession.result) return;
+          if (aiInlineSession.shouldAutoDemo) {
+            hasPlayedFirstInlineDemo = true;
+          }
+          onCommitAiInlineRevision?.({
+            targetFrom: aiInlineSession.targetFrom,
+            targetTo: aiInlineSession.targetTo,
+            replacementText: aiInlineSession.result.revisedTargetText,
+            matchedAnnotationIds: aiInlineSession.result.matchedAnnotationIds,
+          });
+          setAiInlineSession(null);
+        }}
+        onRegenerate={() => {
+          hasPlayedFirstInlineDemo = true;
+          void executeAiInlineGeneration({
+            targetFrom: aiInlineSession.targetFrom,
+            targetTo: aiInlineSession.targetTo,
+            userInstruction: aiInlineSession.userInstruction,
+            isRegenerate: true,
+          });
+        }}
+        onDiscard={() => {
+          inlineGenRunIdRef.current += 1;
+          setAiInlineSession(null);
+        }}
+        onHaptic={onHaptic}
+        onHeightChange={() => {
+          documentEditorRef.current?.requestLayoutMeasure();
+        }}
+        labels={{
+          thinkingSkills: dict.annotations.inlineAi.thinkingSkills,
+          thinkingPhrasebank: dict.annotations.inlineAi.thinkingPhrasebank,
+          thinkingConstraints: dict.annotations.inlineAi.thinkingConstraints,
+          thinkingCoherence: dict.annotations.inlineAi.thinkingCoherence,
+          phrasebankMatched: dict.annotations.inlineAi.phrasebankMatched,
+          phrasebankFallback: dict.annotations.inlineAi.phrasebankFallback,
+          tabOriginal: dict.annotations.inlineAi.tabOriginal,
+          tabAi: dict.annotations.inlineAi.tabAi,
+          swipeHint: dict.annotations.inlineAi.swipeHint,
+          confirmReplace: dict.annotations.inlineAi.confirmReplace,
+          regenerate: dict.annotations.inlineAi.regenerate,
+          discard: dict.annotations.inlineAi.discard,
+        }}
+      />
+    );
+  }, [
+    aiInlineSession,
+    settings.theme,
+    settings.monet,
+    settings.locale,
+    dict.annotations.inlineAi,
+    onCommitAiInlineRevision,
+    executeAiInlineGeneration,
+    onHaptic,
+  ]);
 
   // Collapse if the selected annotation is removed (e.g., Undo)
   useEffect(() => {
@@ -990,6 +1357,53 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
     [doc.isSealed, selectionInfo],
   );
 
+  const handleQuickFormat = useCallback(
+    (commandId: QuickFormatCommandId, options?: QuickFormatOptions) => {
+      if (doc.isSealed) return;
+      if (revisionMode && editingParaStart !== null) {
+        const ta =
+          paraTextareaMapRef.current.get(editingParaStart) ??
+          activeParaTextareaRef.current;
+        if (ta) {
+          const from = ta.selectionStart ?? ta.value.length;
+          const to = ta.selectionEnd ?? from;
+          const res = applyQuickFormatEdit(
+            ta.value,
+            from,
+            to,
+            commandId,
+            activeFormat,
+            options,
+          );
+          const pStart = editingParaStart;
+          const pEnd = pStart + ta.value.length;
+          const nextFull =
+            currentText.slice(0, pStart) + res.text + currentText.slice(pEnd);
+          if (paraSessionRef.current && paraSessionRef.current.paraStart === pStart) {
+            paraSessionRef.current.dirty =
+              res.text !== paraSessionRef.current.originalParaText;
+            paraSessionRef.current.latestParaText = res.text;
+          }
+          onTextChange(nextFull);
+          requestAnimationFrame(() => {
+            ta.focus();
+            ta.setSelectionRange(res.selectionStart, res.selectionEnd);
+          });
+          return;
+        }
+      }
+      documentEditorRef.current?.applyQuickFormat(commandId, activeFormat, options);
+    },
+    [
+      doc.isSealed,
+      revisionMode,
+      editingParaStart,
+      activeFormat,
+      currentText,
+      onTextChange,
+    ],
+  );
+
   const isLandscapeSplit =
     splitLayoutOverride === 'left-right'
       ? true
@@ -1112,15 +1526,136 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
   };
 
   useEffect(() => {
-    if (!longPressMenu) return;
+    if (!longPressMenu) {
+      setCapsuleFormatOpen(false);
+      setCapsulePinned(false);
+      setCapsuleHovered(false);
+      return;
+    }
     const onDocDown = (e: PointerEvent) => {
+      if (capsulePinned) return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('.arc-longpress-capsule')) return;
+      if (
+        target?.closest('.arc-longpress-capsule') ||
+        target?.closest('.arc-capsule-format-popover')
+      ) {
+        return;
+      }
       setLongPressMenu(null);
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setLongPressMenu(null);
+        return;
+      }
+      if (
+        capsuleHovered &&
+        (e.key === 'p' || e.key === 'P') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        setCapsulePinned((prev) => !prev);
+      }
+    };
     document.addEventListener('pointerdown', onDocDown);
-    return () => document.removeEventListener('pointerdown', onDocDown);
-  }, [longPressMenu]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onDocDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [longPressMenu, capsulePinned, capsuleHovered]);
+
+  useLayoutEffect(() => {
+    if (!longPressMenu) {
+      setCapsuleLayout(null);
+      return;
+    }
+    const measure = () => {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 800;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      const margin = 12;
+      const topSafe = 56;
+
+      const capEl = longPressCapsuleRef.current;
+      const capW = Math.min(
+        vw - margin * 2,
+        capEl && capEl.offsetWidth > 0
+          ? capEl.offsetWidth
+          : longPressMenu.hasSelection
+            ? 480
+            : 280,
+      );
+      const capH = capEl && capEl.offsetHeight > 0 ? capEl.offsetHeight : 44;
+
+      const maxLeft = Math.max(margin, vw - capW - margin);
+      const left = Math.max(margin, Math.min(maxLeft, longPressMenu.x - capW / 2));
+
+      const preferTop = longPressMenu.y - capH - 10;
+      const rawTop = preferTop >= topSafe ? preferTop : longPressMenu.y + 12;
+      const maxTop = Math.max(topSafe, vh - capH - margin);
+      const top = Math.max(topSafe, Math.min(maxTop, rawTop));
+
+      const popEl = capsulePopoverRef.current;
+      const popW = Math.min(
+        vw - margin * 2,
+        popEl && popEl.offsetWidth > 0 ? popEl.offsetWidth : Math.min(390, vw - margin * 2),
+      );
+      const popH = popEl && popEl.scrollHeight > 0 ? popEl.scrollHeight : 280;
+
+      const capCenterX = left + capW / 2;
+      const maxPopLeft = Math.max(margin, vw - popW - margin);
+      const popAbsLeft = Math.max(margin, Math.min(maxPopLeft, capCenterX - popW / 2));
+      const popoverLeft = popAbsLeft - left;
+
+      const spaceAbove = Math.max(0, top - margin - 8);
+      const spaceBelow = Math.max(0, vh - margin - (top + capH + 8));
+      const placement: 'top' | 'bottom' =
+        spaceAbove >= popH
+          ? 'top'
+          : spaceBelow >= popH
+            ? 'bottom'
+            : spaceAbove >= spaceBelow
+              ? 'top'
+              : 'bottom';
+      const popoverMaxHeight = Math.max(
+        120,
+        Math.floor(placement === 'top' ? spaceAbove : spaceBelow),
+      );
+
+      setCapsuleLayout((prev) => {
+        if (
+          prev &&
+          Math.abs(prev.left - left) < 0.5 &&
+          Math.abs(prev.top - top) < 0.5 &&
+          Math.abs(prev.popoverLeft - popoverLeft) < 0.5 &&
+          Math.abs(prev.popoverMaxHeight - popoverMaxHeight) < 0.5 &&
+          prev.placement === placement
+        ) {
+          return prev;
+        }
+        return { left, top, popoverLeft, popoverMaxHeight, placement };
+      });
+    };
+
+    measure();
+    const raf = requestAnimationFrame(measure);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      if (longPressCapsuleRef.current) ro.observe(longPressCapsuleRef.current);
+      if (capsulePopoverRef.current) ro.observe(capsulePopoverRef.current);
+    }
+    window.addEventListener('resize', measure);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [longPressMenu, capsuleFormatOpen, doc.isSealed]);
 
   useEffect(() => {
     document.addEventListener('selectionchange', clearRevLp);
@@ -2056,19 +2591,37 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               const annId = annEl?.getAttribute('data-ann-id') ?? null;
               const activeEl = document.activeElement;
               let selectedText = '';
+              let selFrom: number | undefined;
+              let selTo: number | undefined;
               if (activeEl instanceof HTMLTextAreaElement && activeEl.selectionStart !== activeEl.selectionEnd) {
                 selectedText = activeEl.value.slice(activeEl.selectionStart, activeEl.selectionEnd);
+                const blockEl = activeEl.closest('[data-para-start]');
+                const paraStart = Number(blockEl?.getAttribute('data-para-start') ?? '0');
+                selFrom = paraStart + activeEl.selectionStart;
+                selTo = paraStart + activeEl.selectionEnd;
               } else {
-                selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+                const mirrorEl = target?.closest('.arc-revision-para-mirror') as HTMLElement | null;
+                const blockEl = target?.closest('[data-para-start]');
+                const paraStart = Number(blockEl?.getAttribute('data-para-start') ?? '0');
+                const mirrorSel = getMirrorSelectionOffsets(mirrorEl, currentText.length - paraStart);
+                if (mirrorSel) {
+                  selectedText = mirrorSel.text;
+                  selFrom = paraStart + mirrorSel.from;
+                  selTo = paraStart + mirrorSel.to;
+                } else {
+                  selectedText = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+                }
               }
               onHaptic?.('medium');
               if (annId) setSelectedId(annId);
-              setLongPressMenu({
+              openSelectionCapsule({
                 x: e.clientX,
                 y: e.clientY,
                 annotationId: annId,
                 hasSelection: selectedText.length > 0,
                 selectedText,
+                selectionFrom: selFrom,
+                selectionTo: selTo,
               });
             }}
             onPointerDown={(e) => {
@@ -2126,6 +2679,24 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                   prevPara !== null &&
                   currentText.slice(prevPara.end, p.start).trim().length > 0;
 
+                const overlapsInlineAi =
+                  aiInlineSession !== null &&
+                  p.start <= aiInlineSession.containerTo &&
+                  p.end >= aiInlineSession.containerFrom;
+                const isFirstOverlappingInlineAi =
+                  overlapsInlineAi &&
+                  !annotatedParagraphs
+                    .slice(0, idx)
+                    .some(
+                      (prevP) =>
+                        aiInlineSession !== null &&
+                        prevP.start <= aiInlineSession.containerTo &&
+                        prevP.end >= aiInlineSession.containerFrom,
+                    );
+                if (overlapsInlineAi && !isFirstOverlappingInlineAi) {
+                  return null;
+                }
+
                 return (
                   <React.Fragment key={p.start}>
                     {hasSkippedText && (
@@ -2145,7 +2716,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                               : `Segment ${idx + 1} · ${p.anns.length} mark(s)`}
                           </span>
                         </span>
-                        {!doc.isSealed && (
+                        {!doc.isSealed && !isFirstOverlappingInlineAi && (
                           <button
                             type="button"
                             className={`arc-revision-para-edit-chip ${isEditingThis ? 'is-active' : ''}`}
@@ -2166,6 +2737,9 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                         )}
                       </div>
 
+                      {isFirstOverlappingInlineAi ? (
+                        renderAiInlineCard()
+                      ) : (
                       <div className="arc-revision-para-stack">
                         <div
                           ref={(el) => {
@@ -2173,6 +2747,24 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                             else paraMirrorMapRef.current.delete(p.start);
                           }}
                           className="arc-revision-para-mirror"
+                          onMouseUp={() => {
+                            if (!aiInlineEnabled || doc.isSealed || aiInlineSession || isEditingThis) return;
+                            const mirrorSel = getMirrorSelectionOffsets(
+                              paraMirrorMapRef.current.get(p.start) ?? null,
+                              p.text.length,
+                            );
+                            if (mirrorSel) {
+                              openSelectionCapsule({
+                                x: (mirrorSel.rect.left + mirrorSel.rect.right) * 0.5,
+                                y: mirrorSel.rect.top,
+                                annotationId: null,
+                                hasSelection: true,
+                                selectedText: mirrorSel.text,
+                                selectionFrom: p.start + mirrorSel.from,
+                                selectionTo: p.start + mirrorSel.to,
+                              });
+                            }
+                          }}
                           onClick={(e) => {
                             if (longPressFiredRevRef.current) {
                               longPressFiredRevRef.current = false;
@@ -2274,6 +2866,25 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                             }
                             onTextChange(nextFull);
                           }}
+                          onMouseUp={(e) => {
+                            if (!aiInlineEnabled || doc.isSealed || aiInlineSession) return;
+                            const ta = e.currentTarget;
+                            if (ta.selectionEnd > ta.selectionStart) {
+                              const selText = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+                              if (selText.trim()) {
+                                const rect = ta.getBoundingClientRect();
+                                openSelectionCapsule({
+                                  x: e.clientX || (rect.left + rect.right) * 0.5,
+                                  y: e.clientY || rect.top,
+                                  annotationId: null,
+                                  hasSelection: true,
+                                  selectedText: selText,
+                                  selectionFrom: p.start + ta.selectionStart,
+                                  selectionTo: p.start + ta.selectionEnd,
+                                });
+                              }
+                            }
+                          }}
                           onBlur={() => {
                             setEditingParaStart((prev) => (prev === p.start ? null : prev));
                             if (suppressBlurConfirmRef.current) return;
@@ -2286,6 +2897,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                           }}
                         />
                       </div>
+                      )}
                     </div>
                   </React.Fragment>
                 );
@@ -2298,6 +2910,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               isZh={settings.locale === 'zh-CN'}
               inRevisionMode
               keyboardDocked={keyboardOpen && !isLandscapeSplit}
+              showFormatCategories={!useMobileSheets || keyboardOpen}
               readOnly={doc.isSealed}
               activeFormat={activeFormat}
               splitPreview={splitPreview}
@@ -2312,6 +2925,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               onUndo={() => onUndo?.()}
               onRedo={() => onRedo?.()}
               onInsertSnippet={handleQuickInsert}
+              onApplyFormat={handleQuickFormat}
               onToggleFormat={() =>
                 onFormatChange?.(activeFormat === 'markdown' ? 'latex' : 'markdown')
               }
@@ -2515,6 +3129,17 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
             layoutSidecar={doc.layoutSidecar}
             hoveredAnnotationId={hoveredId}
             selectedAnnotationId={selectedId}
+            aiInlineRevisionEnabled={aiInlineEnabled}
+            aiInlineBlockRange={
+              aiInlineSession
+                ? {
+                    from: aiInlineSession.containerFrom,
+                    to: aiInlineSession.containerTo,
+                    id: aiInlineSession.id,
+                  }
+                : null
+            }
+            renderAiInlineCard={renderAiInlineCard}
             onChange={onTextChange}
             onSelectionChange={setSelectionInfo}
             onHoverAnnotation={setHoveredId}
@@ -2539,7 +3164,10 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
               if (info.annotationId) {
                 setSelectedId(info.annotationId);
               }
-              setLongPressMenu(info);
+              openSelectionCapsule(info);
+            }}
+            onSelectionCapsuleTrigger={(info) => {
+              openSelectionCapsule(info);
             }}
             onAnchorsMeasured={setAnchors}
             scrollContainerRef={editorScrollRef}
@@ -3206,30 +3834,66 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         </div>
       )}
 
-      {longPressMenu && (
+      {longPressMenu && typeof document !== 'undefined' && createPortal((() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 800;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const fallbackLeft = Math.max(
+          12,
+          Math.min(vw - (longPressMenu.hasSelection ? 480 : 280) - 12, longPressMenu.x - 140),
+        );
+        const fallbackTop = Math.max(56, Math.min(vh - 70, longPressMenu.y - 54));
+        const capsuleLeft = capsuleLayout?.left ?? fallbackLeft;
+        const capsuleTop = capsuleLayout?.top ?? fallbackTop;
+        const formatPlacement: 'top' | 'bottom' =
+          capsuleLayout?.placement ?? (capsuleTop > 320 ? 'top' : 'bottom');
+        return (
         <div
-          className="arc-longpress-backdrop"
-          onClick={() => setLongPressMenu(null)}
+          className={`arc-longpress-backdrop ${capsulePinned ? 'is-pinned' : ''}`}
+          onClick={() => {
+            if (!capsulePinned) setLongPressMenu(null);
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
-            setLongPressMenu(null);
+            if (!capsulePinned) setLongPressMenu(null);
           }}
         >
           <div
-            className="arc-longpress-capsule"
+            ref={longPressCapsuleRef}
+            className={`arc-longpress-capsule ${capsulePinned ? 'is-pinned' : ''} ${capsulePromptExpanded ? 'has-ai-prompt' : ''}`}
             style={{
-              left: Math.max(
-                12,
-                Math.min(
-                  (typeof window !== 'undefined' ? window.innerWidth : 400) -
-                    (longPressMenu.hasSelection ? 460 : 240),
-                  longPressMenu.x - 90,
-                ),
-              ),
-              top: Math.max(56, Math.min((typeof window !== 'undefined' ? window.innerHeight : 800) - 70, longPressMenu.y - 54)),
+              left: capsuleLeft,
+              top: capsuleTop,
             }}
+            onMouseDown={(e) => {
+              if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+                return;
+              }
+              e.preventDefault();
+            }}
+            onMouseEnter={() => setCapsuleHovered(true)}
+            onMouseLeave={() => setCapsuleHovered(false)}
             onClick={(e) => e.stopPropagation()}
           >
+            {capsuleFormatOpen && !doc.isSealed && (
+              <DesktopCapsuleFormatPopover
+                popoverRef={capsulePopoverRef}
+                leftOffset={capsuleLayout?.popoverLeft}
+                maxHeight={capsuleLayout?.popoverMaxHeight}
+                isZh={settings.locale === 'zh-CN'}
+                activeFormat={activeFormat}
+                placement={formatPlacement}
+                onMouseEnter={() => setCapsuleHovered(true)}
+                onMouseLeave={() => setCapsuleHovered(false)}
+                onApplyFormat={(commandId, options) => {
+                  onHaptic?.('selection');
+                  handleQuickFormat(commandId, options);
+                  if (!capsulePinned) {
+                    setLongPressMenu(null);
+                  }
+                }}
+                onClose={() => setCapsuleFormatOpen(false)}
+              />
+            )}
             {longPressMenu.hasSelection && (
               <>
                 <button
@@ -3367,6 +4031,49 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                     <span>{settings.locale === 'zh-CN' ? '添加批注' : 'Add Note'}</span>
                   </button>
                 )}
+                {aiInlineEnabled &&
+                  !doc.isSealed &&
+                  longPressMenu.selectionFrom !== undefined &&
+                  longPressMenu.selectionTo !== undefined &&
+                  longPressMenu.selectionTo > longPressMenu.selectionFrom && (
+                    <>
+                      {capsuleCycleState && (
+                        <button
+                          type="button"
+                          className="arc-btn arc-capsule-ai-expand-btn"
+                          onClick={handleCycleSelectionScope}
+                        >
+                          <Expand size={12} />
+                          <span>
+                            {dict.annotations.inlineAi[getCycleActionLabelKey(capsuleCycleState.nextAction)]}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="arc-btn arc-btn-primary arc-capsule-ai-confirm-btn"
+                        onClick={() => {
+                          onHaptic?.('medium');
+                          if (!capsulePromptExpanded) {
+                            setCapsulePromptExpanded(true);
+                            return;
+                          }
+                          void executeAiInlineGeneration({
+                            targetFrom: longPressMenu.selectionFrom!,
+                            targetTo: longPressMenu.selectionTo!,
+                            userInstruction: capsuleInstruction,
+                          });
+                        }}
+                      >
+                        <Sparkles size={12} />
+                        <span>
+                          {capsulePromptExpanded
+                            ? dict.annotations.inlineAi.startGenerate
+                            : dict.annotations.inlineAi.confirm}
+                        </span>
+                      </button>
+                    </>
+                  )}
               </>
             )}
             <button
@@ -3404,9 +4111,80 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
                 {settings.locale === 'zh-CN' ? '选中批注' : 'Focus Note'}
               </button>
             )}
+            {!doc.isSealed && (
+              <button
+                type="button"
+                className={`arc-btn ${capsuleFormatOpen ? 'arc-btn-primary' : ''}`}
+                style={{ height: 30, fontSize: 12, borderRadius: 999 }}
+                aria-expanded={capsuleFormatOpen}
+                onClick={() => {
+                  onHaptic?.('selection');
+                  setCapsuleFormatOpen((v) => !v);
+                }}
+              >
+                <Type size={12} />
+                <span>{settings.locale === 'zh-CN' ? '格式' : 'Format'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`arc-btn arc-capsule-pin-btn ${capsulePinned ? 'is-pinned' : ''}`}
+              style={{ height: 30, width: 30, padding: 0, borderRadius: 999 }}
+              aria-pressed={capsulePinned}
+              aria-label={
+                capsulePinned
+                  ? settings.locale === 'zh-CN'
+                    ? '取消钉住胶囊'
+                    : 'Unpin capsule'
+                  : settings.locale === 'zh-CN'
+                    ? '钉住胶囊'
+                    : 'Pin capsule'
+              }
+              title={
+                settings.locale === 'zh-CN'
+                  ? '钉住/取消钉住（悬浮时按 P 切换）'
+                  : 'Pin/Unpin (press P while hovering)'
+              }
+              onClick={() => {
+                onHaptic?.('light');
+                setCapsulePinned((v) => !v);
+              }}
+            >
+              {capsulePinned ? <PinOff size={13} /> : <Pin size={13} />}
+            </button>
+            {capsulePromptExpanded &&
+              longPressMenu.hasSelection &&
+              longPressMenu.selectionFrom !== undefined &&
+              longPressMenu.selectionTo !== undefined && (
+                <div className="arc-capsule-ai-prompt-row">
+                  <Sparkles size={12} className="arc-capsule-ai-prompt-icon" />
+                  <input
+                    type="text"
+                    autoFocus
+                    className="arc-capsule-ai-prompt-input"
+                    value={capsuleInstruction}
+                    placeholder={dict.annotations.inlineAi.instructionPlaceholder}
+                    onChange={(e) => setCapsuleInstruction(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        onHaptic?.('medium');
+                        void executeAiInlineGeneration({
+                          targetFrom: longPressMenu.selectionFrom!,
+                          targetTo: longPressMenu.selectionTo!,
+                          userInstruction: capsuleInstruction,
+                        });
+                      } else if (e.key === 'Escape') {
+                        setCapsulePromptExpanded(false);
+                      }
+                    }}
+                  />
+                </div>
+              )}
           </div>
         </div>
-      )}
+        );
+      })(), document.body)}
 
       {pendingCommentDraft && (
         <div className="arc-bb-modal-backdrop" onClick={() => setPendingCommentDraft(null)}>
@@ -3488,6 +4266,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
         <MobileQuickFormatBar
           isZh={settings.locale === 'zh-CN'}
           keyboardDocked={keyboardOpen}
+          showFormatCategories={keyboardOpen}
           readOnly={doc.isSealed}
           activeFormat={activeFormat}
           splitPreview={splitPreview}
@@ -3507,6 +4286,7 @@ export const EditorWorkspace: React.FC<EditorWorkspaceProps> = ({
           onUndo={() => onUndo?.()}
           onRedo={() => onRedo?.()}
           onInsertSnippet={handleQuickInsert}
+          onApplyFormat={handleQuickFormat}
           onToggleFormat={() =>
             onFormatChange?.(activeFormat === 'markdown' ? 'latex' : 'markdown')
           }

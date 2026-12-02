@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../core/device_layout.dart';
 import '../core/free_cursor.dart';
+import '../core/quick_format.dart';
 import '../models/archive_models.dart';
 import '../theme/arc_theme.dart';
 
@@ -16,6 +17,7 @@ class MobileQuickFormatBar extends StatefulWidget {
     required this.isZh,
     this.inReviewMode = false,
     this.keyboardDocked = false,
+    this.showFormatCategories,
     this.cornerMode = DisplayCornerAdaptationMode.auto,
     required this.readOnly,
     required this.activeFormat,
@@ -32,6 +34,7 @@ class MobileQuickFormatBar extends StatefulWidget {
     required this.onUndo,
     required this.onRedo,
     required this.onInsertSnippet,
+    this.onApplyFormat,
     required this.onToggleFormat,
     required this.onToggleSplitPreview,
     required this.onOpenAnnotations,
@@ -48,6 +51,7 @@ class MobileQuickFormatBar extends StatefulWidget {
   final bool isZh;
   final bool inReviewMode;
   final bool keyboardDocked;
+  final bool? showFormatCategories;
   final DisplayCornerAdaptationMode cornerMode;
   final bool readOnly;
   final EditorFormat activeFormat;
@@ -64,6 +68,8 @@ class MobileQuickFormatBar extends StatefulWidget {
   final VoidCallback onUndo;
   final VoidCallback onRedo;
   final void Function(String snippet) onInsertSnippet;
+  final void Function(QuickFormatCommandId commandId, QuickFormatOptions options)?
+      onApplyFormat;
   final VoidCallback onToggleFormat;
   final VoidCallback onToggleSplitPreview;
   final VoidCallback onOpenAnnotations;
@@ -78,6 +84,15 @@ class MobileQuickFormatBar extends StatefulWidget {
 }
 
 class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
+  final OverlayPortalController _popoverController = OverlayPortalController();
+  final LayerLink _barLink = LayerLink();
+  QuickFormatCategoryId? _activeCategory;
+  int _tableRows = 3;
+  int _tableCols = 3;
+
+  bool get _formatGroupVisible =>
+      widget.showFormatCategories ?? widget.keyboardDocked;
+
   bool get _isFreeCursorEnabled => !(widget.freeCursorDisabled ??
       resolveFreeCursorDisabled(
         readOnly: widget.readOnly,
@@ -85,12 +100,50 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
         splitPreview: widget.splitPreview,
       ));
 
+  void _setActiveCategory(QuickFormatCategoryId? next) {
+    if (_activeCategory == next) return;
+    setState(() {
+      _activeCategory = next;
+      if (next != null) {
+        _tableRows = 3;
+        _tableCols = 3;
+      }
+    });
+    if (next != null) {
+      if (!_popoverController.isShowing) {
+        _popoverController.show();
+      }
+    } else {
+      if (_popoverController.isShowing) {
+        _popoverController.hide();
+      }
+    }
+  }
+
+  void _executeAction(
+    QuickFormatCommandId commandId, [
+    QuickFormatOptions options = const QuickFormatOptions(),
+  ]) {
+    widget.onHaptic(HapticPattern.selection);
+    if (widget.onApplyFormat != null) {
+      widget.onApplyFormat!(commandId, options);
+    } else {
+      widget.onInsertSnippet('');
+    }
+    _setActiveCategory(null);
+  }
+
   @override
   void didUpdateWidget(covariant MobileQuickFormatBar oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_isFreeCursorEnabled &&
         (widget.freeCursorController?.isActive.value ?? false)) {
       widget.freeCursorController?.cancelDrag();
+    }
+    if ((!_formatGroupVisible || widget.readOnly) && _activeCategory != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _setActiveCategory(null);
+      });
     }
   }
 
@@ -117,12 +170,51 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
     );
 
     return TextFieldTapRegion(
-      child: Material(
-        key: widget.barKey,
-        color: t.bgSurface.withValues(alpha: 0.96),
-        child: widget.keyboardDocked
-            ? inner
-            : SafeArea(top: false, child: inner),
+      child: TapRegion(
+        onTapOutside: (_) {
+          if (_activeCategory != null) {
+            _setActiveCategory(null);
+          }
+        },
+        child: CompositedTransformTarget(
+          link: _barLink,
+          child: OverlayPortal(
+            controller: _popoverController,
+            overlayChildBuilder: (overlayContext) {
+              final catId = _activeCategory;
+              if (catId == null || !_formatGroupVisible || widget.readOnly) {
+                return const SizedBox.shrink();
+              }
+              final cat = kQuickFormatCategories.firstWhere(
+                (c) => c.id == catId,
+                orElse: () => kQuickFormatCategories.first,
+              );
+              return _QuickFormatPopoverOverlay(
+                link: _barLink,
+                category: cat,
+                isZh: widget.isZh,
+                activeFormat: widget.activeFormat,
+                tableRows: _tableRows,
+                tableCols: _tableCols,
+                onTableHoverChanged: (r, c) {
+                  setState(() {
+                    _tableRows = r;
+                    _tableCols = c;
+                  });
+                },
+                onExecuteAction: _executeAction,
+                onClose: () => _setActiveCategory(null),
+              );
+            },
+            child: Material(
+              key: widget.barKey,
+              color: t.bgSurface.withValues(alpha: 0.96),
+              child: widget.keyboardDocked
+                  ? inner
+                  : SafeArea(top: false, child: inner),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -164,49 +256,23 @@ class _MobileQuickFormatBarState extends State<MobileQuickFormatBar> {
                 widget.onFreeCursorNoCursor?.call();
               },
             ),
+            if (_formatGroupVisible) ...[
+              _Sep(color: t.borderSubtle),
+              for (final cat in kQuickFormatCategories) ...[
+                _CategoryQuickBtn(
+                  label: widget.isZh ? cat.labelZh : cat.labelEn,
+                  active: _activeCategory == cat.id,
+                  enabled: !widget.readOnly,
+                  onTap: () {
+                    widget.onHaptic(HapticPattern.selection);
+                    _setActiveCategory(
+                        _activeCategory == cat.id ? null : cat.id);
+                  },
+                ),
+                const SizedBox(width: 4),
+              ],
+            ],
             _Sep(color: t.borderSubtle),
-          _MonoQuickBtn(
-            label: 'B',
-            enabled: !widget.readOnly,
-            onTap: () {
-              widget.onHaptic(HapticPattern.selection);
-              widget.onInsertSnippet(widget.isZh ? '**粗体**' : '**bold**');
-            },
-          ),
-          _MonoQuickBtn(
-            label: r'$',
-            enabled: !widget.readOnly,
-            onTap: () {
-              widget.onHaptic(HapticPattern.selection);
-              widget.onInsertSnippet(r'$x$');
-            },
-          ),
-          _MonoQuickBtn(
-            label: r'$$',
-            enabled: !widget.readOnly,
-            onTap: () {
-              widget.onHaptic(HapticPattern.selection);
-              widget.onInsertSnippet('\n\$\$\nE = mc^2\n\$\$\n');
-            },
-          ),
-          _MonoQuickBtn(
-            label: '#',
-            enabled: !widget.readOnly,
-            onTap: () {
-              widget.onHaptic(HapticPattern.selection);
-              widget.onInsertSnippet(
-                  widget.activeFormat == EditorFormat.latex ? r'\section{}' : '## ');
-            },
-          ),
-          _MonoQuickBtn(
-            label: '>',
-            enabled: !widget.readOnly,
-            onTap: () {
-              widget.onHaptic(HapticPattern.selection);
-              widget.onInsertSnippet('> ');
-            },
-          ),
-          _Sep(color: t.borderSubtle),
           _PillBtn(
             label: widget.activeFormat == EditorFormat.markdown ? 'MD' : 'LaTeX',
             onTap: () {
@@ -522,30 +588,347 @@ class _IconQuickBtn extends StatelessWidget {
   }
 }
 
-class _MonoQuickBtn extends StatelessWidget {
-  const _MonoQuickBtn({required this.label, required this.enabled, required this.onTap});
+class _CategoryQuickBtn extends StatelessWidget {
+  const _CategoryQuickBtn({
+    required this.label,
+    required this.active,
+    required this.enabled,
+    required this.onTap,
+  });
+
   final String label;
+  final bool active;
   final bool enabled;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final t = context.arcTheme;
+    final bg = active ? t.accent : t.bgElevated;
+    final fg = active
+        ? t.accentText
+        : enabled
+            ? t.textPrimary
+            : t.textMuted.withValues(alpha: 0.45);
     return InkWell(
       onTap: enabled ? onTap : null,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontFamily: 'monospace',
-            fontWeight: FontWeight.w700,
-            fontSize: 13,
-            color: enabled ? t.textPrimary : t.textMuted,
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 9),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: active ? t.accent : t.borderSubtle,
+            width: 0.9,
           ),
         ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+            const SizedBox(width: 2),
+            Icon(
+              active ? LucideIcons.chevronDown : LucideIcons.chevronUp,
+              size: 12,
+              color: fg.withValues(alpha: active ? 1.0 : 0.72),
+            ),
+          ],
+        ),
       ),
+    );
+  }
+}
+
+class _QuickFormatPopoverOverlay extends StatelessWidget {
+  const _QuickFormatPopoverOverlay({
+    required this.link,
+    required this.category,
+    required this.isZh,
+    required this.activeFormat,
+    required this.tableRows,
+    required this.tableCols,
+    required this.onTableHoverChanged,
+    required this.onExecuteAction,
+    required this.onClose,
+  });
+
+  static const int _gridRows = 6;
+  static const int _gridCols = 6;
+
+  final LayerLink link;
+  final QuickFormatCategoryMeta category;
+  final bool isZh;
+  final EditorFormat activeFormat;
+  final int tableRows;
+  final int tableCols;
+  final void Function(int rows, int cols) onTableHoverChanged;
+  final void Function(
+    QuickFormatCommandId commandId, [
+    QuickFormatOptions options,
+  ]) onExecuteAction;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.arcTheme;
+    final screenW = MediaQuery.sizeOf(context).width;
+    final panelW = math.min(screenW - 16, 400.0);
+
+    return Positioned.fill(
+      child: Stack(
+        children: [
+          CompositedTransformFollower(
+            link: link,
+            showWhenUnlinked: false,
+            targetAnchor: Alignment.topCenter,
+            followerAnchor: Alignment.bottomCenter,
+            offset: const Offset(0, -6),
+            child: TextFieldTapRegion(
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  width: panelW,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: t.bgSurface.withValues(alpha: 0.98),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: t.borderSubtle),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.22),
+                        blurRadius: 20,
+                        offset: const Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            isZh ? category.labelZh : category.labelEn,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: t.accentSoft,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              activeFormat == EditorFormat.latex
+                                  ? 'LaTeX'
+                                  : 'MD',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: t.accent,
+                              ),
+                            ),
+                          ),
+                          const Spacer(),
+                          InkWell(
+                            onTap: onClose,
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
+                              child: Icon(
+                                LucideIcons.x,
+                                size: 14,
+                                color: t.textMuted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (category.id == QuickFormatCategoryId.tableMath) ...[
+                        _buildTableGridPicker(t),
+                        const SizedBox(height: 8),
+                      ],
+                      _buildActionsGrid(t),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTableGridPicker(ArcThemeTokens t) {
+    const double cellSize = 24;
+    const double gap = 4;
+    const double totalW = _gridCols * cellSize + (_gridCols - 1) * gap;
+    const double totalH = _gridRows * cellSize + (_gridRows - 1) * gap;
+
+    void updateFromLocal(Offset pos) {
+      final col = ((pos.dx / (cellSize + gap)).floor() + 1).clamp(1, _gridCols);
+      final row = ((pos.dy / (cellSize + gap)).floor() + 1).clamp(1, _gridRows);
+      if (row != tableRows || col != tableCols) {
+        onTableHoverChanged(row, col);
+      }
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: t.bgElevated,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: t.borderSubtle),
+      ),
+      child: Column(
+        children: [
+          Text(
+            isZh
+                ? '插入 $tableRows × $tableCols 表格'
+                : 'Insert $tableRows × $tableCols Table',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: t.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (d) => updateFromLocal(d.localPosition),
+            onPanUpdate: (d) => updateFromLocal(d.localPosition),
+            onPanEnd: (_) => onExecuteAction(
+              QuickFormatCommandId.tableGrid,
+              QuickFormatOptions(rows: tableRows, cols: tableCols),
+            ),
+            child: SizedBox(
+              width: totalW,
+              height: totalH,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  for (var r = 1; r <= _gridRows; r++)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        for (var c = 1; c <= _gridCols; c++)
+                          GestureDetector(
+                            onTap: () => onExecuteAction(
+                              QuickFormatCommandId.tableGrid,
+                              QuickFormatOptions(rows: r, cols: c),
+                            ),
+                            child: Container(
+                              width: cellSize,
+                              height: cellSize,
+                              decoration: BoxDecoration(
+                                color: (r <= tableRows && c <= tableCols)
+                                    ? t.accent.withValues(alpha: 0.28)
+                                    : t.bgSurface,
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: (r <= tableRows && c <= tableCols)
+                                      ? t.accent
+                                      : t.borderSubtle,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionsGrid(ArcThemeTokens t) {
+    final actions = category.actions;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const cols = 3;
+        const gap = 6.0;
+        final itemW = (constraints.maxWidth - gap * (cols - 1)) / cols;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final action in actions)
+              SizedBox(
+                width: itemW,
+                child: InkWell(
+                  onTap: () => onExecuteAction(action.id),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: t.bgElevated,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: t.borderSubtle),
+                    ),
+                    child: Row(
+                      children: [
+                        if (action.shortTag != null) ...[
+                          Container(
+                            constraints: const BoxConstraints(minWidth: 22),
+                            height: 20,
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: t.textPrimary.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              action.shortTag!,
+                              style: TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: t.accent,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        Expanded(
+                          child: Text(
+                            isZh ? action.labelZh : action.labelEn,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "arcvault",
   "private": true,
-  "version": "0.4.0",
+  "version": "1.0.0",
   "license": "MIT",
   "description": "ArcVault (文溯) - Local-First Cross-Platform Personal Archive & Academic Writing Studio",
   "type": "module",

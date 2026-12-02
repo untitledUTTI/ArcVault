@@ -1,4 +1,4 @@
-export type OpenSourceCategory = 'frontend' | 'rust' | 'tooling';
+export type OpenSourceCategory = 'frontend' | 'rust' | 'skills' | 'tooling';
 
 export interface OpenSourceProjectItem {
   id: string;
@@ -24,13 +24,23 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
   },
   {
     id: 'tauri',
-    name: 'Tauri (v2)',
+    name: 'Tauri (v2) & tauri-build',
     author: 'Tauri Programme (The Commons Conservancy)',
     license: 'Apache-2.0 OR MIT',
     category: 'rust',
-    descriptionZh: '基于 Rust 的轻量级跨平台桌面与移动端应用运行时及系统桥接框架。',
-    descriptionEn: 'Lightweight Rust-based cross-platform desktop and mobile application framework.',
+    descriptionZh: '基于 Rust 的轻量级跨平台桌面与移动端应用运行时及系统桥接框架（含 @tauri-apps/api 与 CLI）。',
+    descriptionEn: 'Lightweight Rust-based cross-platform desktop and mobile application framework (@tauri-apps/api & CLI).',
     url: 'https://v2.tauri.app/',
+  },
+  {
+    id: 'tauri-plugins',
+    name: 'Tauri Plugins (dialog / fs / haptics)',
+    author: 'Tauri Programme (The Commons Conservancy)',
+    license: 'Apache-2.0 OR MIT',
+    category: 'rust',
+    descriptionZh: 'Tauri v2 官方原生插件集，提供系统文件选择器、本地目录权限读写与移动端触感反馈。',
+    descriptionEn: 'Official Tauri v2 plugins for native file dialogs, sandboxed filesystem access, and mobile haptics.',
+    url: 'https://v2.tauri.app/develop/plugins/',
   },
   {
     id: 'codemirror',
@@ -101,6 +111,16 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
     descriptionZh: '风格统一的开源矢量图标库，提供工作台、批注与设置界面全部 UI 图标。',
     descriptionEn: 'Clean, consistent open-source vector icon toolkit used across the UI.',
     url: 'https://lucide.dev/',
+  },
+  {
+    id: 'google-fonts-cjk',
+    name: 'Google Fonts CJK & LXGW / ZCOOL 开源字体',
+    author: 'Google, Adobe, LXGW & ZCOOL',
+    license: 'SIL OFL 1.1',
+    category: 'frontend',
+    descriptionZh: '集成 Noto Sans SC（思源黑体）、Noto Serif SC（思源宋体）、LXGW WenKai TC（霞鹜文楷）与 ZCOOL XiaoWei（站酷小薇体）跨端排版字体。',
+    descriptionEn: 'Integrates Noto Sans SC, Noto Serif SC, LXGW WenKai TC, and ZCOOL XiaoWei open-source CJK typography families.',
+    url: 'https://fonts.google.com/',
   },
   {
     id: 'tokio',
@@ -177,7 +197,7 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
     name: 'humanizer (blader/humanizer)',
     author: 'Siqi Chen (blader) & Contributors',
     license: 'MIT',
-    category: 'frontend',
+    category: 'skills',
     descriptionZh:
       '基于 Wikipedia AI 写作特征清单整理的去 AI 味写作规范，内置 Humanizer Skill 完整原版来源。',
     descriptionEn:
@@ -189,7 +209,7 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
     name: 'Academic Humanizer',
     author: 'AIScientists-Dev',
     license: 'MIT',
-    category: 'frontend',
+    category: 'skills',
     descriptionZh:
       '面向学术论文、学位论文、Rebuttal 与科研基金申请书的降 AI 味与学者语感精修 Skill。',
     descriptionEn:
@@ -201,7 +221,7 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
     name: 'Anti-Defensive Writing Skill',
     author: 'Adkid-Zephyr',
     license: 'MIT',
-    category: 'frontend',
+    category: 'skills',
     descriptionZh:
       '中英双语「学术发布会原则」去防御性写作 Skill，帮助建立强有力且有说服力的论文叙事。',
     descriptionEn:
@@ -213,7 +233,7 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
     name: 'Humanizer-zh',
     author: 'op7418 & Contributors',
     license: 'MIT',
-    category: 'frontend',
+    category: 'skills',
     descriptionZh:
       '中文去 AI 味润色 Skill，专项清理中文文本中的空话、重复、长定语翻译腔与模板化表达。',
     descriptionEn:
@@ -221,11 +241,23 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
     url: 'https://github.com/op7418/Humanizer-zh',
   },
   {
+    id: 'stop-slop',
+    name: 'stop-slop',
+    author: 'Hardik Pandya',
+    license: 'MIT',
+    category: 'skills',
+    descriptionZh:
+      '去除 AI 空泛套话与填充词的写作规则参考规范，被内置 Humanizer-zh 规则修订所参考。',
+    descriptionEn:
+      'Anti-AI-slop writing ruleset referenced by the built-in Humanizer-zh skill.',
+    url: 'https://github.com/hardikpandya/stop-slop',
+  },
+  {
     id: 'not-but-killer',
     name: 'not-but-killer',
     author: 'untitledUTTI',
     license: 'Open Source',
-    category: 'frontend',
+    category: 'skills',
     descriptionZh:
       '中英双语独立版学术写作 Skill，从推理链路与行文中消除防御性“不是……而是……”（not X, but Y）二元转折句式。',
     descriptionEn:
@@ -235,11 +267,21 @@ export const OPEN_SOURCE_PROJECTS: OpenSourceProjectItem[] = [
   {
     id: 'vite-vitest-ts',
     name: 'TypeScript / Vite / Vitest',
-    author: 'Microsoft, Evan You, Anthony Fu',
+    author: 'Microsoft, Evan You, Anthony Fu & Contributors',
     license: 'Apache-2.0 / MIT',
     category: 'tooling',
-    descriptionZh: '提供静态类型检查、极速模块打包构建与单元测试运行环境。',
-    descriptionEn: 'Static type checking, fast frontend bundling, and unit test runner.',
+    descriptionZh: '提供静态类型检查、极速前端模块打包构建（含 @vitejs/plugin-react）与单元测试运行环境。',
+    descriptionEn: 'Static type checking, fast frontend bundling (@vitejs/plugin-react), and unit test runner.',
     url: 'https://vite.dev/',
+  },
+  {
+    id: 'definitely-typed',
+    name: 'DefinitelyTyped (@types/*)',
+    author: 'DefinitelyTyped Contributors',
+    license: 'MIT',
+    category: 'tooling',
+    descriptionZh: '为 React、KaTeX 与 jsdiff 等生态库提供高质量 TypeScript 类型声明。',
+    descriptionEn: 'High-quality TypeScript type definitions (@types/react, @types/katex, @types/diff).',
+    url: 'https://github.com/DefinitelyTyped/DefinitelyTyped',
   },
 ];

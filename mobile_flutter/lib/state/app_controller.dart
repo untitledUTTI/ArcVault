@@ -18,6 +18,7 @@ import '../core/diff_engine.dart';
 import '../core/document_layout_engine.dart';
 import '../core/export_template_engine.dart';
 import '../core/export_typography.dart';
+import '../core/quick_format.dart';
 import '../core/export_work_titles.dart';
 import '../core/haptics_service.dart';
 import '../core/office_parser.dart';
@@ -514,6 +515,44 @@ class AppController extends ChangeNotifier {
     _scheduleAutosave();
   }
 
+  void Function(QuickFormatCommandId, QuickFormatOptions)? _quickFormatHandler;
+
+  void registerQuickFormatHandler(
+    void Function(QuickFormatCommandId, QuickFormatOptions) handler,
+  ) {
+    _quickFormatHandler = handler;
+  }
+
+  void unregisterQuickFormatHandler(
+    void Function(QuickFormatCommandId, QuickFormatOptions) handler,
+  ) {
+    if (_quickFormatHandler == handler) {
+      _quickFormatHandler = null;
+    }
+  }
+
+  void applyQuickFormat(
+    QuickFormatCommandId commandId, {
+    QuickFormatOptions options = const QuickFormatOptions(),
+  }) {
+    final doc = activeDoc;
+    if (doc == null || doc.isSealed) return;
+    if (_quickFormatHandler != null) {
+      _quickFormatHandler!(commandId, options);
+      return;
+    }
+    final cur = doc.activeText;
+    final res = applyQuickFormatEdit(
+      cur,
+      cur.length,
+      cur.length,
+      commandId,
+      doc.activeFormat,
+      options: options,
+    );
+    updateActiveDocumentText(res.text, historyLabel: '快捷格式');
+  }
+
   void insertSnippet(String snippet) {
     final doc = activeDoc;
     if (doc == null || doc.isSealed) return;
@@ -727,6 +766,69 @@ class AppController extends ChangeNotifier {
     ));
     _scheduleDeferredFormatSync(doc.id, doc.activeFormat);
     triggerHaptic(HapticPattern.success);
+  }
+
+  void commitAiInlineRevision({
+    required int targetFrom,
+    required int targetTo,
+    required String replacementText,
+    required List<String> matchedAnnotationIds,
+  }) {
+    final doc = activeDoc;
+    if (doc == null || doc.isSealed) return;
+    final activeText = doc.activeText;
+    final safeFrom = targetFrom.clamp(0, activeText.length);
+    final safeTo = targetTo.clamp(safeFrom, activeText.length);
+    final nextText =
+        activeText.substring(0, safeFrom) + replacementText + activeText.substring(safeTo);
+    final matchedSet = matchedAnnotationIds.toSet();
+    final adjustedAnns = adjustAnchorsForTextEdit(
+      oldText: activeText,
+      newText: nextText,
+      annotations: doc.annotations,
+    )
+        .map((ann) {
+          if (!matchedSet.contains(ann.id) || ann.status != AnnotationStatus.open) {
+            return ann;
+          }
+          return ann.copyWith(
+            status: ann.type == AnnotationType.revision
+                ? AnnotationStatus.accepted
+                : AnnotationStatus.resolved,
+          );
+        })
+        .toList();
+
+    final before = DocEditableState(
+      markdownText: doc.markdownText,
+      latexText: doc.latexText,
+      annotations: doc.annotations,
+      activeFormat: doc.activeFormat,
+    );
+    final nextMd = doc.activeFormat == EditorFormat.markdown ? nextText : doc.markdownText;
+    final nextTex = doc.activeFormat == EditorFormat.latex ? nextText : doc.latexText;
+    _history.push(
+      'AI 智能修改替换',
+      before,
+      DocEditableState(
+        markdownText: nextMd,
+        latexText: nextTex,
+        annotations: adjustedAnns,
+        activeFormat: doc.activeFormat,
+      ),
+      skipClone: true,
+    );
+    _replaceDocument(doc.copyWith(
+      markdownText: nextMd,
+      latexText: nextTex,
+      annotations: adjustedAnns,
+      updatedAt: DateTime.now().toIso8601String(),
+    ));
+    _scheduleDeferredFormatSync(doc.id, doc.activeFormat);
+    triggerHaptic(HapticPattern.success);
+    showToast(_settings.locale.isZh
+        ? '已应用 AI 智能修改并同步更新关联批注/修订'
+        : 'Applied AI inline revision and updated linked annotations');
   }
 
   void toggleResolveComment(String annId) {
